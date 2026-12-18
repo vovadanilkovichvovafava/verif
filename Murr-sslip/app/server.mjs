@@ -8,28 +8,54 @@ import {join} from 'node:path';
 import worker from './worker.mjs';
 
 process.umask(0o077);
+// PUBLIC_ORIGIN is the only address the site answers on. Outside the local test address it must be HTTPS.
 const origin = new URL(process.env.PUBLIC_ORIGIN || 'https://murr.82-118-16-165.sslip.io');
 const local = origin.protocol==='http:' && origin.hostname==='127.0.0.1';
-if (!local && (origin.protocol!=='https:' || origin.hostname!=='murr.82-118-16-165.sslip.io')) throw Error('Invalid origin');
+if (!local && (origin.protocol!=='https:' || origin.username || origin.password || origin.pathname!=='/' || origin.search || origin.hash)) {
+  console.error('PUBLIC_ORIGIN: укажите адрес сайта в виде https://домен без пути.');process.exit(2)
+}
 const data=process.env.DATA_DIR||'/data', passwordFile=join(data,'owner.json');
 mkdirSync(data,{recursive:true,mode:0o700});
 const derive=(pw,salt)=>promisify(scrypt)(pw,salt,32,{N:65536,r:8,p:2,maxmem:96*1024*1024});
 const sha=t=>createHash('sha256').update(t).digest('hex');
 const cmd=process.argv[2];
-if(cmd==='init'||cmd==='reset'){
-  const secret=readFileSync(0,'utf8').replace(/\r?\n$/,'');
-  if(secret.length<14||Buffer.byteLength(secret)>256||/[\r\n\x00]/.test(secret)||!secret.trim()){
-    console.error('Укажите пароль длиной от 14 символов до 256 байт.');process.exit(2)
-  }
+const weak=secret=>secret.length<14||Buffer.byteLength(secret)>256||/[\r\n\x00]/.test(secret)||!secret.trim();
+async function seal(secret,replace){
   const salt=randomBytes(24).toString('hex');
   const hash=(await derive(secret,salt)).toString('hex');
-  const to=cmd==='init'?passwordFile:passwordFile+'.'+randomBytes(8).toString('hex');
+  const to=replace?passwordFile+'.'+randomBytes(8).toString('hex'):passwordFile;
   writeFileSync(to,JSON.stringify({salt,hash}),{flag:'wx',mode:0o600});
-  if(cmd==='reset')renameSync(to,passwordFile);
+  if(replace)renameSync(to,passwordFile);
+}
+if(cmd==='init'||cmd==='reset'){
+  const secret=readFileSync(0,'utf8').replace(/\r?\n$/,'');
+  if(weak(secret)){
+    console.error('Укажите пароль длиной от 14 символов до 256 байт.');process.exit(2)
+  }
+  await seal(secret,cmd==='reset');
   process.exit(0);
 }
-const owner=JSON.parse(readFileSync(passwordFile,'utf8'));
-if(!/^[a-f0-9]{64}$/.test(owner.hash)||!/^[a-f0-9]{48}$/.test(owner.salt)) throw Error('Owner configuration invalid');
+function readOwner(){
+  let saved;
+  try{saved=JSON.parse(readFileSync(passwordFile,'utf8'))}catch(err){if(err.code==='ENOENT')return null;throw err}
+  if(!/^[a-f0-9]{64}$/.test(saved.hash)||!/^[a-f0-9]{48}$/.test(saved.salt)) throw Error('Owner configuration invalid');
+  return saved;
+}
+let owner=readOwner();
+// A hosted deploy has no terminal for init. There MURR_PASSWORD decides the owner password on every start.
+const hosted=process.env.MURR_PASSWORD||'';
+delete process.env.MURR_PASSWORD;
+if(hosted){
+  if(weak(hosted)){
+    console.error('MURR_PASSWORD: нужен пароль длиной от 14 символов до 256 байт, без переноса строки.');process.exit(2)
+  }
+  if(!owner||!timingSafeEqual(await derive(hosted,owner.salt),Buffer.from(owner.hash,'hex'))){
+    await seal(hosted,true);owner=readOwner();
+  }
+}
+if(!owner){
+  console.error('Владелец не создан. Задайте переменную MURR_PASSWORD (от 14 символов) или выполните init.');process.exit(2)
+}
 
 const db=new DatabaseSync(join(data,'murr.sqlite'));
 db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;');
@@ -67,6 +93,7 @@ const page=(res,path,error='',code=200)=>send(res,code,loginTemplate.replace('%%
 const sweep=()=>{const t=Date.now();for(const [k,v] of sessions)if(v<=t)sessions.delete(k);for(const [k,v] of failures)if(v.until<=t)failures.delete(k)};
 setInterval(sweep,60_000).unref();
 let signing=0;
+const strangers=new Set();
 async function getBytes(req,limit){
  const chunks=[];let size=0;
  for await(const b of req){size+=b.length;if(size>limit)throw Error('limit');chunks.push(b)}
@@ -78,7 +105,17 @@ async function handle(req,res){
  res.setHeader('X-Frame-Options','DENY');
  res.setHeader('X-Content-Type-Options','nosniff');
  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
- if(req.headers.host!==origin.host||!req.url.startsWith('/')||req.url.startsWith('//'))return send(res,400);
+ // A platform health probe reaches the container by its internal address, so it is answered before the host check.
+ if((req.method==='GET'||req.method==='HEAD')&&req.url==='/healthz')return send(res,200,'murr-ok');
+ if(req.headers.host!==origin.host){
+   const host=String(req.headers.host||'').slice(0,120);
+   if(strangers.size<8&&!strangers.has(host)){
+     strangers.add(host);
+     console.error('Отклонён запрос на адрес '+JSON.stringify(host)+'. Сайт отвечает только на '+origin.origin+' (переменная PUBLIC_ORIGIN).');
+   }
+   return send(res,400,'Адрес сайта не совпадает с PUBLIC_ORIGIN.');
+ }
+ if(!req.url.startsWith('/')||req.url.startsWith('//'))return send(res,400);
  const url=new URL(req.url,origin),path=url.pathname,method=req.method;
  if(url.origin!==origin.origin)return send(res,400);
  const read=method==='GET'||method==='HEAD';

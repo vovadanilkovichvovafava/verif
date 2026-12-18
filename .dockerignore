@@ -1,0 +1,5 @@
+.git
+**/ops
+**/tests
+**/*.md
+**/*.command
