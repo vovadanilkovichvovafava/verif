@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<title>Вход · Murr</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f8f6f0;color:#282621;display:grid;place-items:center;min-height:100vh;min-height:100dvh;font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}main{width:min(440px,100%);padding:30px}
+.word{display:flex;align-items:center;justify-content:center;gap:8px;font-size:30px;letter-spacing:-1.6px;font-weight:650;margin-bottom:32px}.word svg{width:43px}.word svg:hover{transform:rotate(-8deg)}
+h1{font:normal clamp(37px,7vw,46px)/1.07 Georgia,serif;letter-spacing:-1.9px;text-align:center;margin:0 0 12px}
+p{text-align:center;margin:0;color:#6b6761}form{margin-top:30px;background:#fffefa;border:1px solid #e6e2d9;border-radius:22px;padding:24px;box-shadow:0 9px 28px #42271506}
+label{display:block;font-weight:500;margin-bottom:8px}input,button{width:100%;border-radius:11px;padding:14px;font:inherit;color:inherit}input{background:#fcfbf7;border:1px solid #dcd7cd;font-size:16px}input:focus{border-color:#b55735;outline:3px solid #d9765033}button{background:#25241f;color:#fffefa;border:0;cursor:pointer;margin-top:16px;transition:background .22s}button:hover,button:focus-visible{background:#b55334}
+[role=alert]:not(:empty){font-size:14px;color:#a0422c;margin-top:10px;text-align:left}small{display:block;color:#716b63;text-align:center;margin-top:22px}i{display:inline-block;width:7px;height:7px;margin:0 6px 1px 0;border-radius:50%;background:#c66c49}
+</style></head>
+<body><main><div class="word"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 46 44" width="40" height="38" aria-hidden="true"><path fill="#252421" d="M4 23 3 6Q3 2 7 5L16 11Q23 9 30 11L39 4Q43 1 43 7L42 23Q44 41 23 41Q2 41 4 23Z"/><g transform="rotate(-7 23 25)"><ellipse fill="#fff6e2" cx="16" cy="24" rx="5" ry="7"/><ellipse fill="#fff6e2" cx="30" cy="24" rx="5" ry="7"/><ellipse cx="17.4" cy="23" rx="2.4" ry="4.3"/><ellipse cx="31.4" cy="23" rx="2.4" ry="4.3"/><path fill="#e4774a" d="M20 30Q23 28 26 30L23 33Z"/></g><path fill="#d5633e" d="m22 0 1.8 4 4.2 1.4-4.2 1.3L22 11l-1.6-4.3-4.5-1.3L20.4 4Z"/></svg>Murr</div><h1>Вход в магазин</h1><p>Кабинет владельца</p>
+<form action="/login?next=%%NEXT%%" method="post">
+<input type="hidden" name="username" autocomplete="username" value="admin">
+<label for="pass">Пароль администратора</label>
+<input id="pass" type="password" name="password" autocomplete="current-password" maxlength="256" autofocus required>
+<p role="alert">%%ERROR%%</p><button>Войти</button></form>
+<small><i></i>Тестовый режим · Без списаний</small></main></body></html>

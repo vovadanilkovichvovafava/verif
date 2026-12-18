@@ -1,0 +1,966 @@
+const companies={claude:{label:'Claude',site:'https://claude.com/pricing',vendor:'Anthropic'}};
+const plans=[
+ ['cp','claude','Claude Pro',20,'Для текстов, аналитики и кода','Проекты и документы','Claude Code','Расширенный доступ к моделям Claude'],
+ ['cm','claude','Claude Max',100,'Для ежедневной работы над крупными проектами','Пятичасовой лимит в 5 раз выше Pro','Недельный лимит в 5 раз выше Pro','Включает возможности Pro'],
+ ['cu','claude','Claude Ultra',200,'Для интенсивной работы с кодом','Недельный лимит в 10 раз выше Pro','Включает Claude Code','Условия лимитов зависят от верификации'],
+ ['ts','claude','Claude Team Standard',25,'Для совместной работы команды','От 2 до 150 участников','Общее управление оплатой','Единый вход (SSO)'],
+ ['tp','claude','Claude Team Premium',125,'Для команд с высокой нагрузкой','От 2 до 150 участников','Лимит в 5 раз выше Standard','Общее управление оплатой и SSO'],
+].map(([id,brand,name,price,note,...features])=>({id,brand,name,price,note,features,min:id[0]==='t'?2:1,max:id[0]==='t'?150:1}));
+
+// Serve only through server.mjs which authenticates sessions and constructs both identity headers.
+function murrPrincipal(request) {
+  const uid = request.headers.get("oai-authenticated-user-id")?.trim();
+  const email = request.headers.get("oai-authenticated-user-email")?.trim();
+  if (!uid || uid.length > 512 || /[\s,]/.test(uid) || !email || email.length > 254 ||
+      !/^[^\s,;<>@]+@[^\s,;<>@]+$/.test(email)) return null;
+  return { uid, email };
+}
+
+function isOwner(request, env) {
+  const principal = murrPrincipal(request);
+  const configured = env?.MURR_OWNER_EMAIL;
+  return !!principal && typeof configured === "string" && !!configured.trim() &&
+    principal.email.toLowerCase() === configured.trim().toLowerCase();
+}
+
+async function cabinet(request, env) {
+  const { pathname, origin } = new URL(request.url);
+  const h = request.headers;
+  const reply = (data, status = 200, extra = {}) => Response.json(data, {
+    status,
+    headers: {
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Cross-Origin-Resource-Policy": "same-origin",
+      ...extra
+    }
+  });
+  const fail = (status, error, extra) => reply({ error }, status, extra);
+  const allowed = {
+    "/api/me": "GET",
+    "/api/favorites": "PUT",
+    "/api/orders": "POST",
+    "/api/cancel": "POST",
+    "/api/admin": "GET",
+    "/api/admin/plan": "POST",
+    "/api/admin/order": "POST"
+  }[pathname];
+  if (!allowed) return fail(404, "Страница не найдена.");
+  if (request.method !== allowed) return fail(405, "Метод не поддерживается.", { Allow: allowed });
+  const principal = murrPrincipal(request);
+  if (!principal) return fail(401, "Войдите в аккаунт, чтобы открыть личный кабинет.");
+  const { uid, email } = principal;
+  const admin = isOwner(request, env);
+  const manage = pathname.startsWith("/api/admin");
+  if (manage && !admin) return fail(403, "У вас нет доступа к управлению магазином.");
+  const write = allowed !== "GET";
+  const source = h.get("Origin");
+  const site = h.get("Sec-Fetch-Site");
+  if (((write || source !== null) && source !== origin) ||
+      (site !== null && site !== "same-origin" && !(site === "none" && !write))) {
+    return fail(403, "Выполните запрос со страницы магазина.");
+  }
+  if (!env?.DB) return fail(503, "Личный кабинет временно недоступен.");
+
+  let body;
+  if (write) {
+    if (h.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+      return fail(415, "Отправьте данные в формате JSON.");
+    }
+    const maxBytes = 16384;
+    if (Number(h.get("Content-Length")) > maxBytes) return fail(413, "Слишком большой запрос.");
+    if (!request.body) return fail(400, "Нет данных для сохранения.");
+    const reader = request.body.getReader();
+    try {
+      const buf = new Uint8Array(maxBytes);
+      let offset = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (offset + value.byteLength > maxBytes) {
+          await reader.cancel();
+          return fail(413, "Слишком большой запрос.");
+        }
+        buf.set(value, offset);
+        offset += value.byteLength;
+      }
+      body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buf.subarray(0, offset)));
+    } catch {
+      return fail(400, "Не удалось прочитать данные запроса.");
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  const exact = (obj, fields) => !!obj && typeof obj === "object" && !Array.isArray(obj) &&
+    Object.keys(obj).length === fields.length && fields.every(key => Object.hasOwn(obj, key));
+  const uuid = value => typeof value === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+  const money = n => Number.isFinite(n) && n > 0 && n === Number(n.toFixed(2)) && Number.isSafeInteger(Math.round(n * 100));
+  const iso = s => typeof s === "string" && s.length === 24 && Number.isFinite(Date.parse(s)) &&
+    new Date(s).toISOString() === s;
+  // Demo notices only. No markup, addresses, tokens, file names or credentials.
+  const plain = (s, limit) => {
+    if (typeof s !== "string" || s.length > limit) return false;
+    const t = s.normalize("NFKC");
+    return !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f<>@]/u.test(t) &&
+      !/(?:https?:|www\.|\S+\.(?:ru|by|com|net|org|io|me|ai|app)\b|(?:пароль|логин|токен|password|token|username|login)\s*[:=]|[a-zA-Z0-9_-]{35,})/iu.test(t);
+  };
+  const ids = ["cp","cm","cu","ts","tp"];
+  const active = plans.filter(p => p.brand === "claude" && ids.includes(p.id));
+  const base = new Map(active.map(p => [p.id, p]));
+  const db = env.DB;
+  const sql = (q, ...args) => args.length ? db.prepare(q).bind(...args) : db.prepare(q);
+  const prices = () => sql("SELECT id, price_cents, available FROM murr_plans");
+  const getCatalog = rows => {
+    const overrides = new Map(rows.map(row => [row.id, row]));
+    return active.map(p => {
+      const r = overrides.get(p.id);
+      return { ...p, price: r ? r.price_cents / 100 : p.price, available: r ? r.available === 1 : true };
+    });
+  };
+  // Mixed or discontinued baskets remain in the customer's own archive.
+  // Never allow an administrative mutation for a basket omitted from the list.
+  const visible = "NOT EXISTS (SELECT 1 FROM json_each(cabinet_orders.items) AS part " +
+    "WHERE COALESCE(json_extract(part.value, '$.id'),'') NOT IN ('cp','cm','cu','ts','tp'))";
+  // Version 0000 held no customer e-mail and no cancellation timestamp.
+  // Read legacy entries without a backfill. Preserve the unknown time as null.
+  const current = "(CASE WHEN status='cancelled' THEN 'cancelled' ELSE progress END)";
+  const version = "COALESCE(NULLIF(updated,''),created)";
+  const timeline = "(CASE WHEN history!='[]' THEN history WHEN status='cancelled' THEN " +
+    "json_array(json_object('status','new','at',created),json_object('status','cancelled','at',NULL)) " +
+    "ELSE json_array(json_object('status','new','at',created)) END)";
+  const statements = [];
+  let requested = null;
+  let cancelling = null;
+  let editing = null;
+  const latest = "Обновите страницу. Заявка уже изменилась.";
+  const priceChanged = "Цена или доступность тарифа изменилась. Обновите корзину.";
+  try {
+    if (pathname === "/api/favorites") {
+      if (!exact(body, ["favorites"]) || !Array.isArray(body.favorites) ||
+          body.favorites.some(id => !base.has(id))) {
+        return fail(400, "Проверьте список избранных тарифов.");
+      }
+      statements.push(sql(
+        "INSERT INTO cabinet_favorites (user_id, favorites) VALUES (?, ?) " +
+        "ON CONFLICT(user_id) DO UPDATE SET favorites = excluded.favorites",
+        uid, JSON.stringify([...new Set(body.favorites)])));
+    }
+
+    if (pathname === "/api/admin/plan") {
+      if (!exact(body, ["id","price","available"]) || !base.has(body.id) || !money(body.price) ||
+          body.price > 99999.99 || typeof body.available !== "boolean") {
+        return fail(400, "Проверьте тариф, доступность и цену от $0.01 до $99 999.99.");
+      }
+      statements.push(sql(
+        "INSERT INTO murr_plans (id, price_cents, available) VALUES (?,?,?) " +
+        "ON CONFLICT(id) DO UPDATE SET price_cents = excluded.price_cents, available = excluded.available",
+        body.id, Math.round(body.price * 100), Number(body.available)));
+    }
+
+    if (pathname === "/api/orders") {
+      if (!exact(body, ["requestId","items","method","total"]) || !uuid(body.requestId) ||
+          !["sbp","card"].includes(body.method) || !money(body.total)) {
+        return fail(400, "Проверьте номер запроса, сумму и способ демооплаты.");
+      }
+      if (!Array.isArray(body.items) || !body.items.length || body.items.length > base.size) {
+        return fail(400, "Проверьте состав корзины.");
+      }
+      const seen = new Set();
+      for (const row of body.items) {
+        if (!exact(row, ["id","qty"]) || !base.has(row.id) || seen.has(row.id)) {
+          return fail(400, "В заказе есть неизвестный или повторяющийся тариф.");
+        }
+        const { id, qty } = row;
+        seen.add(id);
+        const plan = base.get(id);
+        const team = id === "ts" || id === "tp";
+        if (!Number.isSafeInteger(qty) || qty < (plan.min ?? (team ? 2 : 1)) ||
+            qty > (plan.max ?? (team ? 150 : 1))) {
+          return fail(400, "Проверьте количество мест в выбранном тарифе.");
+        }
+      }
+      requested = body.requestId.toLowerCase();
+      const [priceRows] = await db.batch([prices()]);
+      const catalog = new Map(getCatalog(priceRows.results).map(p => [p.id, p]));
+      const items = [];
+      const guards = [];
+      const params = [];
+      let cents = 0;
+      for (const { id, qty } of body.items) {
+        const plan = catalog.get(id);
+        if (!money(plan.price) || plan.price > 99999.99) return fail(503, "Цена тарифа временно недоступна.");
+        const unit = Math.round(plan.price * 100);
+        cents += unit * qty;
+        items.push({ id, qty, name: plan.name, price: plan.price });
+        // Recheck each live price and switch in the INSERT itself. A plan may
+        // change between reading the catalog and writing the complete snapshot.
+        guards.push("COALESCE((SELECT CASE WHEN available=1 THEN price_cents ELSE -1 END FROM murr_plans WHERE id=?),?)=?");
+        params.push(id, Math.round(base.get(id).price * 100), unit);
+      }
+      const at = new Date().toISOString();
+      statements.push(sql(
+        "INSERT INTO cabinet_orders (id,user_id,request_id,items,total_cents,created,method,customer,updated,history) " +
+        "SELECT ?,?,?,?,?,?,?,?,?,? WHERE ?=? AND " + guards.join(" AND ") +
+        " ON CONFLICT(user_id,request_id) DO NOTHING",
+        crypto.randomUUID(), uid, requested, JSON.stringify(items), cents, at, body.method, 'Администратор', at,
+        JSON.stringify([{status:"new",at}]), cents, Math.round(body.total * 100), ...params));
+    }
+
+    if (pathname === "/api/admin/order") {
+      if (!exact(body, ["id","status","note","message","updated"]) || !uuid(body.id) || !iso(body.updated) ||
+          !["new","working","issued","cancelled"].includes(body.status)) {
+        return fail(400, "Проверьте номер заявки, статус и время изменения.");
+      }
+      if (!plain(body.note, 1000) || !plain(body.message, 500)) {
+        return fail(400, "Введите обычный текст без ссылок, файлов или данных для входа. До 500 знаков в сообщении и 1000 в заметке.");
+      }
+      if (body.status === "issued" && !body.message.trim()) {
+        return fail(400, "Добавьте сообщение о завершении демозаказа.");
+      }
+      editing = body.id.toLowerCase();
+      const next = new Date(Math.max(Date.now(), Date.parse(body.updated) + 1)).toISOString();
+      const status = body.status;
+      statements.push(sql(
+        "UPDATE cabinet_orders SET progress=?, status=?, note=?, message=?, updated=?, " +
+        "history=CASE WHEN " + current + "=? THEN " + timeline + " ELSE json_insert(" + timeline +
+        ",'$[#]',json_object('status',?,'at',?)) END " +
+        "WHERE id=? AND " + version + "=? AND (" + current + " IN ('new','working') OR " + current + "=?) AND " + visible,
+        status, status === "cancelled" ? "cancelled" : "demo", body.note.trim(), body.message.trim(),
+        next, status, status, next, editing, body.updated, status));
+    }
+
+    if (pathname === "/api/cancel") {
+      if (!exact(body, ["id"]) || !uuid(body.id)) return fail(400, "Неверный номер заказа.");
+      cancelling = body.id.toLowerCase();
+      const tick = "max(strftime('%Y-%m-%dT%H:%M:%fZ','now'),strftime('%Y-%m-%dT%H:%M:%fZ'," + version + ",'+0.001 seconds' ))";
+      statements.push(sql(
+        "UPDATE cabinet_orders SET progress='cancelled', status='cancelled', updated=" + tick + ", " +
+        "history=json_insert(" + timeline + ",'$[#]',json_object('status','cancelled','at'," + tick + ")) " +
+        "WHERE user_id=? AND id=? AND " + current + " IN ('new','working')",
+        uid, cancelling));
+    }
+
+    // One D1 transaction for the write and the resulting view. Do not select
+    // private notes, customer details or history in the customer query.
+    const fields = "id,items,total_cents,created,method," + current + " AS progress,message," + version + " AS updated";
+    if (!manage) statements.push(sql("SELECT favorites FROM cabinet_favorites WHERE user_id=?", uid));
+    statements.push(prices(), manage
+      ? sql("SELECT " + fields + ",customer,note," + timeline + " AS history FROM cabinet_orders WHERE " + visible +
+            " ORDER BY created DESC,rowid DESC")
+      : sql("SELECT " + fields + ",request_id FROM cabinet_orders WHERE user_id=? ORDER BY created DESC,rowid DESC", uid));
+    const batch = await db.batch(statements);
+    const rows = batch.at(-1).results;
+    if (editing && batch[0].meta.changes !== 1) {
+      const found = rows.find(r => r.id === editing);
+      if (!found) return fail(404, "Заявка не найдена.");
+      return fail(409, found.updated === body.updated ? "Нельзя изменить статус закрытой заявки." : latest);
+    }
+    if (cancelling) {
+      const found = rows.find(row => row.id === cancelling);
+      if (!found) return fail(404, "Заказ не найден.");
+      if (found.progress !== "cancelled") return fail(409, "Выданный заказ нельзя отменить.");
+    }
+    if (requested) {
+      const order = rows.find(row => row.request_id === requested);
+      if (!order) return fail(409, priceChanged);
+      const previous = JSON.parse(order.items);
+      const qty = new Map(body.items.map(row => [row.id, row.qty]));
+      if (order.method !== body.method || previous.length !== qty.size ||
+          previous.some(row => qty.get(row.id) !== row.qty) || order.total_cents !== Math.round(body.total * 100)) {
+        return fail(409, "С этим номером уже оформлен другой заказ. Обновите корзину.");
+      }
+    }
+    const orders = rows.map(r => ({
+      id: r.id, items: JSON.parse(r.items), total: r.total_cents / 100, created: r.created,
+      method: r.method, status: r.progress, message: r.message, updated: r.updated,
+      ...(manage ? { customer: r.customer, note: r.note, history: JSON.parse(r.history) } : {})
+    }));
+    const result = { email:'Администратор', plans: getCatalog(batch.at(-2).results), orders };
+    if (!manage) {
+      const saved = batch.at(-3).results[0];
+      result.admin = admin;
+      result.favorites = saved ? JSON.parse(saved.favorites).filter(id => base.has(id)) : [];
+    }
+    return reply(result);
+  } catch {
+    return fail(503, "Не удалось обновить данные. Попробуйте ещё раз.");
+  }
+}
+
+
+const files = {
+  "/":["text/html", `<!doctype html>
+<html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#f8f6f0"><title>Murr — подписки Claude</title><link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css"></head>
+<body>
+<header><div class="wrap bar">
+<a class="brand" href="#" aria-label="Murr, главная"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 46 44" width="40" height="38" aria-hidden="true"><path fill="#252421" d="M4 23 3 6Q3 2 7 5L16 11Q23 9 30 11L39 4Q43 1 43 7L42 23Q44 41 23 41Q2 41 4 23Z"/><g transform="rotate(-7 23 25)"><ellipse fill="#fff6e2" cx="16" cy="24" rx="5" ry="7"/><ellipse fill="#fff6e2" cx="30" cy="24" rx="5" ry="7"/><ellipse cx="17.4" cy="23" rx="2.4" ry="4.3"/><ellipse cx="31.4" cy="23" rx="2.4" ry="4.3"/><path fill="#e4774a" d="M20 30Q23 28 26 30L23 33Z"/></g><path fill="#d5633e" d="m22 0 1.8 4 4.2 1.4-4.2 1.3L22 11l-1.6-4.3-4.5-1.3L20.4 4Z"/></svg>Murr</a>
+<nav><a href="#catalog">Каталог</a><a href="#how">Как купить</a><a href="#faq">Вопросы</a></nav>
+<section class="actions"><a id="manage" hidden href="/admin" title="Управление магазином" aria-label="Админка" class="round"><i data-i="manage"></i></a>
+<button class="round fav-header" data-a="saved" aria-label="Избранное"><i data-i="heart"></i><b id="nfav" hidden></b></button>
+<button class="round cart-header" data-a="cart" aria-label="Корзина"><i data-i="bag"></i><b id="nbag" hidden></b></button>
+<button class="user" data-a="user" aria-label="Личный кабинет"><i data-i="user"></i><span>Кабинет</span></button>
+<button class="round mobile" data-a="menu" aria-label="Меню"><i data-i="menu"></i></button>
+</section>
+</div></header>
+<main><section class="wrap hero">
+<div class="intro">
+<h1>Подписки Claude<br><em>для ваших задач</em></h1>
+<p>Выберите тариф для себя или команды.<br class="wide"> Сравните возможности и лимиты тарифов.</p>
+<div class="ctas"><a class="btn accent" href="#catalog"><i data-i="grid"></i>Выбрать подписку</a><button class="btn compare" data-a="compare"><i data-i="compare"></i>Сравнить</button></div></div>
+<div class="scene"><svg class="etch" viewBox="0 0 640 428" aria-hidden="true" fill="none" xmlns="http://www.w3.org/2000/svg">
+<defs>
+<filter id="rough" x="-10%" y="-10%" width="120%" height="120%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency=".36" numOctaves="3" seed="102" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.05" xChannelSelector="R" yChannelSelector="G"/></filter>
+<pattern id="scratches" width="57" height="44" patternUnits="userSpaceOnUse"><path d="M5 9l2 -3m18 4l1 -2m2 32l3 -4m19 -13l2 -3m-38 7l3 -4m24 -8l2 -2m-5 15l4 -6M7 39l1 -1M22 18l1 -1" stroke="#fff9ee" stroke-opacity=".31" stroke-width="1"/></pattern>
+<pattern id="paper" width="4" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(74)"><path d="M2 0V5" stroke="#343028" stroke-opacity=".48" stroke-width=".95"/></pattern>
+<pattern id="wood" width="89" height="15" patternUnits="userSpaceOnUse" patternTransform="rotate(-5)"><path d="M4 3l70 1M-10 9l44 -1M57 9h43M19 13h8M45 14h37" stroke="#3b3426" stroke-opacity=".62" stroke-width=".85"/></pattern>
+<path id="glint" fill="currentColor" d="M0 -18 Q2 -2 14 0 Q2 1 0 19 Q-3 1 -14 0 Q-3 -2 0 -18"/>
+<path id="body" d="M290 173C313 140 363 123 403 147C437 167 463 201 467 252C471 287 464 303 447 312C420 324 381 323 355 321Q339 323 326 319C316 311 310 294 305 279L276 227Z"/>
+<path id="face" d="M269 199C257 186 254 166 258 145L252 92Q253 85 260 88L301 111Q323 103 351 108L379 73Q385 63 388 79L398 136Q412 155 406 182C400 214 362 233 336 232Q303 228 269 199Z"/>
+<path id="arm" d="M323 205Q282 205 253 187Q230 168 206 151C195 140 183 140 179 149Q172 144 166 151Q157 151 158 163Q158 180 190 204Q218 231 248 251Q289 278 319 266L337 238Z"/>
+</defs>
+<g stroke="#27251f" stroke-linecap="round" stroke-linejoin="round" color="#20211e">
+<g class="orbit"><path d="M35 314C113 359 222 212 144 230C74 246 135 328 236 274M454 113C502 70 575 90 560 130C545 170 480 156 507 127C530 104 584 123 599 164" stroke-width="1.8" stroke-dasharray="7 7"/></g>
+<g class="twinkle" fill="#222"><use href="#glint" transform="translate(78 169) rotate(-12) scale(.8)"/><use href="#glint" transform="translate(450 55) rotate(15) scale(1.05)"/><use href="#glint" transform="translate(590 266) rotate(12) scale(.5)"/><use href="#glint" transform="translate(247 48) scale(.46)"/><use href="#glint" transform="translate(122 358) scale(.68)"/></g>
+<g class="twinkle t2" color="#d66440" stroke="none"><use href="#glint" transform="translate(310 64) rotate(7) scale(.7)"/><use href="#glint" transform="translate(501 199) rotate(-9) scale(.95)"/><use href="#glint" transform="translate(489 182) scale(.42)"/><use href="#glint" transform="translate(90 187) scale(.38)"/></g>
+<path d="M205 383 Q115 389 183 398 Q272 416 473 391 L569 380Q604 372 489 371 L324 370Z" fill="url(#paper)" stroke="none" opacity=".58"/>
+<g filter="url(#rough)" stroke-width="2.9">
+<g class="books">
+<path d="M233 342L484 318L536 343L537 378L296 405L224 380Q219 349 233 342" fill="#f3eddf"/>
+<path d="M296 368L536 343Q523 355 535 377L299 402Z" fill="url(#wood)"/>
+<path d="M223 341L463 319L538 341V346L299 371Q288 384 299 401L537 375L541 380L297 408L223 381Q207 360 223 341Z" fill="#20201d"/>
+<path d="M224 344Q211 361 226 378L291 402Q282 384 293 368Z" fill="#292923" stroke-width="2"/>
+<path d="M235 349Q226 362 236 381M240 351Q231 364 241 383M283 367Q274 380 283 398M278 366Q269 379 278 396" stroke="#fdf2d8" stroke-width="2"/>
+<path d="M310 377l61 -7m22 -3l118 -14m-95 15l82 -7m-169 30l121 -13" stroke-width="1.2"/>
+<path d="M451 346l-3 44 14 -11 14 7 3 -44" fill="#d76a46" stroke-width="2"/>
+<path d="M176 319L401 296L497 320V345L263 377L176 350Q157 334 176 319Z" fill="#f9f5e9"/>
+<path d="M177 320Q164 337 178 351L259 376Q249 358 261 342Z" fill="#e1d5bc"/>
+<path d="M184 323Q173 337 184 351M249 341Q239 355 246 367M193 333L236 347M191 337L234 352M197 345L226 353" stroke-width="1.6"/>
+<path d="M175 316L402 290L499 318L498 322L260 347Q249 356 263 373L500 342V348L261 378L175 351Q159 338 175 316Z"/>
+<path d="M264 347L496 322Q487 333 496 342L264 373Z" fill="url(#wood)" stroke-width="1.3"/>
+<path d="M268 355L347 348M350 352L456 340M446 334L483 330" stroke-width="1.2"/>
+<path d="M202 284L429 262L523 290V324L292 354L199 326Q180 307 202 284Z" fill="#e07750"/>
+<path d="M199 285L425 260L524 286L523 292L288 321L199 291ZM200 290Q184 308 199 326L291 355Q274 335 288 320Z" fill="#d76944"/>
+<path d="M289 321L519 292Q508 306 522 320L290 349Q279 333 289 321Z" fill="#fff5dc"/>
+<path d="M289 321L518 293L522 320L289 349Z" fill="url(#wood)" stroke-width="1"/>
+<path d="M308 337L486 311M326 332L415 320M312 344L380 335" stroke-width="1.1"/>
+<path d="M210 296Q199 308 209 324M217 298Q207 310 217 328M274 319Q263 332 275 345M268 316Q256 329 268 343" stroke-width="1.9"/>
+<path d="M227 309L256 318M226 312L255 322M226 316L254 325M231 323L249 329" stroke-width="1.5" stroke="#fff2df"/>
+<path d="M341 318L338 374L351 364L363 371L368 315Z" fill="#cc5a35" stroke-width="2"/>
+<path d="M345 321l-3 43M364 320l-5 44" stroke-width="1.1"/>
+</g>
+<g class="tail"><path d="M419 273C526 326 577 233 555 211C530 188 536 259 505 266C481 273 451 255 425 236Z" fill="#20211f"/><path d="M466 264Q513 291 538 243M537 260Q520 284 490 286M551 217l-4 9m9 -4l-3 6m5 5l-3 6" stroke="#faf3e6" stroke-width="1.25"/></g>
+<use href="#body" fill="#1e1f1d"/><use href="#body" fill="url(#scratches)" stroke="none"/>
+<g class="paw"><use href="#arm" fill="#1e1f1d" stroke="none"/><use href="#arm" fill="url(#scratches)" stroke="none"/>
+<path d="M161 159Q166 154 173 166M171 151Q178 149 185 157M180 190L199 206M197 200L210 211M239 237L245 241M227 218L239 225M280 255L295 257" stroke="#f6eee0" stroke-width="1.7"/></g>
+<path d="M328 242Q336 253 331 283C306 281 288 285 292 305Q310 321 348 311Q368 296 359 264" fill="#1e1f1d" stroke="none"/>
+<path d="M311 288Q293 296 299 307M318 291Q305 299 310 310M315 314Q354 323 358 293M319 263l-1 6M324 261l-2 12M333 249l-2 5M410 222C371 218 353 261 381 292M397 226Q372 235 373 254M395 294Q361 303 371 320M398 302Q382 307 386 321M439 200l8 13m-3 -2l6 12m-9 -5l4 9m-8 9l3 6" stroke="#faf1db" stroke-width="1.7"/>
+<g class="headcat">
+<use href="#face" fill="#1e1f1d"/><use href="#face" fill="url(#scratches)"/>
+<path d="M260 99L264 133L285 114Z M380 87L361 110L389 122Z" fill="#d87856" stroke="none"/>
+<path d="M259 104L265 128M267 102L268 122M381 93L385 115M375 99L377 112" stroke-width="1.5"/>
+<g transform="rotate(-14 316 158)">
+<ellipse cx="288" cy="152" rx="18.2" ry="23" fill="#fffae9" stroke="none"/>
+<ellipse cx="344" cy="153" rx="21" ry="24.8" fill="#fffae9" stroke="none"/>
+<g class="eyes" fill="#171817" stroke="none"><ellipse cx="283" cy="149" rx="9" ry="15.5"/><ellipse cx="338" cy="149" rx="10" ry="16.5"/><circle cx="280" cy="143" r="3" fill="#fffaf0"/><circle cx="335" cy="143" r="3.3" fill="#fffaf0"/></g>
+<path d="M307 171Q314 167 322 172L314 179Z" fill="#f3936d" stroke="none"/>
+<path d="M314 179Q312 190 302 185M314 179Q318 192 329 185" stroke-width="1.9" stroke="#fff4e3"/>
+<path d="M287 180Q235 153 212 163M288 185L222 186M287 190Q240 195 224 206M350 181Q395 166 423 169M350 186Q407 186 426 197M348 192Q391 201 410 219" stroke-width="1.65"/>
+<path d="M287 180L263 171M288 185L263 185M287 190L267 193M350 181L399 170M350 186L405 191M348 192L388 203" stroke-width="1.35" stroke="#f6f0dc"/>
+</g>
+<path d="M316 118l-6 10m13 -11l-5 10m11 -9l-3 6M349 202l-4 4m13 -6l-7 8M278 142l-3 6M288 134l-5 5" stroke-width="1.4" stroke="#f3ecda"/>
+</g>
+</g>
+<g class="spark" transform="translate(146 89)"><g fill="#d86842" stroke="none" filter="url(#rough)"><path d="M-5 -11L-13 -60L-3 -64L4 -16L26 -57L36 -52L16 -9L55 -29L62 -18L17 1L64 10L63 21L15 12L45 45L33 52L6 18L4 64L-9 62L-6 18L-35 55L-46 48L-15 10L-59 26L-63 14L-18 1L-62 -14L-57 -25L-12 -7L-42 -46L-32 -54Z"/></g></g>
+<path d="M114 172q-6 18 2 28M124 170l5 13M209 128l17 10M219 110l19 2" stroke-width="2.3"/>
+</g></svg></div></section>
+<section class="wrap catalog" id="catalog">
+<div class="topline"><h2>Тарифы Claude</h2><div class="tools"><button id="sbtn" class="round" data-a="search" aria-label="Поиск по каталогу"><i data-i="search"></i></button><button data-a="sort" id="sortbtn" class="round" aria-label="Сортировка" aria-expanded="false"><i data-i="sort"></i></button><div id="sortmenu" hidden></div></div></div>
+<div class="filters" role="group" aria-label="Для кого нужна подписка"></div>
+<div id="find" hidden><i data-i="search"></i><input id="query" type="search" aria-label="Искать по названию или функции" placeholder="Например, Claude Code или видео" autocomplete="off"><button data-a="clear" class="round" aria-label="Закрыть поиск"><i data-i="x"></i></button></div>
+<div id="cards" class="grid"></div><div class="extra"><button class="btn outline" data-a="more" id="more">Все тарифы</button></div>
+</section>
+<section class="wrap how" id="how">
+<h2>Как купить</h2>
+<article><div><i data-i="compare"></i><h3>Сравните тарифы</h3><p>Откройте две подписки рядом и посмотрите, какие функции и лимиты входят в каждую.</p></div>
+<div><i data-i="heart"></i><h3>Сохраните выбор</h3><p>Нажмите на сердечко, чтобы вернуться к тарифу в кабинете. В корзине можно посчитать общую сумму за месяц.</p></div>
+<div><i data-i="bag"></i><h3>Оформите подписку</h3><p>В карточке выберите «Перейти к тарифам Claude». Вы перейдёте на сайт Claude. В Murr доступен пробный заказ без списания.</p></div>
+</article></section>
+<section class="wrap faq" id="faq"><h2>Частые вопросы</h2><div>
+<details><summary>Что входит в стоимость?</summary><p>На витрине указана цена пробного заказа в долларах за месяц. Для Claude Team цена указана за одно место. Итог зависит от страны, налогов и условий поставщика.</p></details>
+<details><summary>Можно ли оплатить через СБП?</summary><p>В корзине можно проверить оформление через СБП или картой. Это демонстрация без перевода денег и активации подписки. Способы оплаты подписки указаны на сайте Claude.</p></details>
+<details><summary>Где посмотреть заказ?</summary><p>В разделе «Кабинет» хранятся ваши тестовые заказы и избранное. Откройте «Заказы», чтобы увидеть статус заявки и сообщение от магазина.</p></details>
+<details><summary>Как продлить или отменить подписку?</summary><p>Изменить подписку можно там, где вы её оплатили. Отмена пробной заявки в Murr не влияет на подписку Claude.</p></details>
+<details><summary>Какой аккаунт нужен для покупки?</summary><p>Для покупки войдите в свой аккаунт Claude. Murr не запрашивает пароли и коды подтверждения. Перед оплатой проверьте доступность тарифа в своей стране.</p></details>
+</div></section>
+</main>
+<footer><div class="wrap"><a class="brand" href="#" aria-label="Murr, главная"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 46 44" width="40" height="38" aria-hidden="true"><path fill="#252421" d="M4 23 3 6Q3 2 7 5L16 11Q23 9 30 11L39 4Q43 1 43 7L42 23Q44 41 23 41Q2 41 4 23Z"/><g transform="rotate(-7 23 25)"><ellipse fill="#fff6e2" cx="16" cy="24" rx="5" ry="7"/><ellipse fill="#fff6e2" cx="30" cy="24" rx="5" ry="7"/><ellipse cx="17.4" cy="23" rx="2.4" ry="4.3"/><ellipse cx="31.4" cy="23" rx="2.4" ry="4.3"/><path fill="#e4774a" d="M20 30Q23 28 26 30L23 33Z"/></g><path fill="#d5633e" d="m22 0 1.8 4 4.2 1.4-4.2 1.3L22 11l-1.6-4.3-4.5-1.3L20.4 4Z"/></svg>Murr</a><button data-a="sources">О тарифах</button><button data-a="privacy">Данные и конфиденциальность</button><form method="post" action="/logout" style="margin:0"><button style="cursor:pointer;font:inherit;font-size:14px;color:#625b50;border:0;background:transparent;padding:6px" type="submit">Выйти</button></form><span>Демоверсия · 2026</span></div></footer>
+<dialog id="modal" aria-labelledby="dtitle"><section id="panel"></section></dialog><div class="toast" role="status" aria-live="polite"></div><script src="/app.js" defer></script></body></html>`],
+  "/style.css":["text/css", `*{box-sizing:border-box}
+:root{--ink:#252420;--accent:#c85533;--paper:#f8f6f0;--line:#dedbd2;--muted:#615f57;--soft:#ece9e1;--serif:'Iowan Old Style','Palatino Linotype','Times New Roman',serif;color:var(--ink);background:var(--paper);font:16px/1.48 -apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif;scroll-behavior:smooth;-webkit-font-smoothing:antialiased}
+body,h1,h2,h3,p{margin:0}body:has(dialog[open]){overflow:hidden}html{scrollbar-gutter:stable}a{color:inherit;text-decoration:none}button,input,select{font:inherit;color:inherit}button{border:none;background:none;cursor:pointer;padding:0;touch-action:manipulation}button:disabled{opacity:.55;cursor:progress}button,a,input,select{outline-offset:4px}button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent)}
+[hidden]{display:none!important}.wrap{max-width:1220px;width:86%;margin:auto}
+header{border-bottom:1px solid var(--line);position:relative;z-index:3}.bar,nav,.brand,.actions,.btn,.user,.ctas,.tools,.filters,.row,.foot,footer .wrap,.badges,.line,.tabs{display:flex;align-items:center}
+.bar{height:82px;justify-content:space-between}.brand{gap:9px;font-size:1.9rem;font-weight:650;line-height:1;letter-spacing:-.06em}.brand svg{transition:transform .7s cubic-bezier(.2,.8,.2,1)}.brand:hover svg{transform:rotate(-14deg)}
+nav{gap:36px;margin-left:6%}nav a,footer button{font-size:.96rem;position:relative;font-weight:500;transition:color .2s}nav a:after,footer button:after{content:'';position:absolute;bottom:-4px;left:0;right:0;height:1.5px;background:var(--accent);transform:scaleX(0);transition:transform .24s;transform-origin:left}nav a:hover:after,footer button:hover:after{transform:scaleX(1)}
+i{display:inline-flex;font-style:normal}svg{display:block;flex-shrink:0}.ico{height:21px;width:21px;flex-shrink:0}
+.actions{gap:5px}.user{background:var(--ink);color:var(--paper);margin-left:14px;gap:8px;font-size:.96rem;font-weight:500;border-radius:999px;height:43px;padding:0 20px;transition:background .25s,transform .25s}.user .ico,.btn .ico{width:19px;height:19px}.user:hover,.dark:hover{background:#494640;transform:translateY(-2px)}
+.round{position:relative;display:grid;place-items:center;min-width:42px;width:42px;aspect-ratio:1;border-radius:50%;transition:background .2s,transform .25s,color .2s}.round:hover,.compare:hover,.qty button:hover{background:var(--soft)}.actions .round:hover{transform:translateY(-2px)}.round b{font-size:12px;line-height:18px;position:absolute;min-width:18px;padding:0 3px;color:white;background:var(--accent);font-weight:550;top:0;right:0;border-radius:40px}.mobile{display:none}
+.hero{display:grid;grid-template-columns:52% 48%;align-items:center;min-height:clamp(423px,36vw,534px);padding:24px 0 29px;position:relative}.intro{position:relative;z-index:1;animation:enter .72s both}
+h1,h2,h3{font-family:var(--serif);font-weight:400}h1{font-size:clamp(3.55rem,5.65vw,5.5rem);letter-spacing:-.061em;line-height:.99;margin:0 0 22px}h1 em{font-weight:400;letter-spacing:-.055em;color:var(--accent)}.intro p{font-size:clamp(1.02rem,1.30vw,1.24rem);line-height:1.5;color:var(--muted);max-width:95%;letter-spacing:-.018em}.ctas{gap:12px;margin-top:30px}
+.btn{justify-content:center;min-height:48px;line-height:1.2;padding:12px 23px;font-weight:520;font-size:1rem;gap:10px;border-radius:40px;transition:transform .25s,background .23s,color .23s,box-shadow .3s}.accent{color:#fffaf5;background:var(--accent)}.accent:hover{background:#b24a2d;box-shadow:0 7px 21px #b6482922;transform:translateY(-2px)}.compare{padding:12px 16px}.dark{background:var(--ink);color:#fff}.outline{border:1px solid #c7c3ba}.outline:hover{background:var(--soft);border-color:#b6b0a7}.full{width:100%}.btn:active,.round:active,.user:active{transform:scale(.965)}
+.scene{display:grid;position:relative;place-items:center;animation:enter .9s .04s both}.etch{width:107%;max-width:680px;overflow:visible;transform:translate(var(--dx,0px),var(--dy,0px));transition:transform .42s ease-out}.spark>g,.headcat,.tail,.paw,.eyes,.twinkle{transform-box:fill-box;transform-origin:center}
+.spark>g{animation:spin 44s linear infinite}.spark{cursor:grab}.spark:hover>g{animation-duration:6s}.headcat{transform-origin:53% 90%;animation:head 6.5s ease-in-out infinite}.eyes{transform:translate(var(--px,0px),var(--py,0px));transition:transform .28s}.paw{transform-origin:93% 80%;animation:reach 6.5s infinite}.tail{transform-origin:8% 72%;animation:swish 5.3s infinite ease-in-out}.orbit path{animation:trace 48s linear infinite}.twinkle{animation:bright 3s ease-in-out infinite}.t2{animation-delay:-1.6s}
+@keyframes spin{to{transform:rotate(360deg)}}@keyframes trace{to{stroke-dashoffset:-280}}@keyframes head{0%,42%,76%,100%{transform:rotate(0)}54%,68%{transform:rotate(-6deg) translate(-2px,2px)}}@keyframes reach{0%,42%,76%,100%{transform:rotate(0deg)}56%,67%{transform:rotate(7deg) translate(-1px,-1px)}61%{transform:rotate(4deg)}}@keyframes swish{50%{transform:rotate(-9deg)}}@keyframes bright{0%,100%{opacity:1}50%{opacity:.55}}@keyframes enter{from{transform:translateY(14px);opacity:0}to{transform:none;opacity:1}}
+h2{font-size:clamp(2rem,3.2vw,3rem);letter-spacing:-.05em;line-height:1.13}
+.catalog,.how,.faq{border-top:1px solid var(--line);padding:38px 0 62px;scroll-margin-top:12px}.catalog{display:grid;grid-template-columns:auto 1fr auto;align-items:center;position:relative;gap:26px 28px}.topline{display:contents}.filters{justify-self:end;gap:4px;grid-area:1/2}.tools{gap:7px;position:relative;grid-area:1/3;z-index:2}.tools button.round,.panel-top .round{border:1px solid var(--line);background:transparent}.tools .round:hover,.panel-top .round:hover,.tools .round.on{background:#efebe2}
+.filters button,.tabs button{padding:10px 17px;border-radius:999px;font-weight:500;font-size:.96rem;transition:background .2s,color .25s;white-space:nowrap;line-height:1.3}.filters button:hover,.tabs button:hover{background:var(--soft)}.filters .active,.filters .active:hover,.tabs .active{background:var(--ink);color:white}
+#find,.grid,.extra{grid-column:1/-1}#find{display:flex;align-items:center;gap:12px;border:1px solid var(--line);border-radius:16px;padding:6px 12px 6px 20px;background:#fffdfa;animation:enter .23s both}#find input{border:0;outline:none;background:none;width:100%;min-width:0}#find:focus-within{border-color:var(--accent)}
+#sortmenu{position:absolute;background:#fffefa;right:0;top:52px;padding:6px;border-radius:16px;box-shadow:0 13px 36px #4535261c;border:1px solid var(--line);width:225px;animation:enter .2s both}
+#sortmenu button{padding:10px 12px;display:flex;width:100%;gap:8px;align-items:center;justify-content:space-between;font-size:.94rem;border-radius:12px}#sortmenu button:hover{background:var(--paper)}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}.card{--tint:#d66642;position:relative;background:#fffefa;border:1px solid #dedbd4;border-radius:22px;padding:26px;min-width:0;display:flex;flex-direction:column;isolation:isolate;overflow:hidden;animation:enter .53s var(--delay,0s) backwards;transition:transform .36s ease,border-color .3s,box-shadow .4s}
+.card.cm,.card.tp{--tint:#588171}.card.cu{--tint:#9674ae}.card:hover{border-color:color-mix(in srgb,var(--tint) 48%,var(--line));transform:translateY(-5px);box-shadow:0 14px 26px #4937210b}.card:before{content:'';position:absolute;inset:0;background:radial-gradient(ellipse at 98% -9%,color-mix(in srgb,var(--tint) 11%,transparent),transparent 58%);z-index:-1}
+.waves{position:absolute;right:-4px;top:-3px;width:62%;height:auto;color:var(--tint);opacity:.59;pointer-events:none;z-index:-1;transition:transform .8s cubic-bezier(.23,.9,.29,1);transform-origin:top right}.card:hover .waves{transform:scale(1.13) rotate(-5deg)}
+.mark{width:48px;height:48px;flex:none;transition:transform .45s}.card:hover .mark{transform:scale(1.06) rotate(-7deg)}
+.like{z-index:1;position:absolute;right:17px;top:17px;min-width:38px;width:38px;border:1px solid #211b151a;background:#fffefbf2}.like .ico{width:19px;height:19px}.like[aria-pressed=true],.like:hover{color:var(--accent);background:#fffaf5}.like[aria-pressed=true] .ico{fill:currentColor;animation:pop .27s}
+@keyframes pop{50%{transform:scale(1.26)}}
+.card h3{margin:20px 0 5px;font-weight:550;font-size:clamp(1.38rem,1.85vw,1.7rem);font-family:inherit;line-height:1.22;letter-spacing:-.043em}.card h3 button{font:inherit;text-align:left;letter-spacing:inherit}.card h3 button:after{content:'';position:absolute;inset:0;z-index:0}.card p,.hint,.faq p,.how p,.text{color:var(--muted);line-height:1.5;letter-spacing:-.011em}.card p{margin:0 0 24px}.card .foot{margin-top:auto;padding-top:18px;border-top:1px solid #ebe8e1;justify-content:space-between;gap:8px;align-items:center}
+.price{font-size:1.54rem;letter-spacing:-.04em;font-weight:570;white-space:nowrap;line-height:1.2}.price small,.hint,small{font-size:.9rem;font-weight:400;color:var(--muted);letter-spacing:0}.price small{margin-left:5px}.foot .btn{min-height:39px;font-size:.94rem;padding:10px 18px;position:relative;z-index:1;background:var(--soft);gap:7px}.foot .btn:hover,.foot .incart{background:var(--ink);color:#fff}.foot .btn .ico{width:17px;height:17px}.extra{justify-self:center}
+.how,.faq{padding:54px 0 76px}.how article{display:grid;grid-template-columns:repeat(3,1fr);gap:5%;margin-top:42px}.how .ico{width:28px;height:28px;color:var(--accent)}.how h3,.panel-body h3,.empty h3{font:560 1.21rem/1.28 -apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif;letter-spacing:-.03em;margin:14px 0 9px}.faq{display:grid;grid-template-columns:37% 1fr}.faq details{border-bottom:1px solid var(--line)}.faq summary{list-style:none;padding:17px 0;cursor:pointer;font-size:1.11rem;line-height:1.45;display:flex;justify-content:space-between;gap:18px;align-items:center}.faq summary::-webkit-details-marker{display:none}.faq summary:after{content:'+';font-size:1.65rem;line-height:1;transition:transform .3s}.faq details[open] summary:after{transform:rotate(45deg);color:var(--accent)}.faq details[open] p{padding:0 36px 22px 0;animation:enter .3s both}
+footer{border-top:1px solid var(--line)}footer .wrap{padding:32px 0;gap:32px;color:var(--muted);font-size:.9rem}footer .brand{color:var(--ink);font-size:1.45rem;margin-right:auto}footer .brand svg{width:30px}footer button{font-size:.9rem}
+dialog{width:min(524px,calc(100% - 24px));max-width:none;max-height:92dvh;background:#fdfbf6;color:var(--ink);border:0;border-radius:26px;padding:0;overscroll-behavior:contain;box-shadow:0 12px 80px #23160623}dialog[open]{animation:enter .29s cubic-bezier(.15,.83,.3,1) both}dialog::backdrop{background:#24221c61;backdrop-filter:blur(5px)}dialog.big{width:min(780px,calc(100% - 24px))}dialog.side{width:min(480px,100%);height:100dvh;max-height:100dvh;border-radius:24px 0 0 24px;margin:0 0 0 auto;animation:slide .32s cubic-bezier(.16,.76,.35,1)}@keyframes slide{from{transform:translateX(100%)}}
+.panel-top,.pair,.total{display:flex;align-items:center;justify-content:space-between;gap:14px}.panel-top{padding:24px 26px 18px;position:sticky;top:0;background:#fdfbf6f7;z-index:3;backdrop-filter:blur(10px)}.panel-top h2{font-size:2.08rem}.panel-body{padding:2px 27px 30px}.panel-body .text{margin:12px 0 22px}.panel-body .text a,.plainlink{text-decoration:underline;text-underline-offset:4px;color:#a74125}.panel-body .mark{width:44px;height:44px}.panel-body .like{position:static}.panel-body .btn+.btn{margin-top:10px}.panel-body .pair.pricebox{margin:12px 0 16px}.panel-body .text span{color:var(--ink)}.panel-body p+.row{margin-top:12px}
+.features{margin:14px 0 22px;padding:0;list-style:none;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:10px 0}.features li{padding:6px 0;display:flex;gap:10px}.features .ico{color:var(--accent);width:18px;margin-top:1px}.note{font-size:.92rem;padding:13px 15px;border-radius:12px;color:#664331;background:#f5eadd;margin:18px 0}.row{display:flex;gap:14px;padding:17px 0;border-bottom:1px solid var(--line);text-align:left;width:100%}.row .mark{width:34px;height:34px}.row .sp{flex:1;min-width:0}.row .sp b{display:block;letter-spacing:-.02em;overflow-wrap:anywhere;font-weight:560}.row strong{white-space:nowrap}.row small{display:block;margin:3px 0}.total{margin:22px 0;font-weight:580;font-size:1.15rem}.total b{font-size:1.4rem}.qty{display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:8px;overflow:hidden;gap:8px;margin-top:6px}.qty button{width:30px;height:32px}.qty span{min-width:20px;text-align:center}.qty button:disabled{cursor:default}
+.empty{text-align:center;display:grid;place-items:center;align-content:center;padding:46px 8px;grid-column:1/-1;color:var(--muted)}.empty h3{margin:18px 0 8px;color:var(--ink)}.empty .btn{margin-top:22px}.empty>.ico{width:36px;height:36px;color:var(--accent)}.choice{display:flex;cursor:pointer;align-items:center;gap:10px;padding:14px;border:1px solid var(--line);border-radius:13px;margin:10px 0}.choice:has(:checked){background:#f9eee5;border-color:#cf7c61}.choice input{margin-left:auto;accent-color:var(--accent);width:18px;height:18px}.tabs{gap:4px;margin:20px 0 10px}.tabs button{font-size:.92rem;padding:9px 14px}.tabs button:not(.active){border:1px solid var(--line)}
+.order{border-top:1px solid var(--line);padding:14px 0}.order .row{padding:10px 0;border:0}.order .row .mark{width:24px;height:24px}.order .pair b{font-weight:550}.pill{font-size:.83rem;padding:5px 9px;border-radius:10px;background:var(--soft)}.order .btn{font-size:.94rem;min-height:40px;padding:10px 14px}.compare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:20px;row-gap:14px}.compare-grid section{display:grid;grid-row:span 6;grid-template-rows:subgrid;align-items:start;padding:16px;border:1px solid var(--line);background:#fffdfa;border-radius:18px}.compare-grid .features{margin:0;border-bottom:0}.compare-grid .btn{font-size:.95rem;align-self:end;margin:0;padding:12px 6px}.compare-grid .hint{display:block}.compare-grid .price{white-space:normal}.selectBox{position:relative}.selectBox select{font-size:1rem;font-weight:550;letter-spacing:-.025em;background:var(--soft);border:0;border-radius:10px;padding:12px 31px 12px 9px;appearance:none;width:100%;cursor:pointer;text-overflow:ellipsis}.selectBox .ico{pointer-events:none;position:absolute;right:9px;top:50%;transform:translateY(-50%);width:17px}
+.toast{position:fixed;left:50%;bottom:28px;max-width:90vw;width:max-content;background:var(--ink);color:white;padding:13px 23px;font-size:.96rem;border-radius:16px;box-shadow:0 10px 22px #1112;opacity:0;pointer-events:none;transform:translate(-50%,18px);transition:opacity .2s,transform .28s;z-index:8}.toast.show{opacity:1;transform:translate(-50%,0)}.error{color:#8f2f25;background:#fff0e8;padding:12px;margin:14px 0;border-radius:8px}.menu a,.menu button{display:flex;gap:14px;align-items:center;padding:14px 0;border-bottom:1px solid var(--line);width:100%;font-size:1.1rem}
+@media(min-width:1450px){.hero{min-height:526px}}
+@media(max-width:1180px){.wrap{width:90%}.catalog{column-gap:18px}.filters button{padding:10px 13px}.grid{gap:16px}.card{padding:22px}.foot .btn{padding:10px 14px}.hero{min-height:396px}.bar{height:76px}.ctas{margin-top:24px}.faq{grid-template-columns:34% 1fr}.price{font-size:1.35rem}.price small{font-size:.85rem}}
+@media(max-width:1000px){.hero{grid-template-columns:54% 46%;min-height:362px}h1{font-size:clamp(3.2rem,6.1vw,3.8rem)}.wide{display:none}.ctas .btn{padding:11px 16px;font-size:.94rem}.ctas .compare{padding:11px}.ctas{gap:8px}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.bar nav{gap:20px;margin-left:12px}.catalog{row-gap:18px;grid-template-columns:auto 1fr auto}.card .mark{width:42px;height:42px}.waves{max-width:220px}.intro p{max-width:96%}footer .wrap{gap:20px;flex-wrap:wrap}.filters{grid-area:2/1/3/4;justify-self:start}.catalog #find{grid-row:3}.filters button{padding:9px 17px}.filters button:not(.active){border:1px solid var(--line)}.filters{gap:8px}.faq{grid-template-columns:1fr;gap:14px}.how article{gap:3%}}
+@media(max-width:780px){.bar nav,.fav-header{display:none}.mobile{display:grid}.bar{height:70px}.brand{font-size:1.62rem;gap:7px}.brand svg{width:32px}.actions{gap:2px}.user{margin:0 2px;padding:0 14px;height:39px}.ctas .btn{font-size:.9rem}.ctas .compare{padding:10px}.hero{grid-template-columns:56% 44%}.scene .etch{width:111%;transform:translateX(-1%)}h1{font-size:5.95vw}.hero{min-height:334px}.intro p{font-size:1rem}.hero .ctas{margin-top:20px;gap:3px}.how article{grid-template-columns:1fr;gap:25px;margin-top:24px}.how h3{margin:4px 0}.how article>div{display:grid;grid-template-columns:40px 1fr;gap:2px}.how article i{grid-row:span 2;align-self:start;margin-top:4px}.how article p{grid-column:2}.faq,.how{padding:36px 0 42px}.card .foot{flex-wrap:wrap}.catalog{padding:28px 0 40px}.card{padding:18px}}
+@media(max-width:670px){html{scrollbar-gutter:auto}.hero{display:flex;flex-direction:column;text-align:center;gap:10px;padding:42px 0 16px}.intro{width:100%}h1{font-size:clamp(2rem,10.8vw,4.1rem);letter-spacing:-.052em;line-height:1.01;margin-bottom:16px}.intro p{max-width:340px;margin:auto;font-size:1rem;line-height:1.44}.ctas{justify-content:center}.hero .ctas{gap:8px;margin-top:22px}.ctas .btn{gap:7px;min-height:45px;padding:10px 14px}.scene{width:min(95%,370px);margin:2px auto 0}.scene .etch{width:100%;transform:none}.grid{grid-template-columns:1fr;gap:14px}.card{padding:21px 22px}.card h3{margin-top:16px}.card p{margin-bottom:20px}.card .foot{padding-top:15px}.card .foot .btn{padding:10px 18px}.filters{gap:5px;width:100%;justify-content:space-between}.filters button{font-size:.89rem;padding:9px 0;flex:1 1 auto}.catalog{gap:18px 0}.catalog h2{font-size:clamp(1.54rem,6.8vw,2rem)}.tools{gap:6px}.tools button.round{width:36px;min-width:36px}.tools .ico{width:18px}.how,.faq{font-size:1rem}.faq summary{font-size:1rem}.faq h2,.how h2{font-size:1.88rem}.panel-body{padding:0 18px 24px}.panel-top{padding:18px}.panel-top h2{font-size:1.72rem}.panel-top .round{min-width:36px;width:36px}.compare-grid{column-gap:8px}.compare-grid section{padding:12px 8px}.compare-grid .features{font-size:.92rem;overflow-wrap:anywhere}.compare-grid .features li{gap:5px}.compare-grid .features .ico{display:none}.compare-grid .price small{display:block;margin-left:0}.compare-grid .selectBox select{font-size:.92rem}.compare-grid .mark{width:34px;height:34px}.panel-body .row{gap:10px}.compare-grid .btn{font-size:.9rem}dialog.side{border-radius:0}footer .wrap{flex-direction:column;align-items:flex-start;gap:15px}footer .brand{margin:0}.row{flex-wrap:wrap}.row .sp{min-width:86px}.row .round{width:35px;min-width:35px}}
+@media(max-width:375px){.user span{display:none}.user{width:38px;justify-content:center;padding:0}.hero .ctas{gap:4px}.ctas .btn{font-size:.87rem;padding:10px 12px}.ctas .btn .ico{width:16px}.compare .ico{display:none}.hero{padding-top:32px}.hero .intro p{font-size:.94rem}.card{padding:18px}.filters button{font-size:.83rem}.catalog h2{font-size:1.42rem}}
+@media(prefers-reduced-motion:reduce){*,*:after,*:before{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+.fleck{position:fixed;z-index:9;width:4px;height:7px;pointer-events:none;border-radius:4px}.price-table .row{padding:9px 0}.price-table .row:hover{background:#f4efe5}.price-table .row strong{font-variant-numeric:tabular-nums}.price-table small{margin-top:0}footer .wrap{flex-wrap:wrap}
+@media(min-width:1001px) and (max-width:1180px){.catalog .foot .btn{font-size:.875rem;padding:9px 12px}.catalog .price{font-size:1.23rem}}@media(max-width:470px){.compare-grid .selectBox select{font-size:.875rem;padding-right:24px}.compare-grid .selectBox .ico{right:4px}.compare-grid{gap:9px}.compare-grid section{padding:12px 9px}.compare-grid .features li,.compare-grid .hint{font-size:.9rem}.compare-grid .price{font-size:1.24rem}}
+
+.manage-link{margin-bottom:20px}.delivery{padding:14px 15px;background:#edf1e9;color:#305142;border-radius:14px;margin:12px 0;font-size:.95rem;overflow-wrap:anywhere;white-space:pre-wrap}.delivery p{margin:4px 0}.pill.issued{background:#e2eee2;color:#306447}.pill.working{background:#e8eaf8;color:#47527a}.pill.new{background:#fbe2d2;color:#994022}
+.filters{gap:4px}.filters button{padding-inline:13px;font-size:.94rem}
+@media(min-width:1001px) and (max-width:1070px){nav{gap:19px;margin-left:12px}.bar .actions{gap:0}.user{margin-left:5px}}
+@media(max-width:870px){.actions .fav-header{display:none}.bar nav{gap:16px;margin-left:0}}
+@media(max-width:430px){.user{padding:0 10px}.actions .round{min-width:36px;width:36px}.filters button{padding-inline:6px;font-size:.875rem}}
+@media(max-width:375px){.filters button{font-size:.84rem}.brand{gap:4px}.actions .round{min-width:34px;width:34px}.bar .actions{gap:0}.actions .user{padding:0}.manage-link{font-size:.92rem}}
+`],
+  "/icon.svg":["image/svg+xml", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 46 44" width="40" height="38" aria-hidden="true"><path fill="#252421" d="M4 23 3 6Q3 2 7 5L16 11Q23 9 30 11L39 4Q43 1 43 7L42 23Q44 41 23 41Q2 41 4 23Z"/><g transform="rotate(-7 23 25)"><ellipse fill="#fff6e2" cx="16" cy="24" rx="5" ry="7"/><ellipse fill="#fff6e2" cx="30" cy="24" rx="5" ry="7"/><ellipse cx="17.4" cy="23" rx="2.4" ry="4.3"/><ellipse cx="31.4" cy="23" rx="2.4" ry="4.3"/><path fill="#e4774a" d="M20 30Q23 28 26 30L23 33Z"/></g><path fill="#d5633e" d="m22 0 1.8 4 4.2 1.4-4.2 1.3L22 11l-1.6-4.3-4.5-1.3L20.4 4Z"/></svg>`],
+  "/app.js":["text/javascript", `const companies={claude:{label:'Claude',site:'https://claude.com/pricing',vendor:'Anthropic'}};
+let plans=[
+ ['cp','claude','Claude Pro',20,'Для текстов, аналитики и кода','Проекты и документы','Claude Code','Расширенный доступ к моделям Claude'],
+
+
+ ['cm','claude','Claude Max',100,'Для ежедневной работы над крупными проектами','Пятичасовой лимит в 5 раз выше Pro','Недельный лимит в 5 раз выше Pro','Включает возможности Pro'],
+
+
+ ['cu','claude','Claude Ultra',200,'Для интенсивной работы с кодом','Недельный лимит в 10 раз выше Pro','Включает Claude Code','Условия лимитов зависят от верификации'],
+
+
+ ['ts','claude','Claude Team Standard',25,'Для совместной работы команды','От 2 до 150 участников','Общее управление оплатой','Единый вход (SSO)'],
+
+
+ ['tp','claude','Claude Team Premium',125,'Для команд с высокой нагрузкой','От 2 до 150 участников','Лимит в 5 раз выше Standard','Общее управление оплатой и SSO'],
+
+].map(([id,brand,name,price,note,...features])=>({id,brand,name,price,note,features,min:id[0]==='t'?2:1,max:id[0]==='t'?150:1}));
+
+const $=q=>document.querySelector(q), $$=q=>Array.from(document.querySelectorAll(q));
+const paths={manage:'M4 3h7v8H4zM15 3h5v5h-5zM4 15h7v6H4zM15 12h5v9h-5z',heart:'M20.9 5.6a5.6 5.6 0 0 0-7.9 0l-1 1-1-1a5.6 5.6 0 0 0-7.9 7.9L12 22l8.9-8.5a5.6 5.6 0 0 0 0-7.9Z',bag:'M4 7h16l1.2 12.5a2 2 0 0 1-2 2.2H4.8a2 2 0 0 1-2-2.2L4 7Zm4 2V6a4 4 0 1 1 8 0v3',user:'M19.5 21v-1a5.5 5.5 0 0 0-5.5-5.5h-4A5.5 5.5 0 0 0 4.5 20v1M16.2 7a4.2 4.2 0 1 1-8.4 0a4.2 4.2 0 1 1 8.4 0Z',search:'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0ZM16 16l5.5 5.5',menu:'M3 6h18M3 12h18M3 18h18',grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',compare:'M3 5.5h6.5v13H3Zm11.5-3H21v19h-6.5Z',sort:'M4 7h9m4 0h3m-16 10h3m4 0h9M17 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM11 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z',x:'M5 5l14 14M5 19 19 5',tick:'M4 12l5 5L20 6',down:'M6 9l6 6 6-6',plus:'M4 12h16M12 4v16',trash:'M3 6h18M5.5 6l1 15h11l1-15M9 6V3h6v3m-5 5v6m4-6v6',card:'M3 5h18v14H3zM3 10h18M7 15h3',qr:'M3 3h7v7H3Zm11 0h7v7h-7zM3 14h7v7H3Zm11 0v3h3v4m4-7v3m0 4v.1',receipt:'M5 3l2 1.5L9 3l3 1.5L15 3l2 1.5L19 3v18l-3-1.5-4 1.5-4-1.5L5 21V3Zm4 6h6m-6 5h4'};
+const ic=k=>\`<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="\${paths[k]}"/></svg>\`;
+$$('[data-i]').forEach(x=>x.innerHTML=ic(x.dataset.i));
+
+function logo(b){
+
+ const svg=\`<path fill="#cf603f" d="M8.66 31.52l9.45-5.32.16-.46-.16-.26h-.46L16.07 25l-5.39-.7-5.15-.92-4.97-.85L0 21.82l.05-1.56.85-.92 1.24.07 3.32.25 4.98.35 3.6.27 5.34.55h.84l.13-.34-.28-.2-.23-.18-5.15-3.49-5.57-3.69-2.92-2.12-.42-1.48.82-1.05 1.56.11.48.13 2.96 2.21 4.78 3.51 2.56 1.85 3.81 2.83.33-.23.05-.22-.17-.38-1.91-3.46-2.06-4.13-1.44-3.23-.43-1.54-.1-1.55 1.7-.98 1.71.43.85 1.97 1.29 3.7 2.02 5.04.45 1.5.72 1.4.53-.1.09-.44.21-2.43.41-5.09.34-4.84.05-1.37.66-1.64L29.84 0l1.25.71.48 1.39-.26.9-.58 4.66-.94 5.78-.61 3.87.35.09.39-.39 1.56-2.06 2.58-3.37 3.84-4.86 1.78-1.9 1.52.09 1.2 1.66-.55 1.72-1.39 1.77-2.73 3.54-3.79 4.94-.3.8.33.29.55-.25 3.64-1.55 3.59-1.49 3.14-1.05 1.85-.11 1.02 1.34-.18 1.63-2.25 1.56-3.95 1.54-5.24 2.16-.28.26.14.32 2.6.52 3.37.61 2.81.71 1.73.73.36 1.52-.69 1.35-1.27.26-2.33-.5-3.74-.94-4.67-1.3-.51.09.02.42 2.09 2.33 3.84 4.65 2.32 3.1.12 1.59-1.16 1.18-1.81-.35-2.09-2.24-3.43-4.71-2.2-2.74-.34.14.04.46.98 4.98.82 5.33.33 2.85-.73 1.62-1.83.33-1.22-1.02-.57-2.84-.68-4.5-.84-5.13-.27-.87-.42.04-.38.81-1.93 5.3-1.93 4.92-1.65 3.07-1.82.71-1.59-1.04-.33-1.64 1.71-3.34 2.45-5.32 1.56-3.97-.26-.3-.58.27-3.13 3.73-3.94 4.65-3.01 3.19-2.12.28-1.3-1.47.55-1.8 2.92-3.1 3.65-3.94 2.75-3.52-.19-.35-.46.07-5.45 3.22-4.86 2.8-2.54 1.34-1.79-.32-1.07-1.56.54-1.61Z"/>\`;
+ return \`<svg aria-hidden="true" class="mark" viewBox="0 0 48 48">\${svg}</svg>\`
+}
+const waves=b=>\`<svg class="waves" viewBox="0 0 240 127" fill="none" stroke="currentColor" stroke-width=".92" aria-hidden="true">\${Array.from({length:25},(_,i)=>\`<path d="\${b==='cp'||b==='ts'?\`M\${10+i*5} -4Q\${13+i*5} \${48+i} \${95+i*2} \${40-i*.8}T250 \${124-i*4}\`:b==='cm'||b==='tp'?\`M\${18+i*6} -4C\${72+i*3} \${87-i*.9} \${163+i*1.6} \${0-i*2.8} 250 \${121-i*3.1}\`:\`M\${40+i*3} -5C\${114+i*5.2} \${87-i*2} \${120+i*4} \${-42+i*.75} 253 \${111-i*4.4}\`}"/>\`).join('')}</svg>\`;
+const d=$('#modal'), box=$('#panel'), fmt=n=>'$'+n.toLocaleString('ru-RU',{minimumFractionDigits:n%1?2:0,maximumFractionDigits:2}), esc=s=>String(s).replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c])), get=id=>plans.find(p=>p.id===id), sum=arr=>arr.reduce((s,j)=>s+Math.round(get(j.id).price*100)*j.qty,0)/100;
+let me=null,branch='all',sort=0,expanded=false,mode='',itemId='',duo=['cp','cm'],pay='sbp',working=false,pending='',fbusy=false,toastTimer,ref=null;
+let cart=[];
+const textsort=['По умолчанию','Сначала дешевле','Сначала дороже'];
+async function api(url,data){const res=await fetch('/api/'+url,{method:data?(url==='favorites'?'PUT':'POST'):'GET',headers:data?{'Content-Type':'application/json'}:{},body:data?JSON.stringify(data):undefined,cache:'no-store'});if(res.status===401){location.replace('/login?next=shop');throw Error('Войдите в Murr ещё раз.')} let info;try{info=await res.json()}catch{throw Error('Кабинет временно недоступен. Обновите страницу.')}if(!res.ok)throw Object.assign(Error(info.error||'Повторите попытку.'),{status:res.status});
+ const prev=JSON.stringify(plans);me=info;
+ if(info.plans){plans=info.plans.filter(p=>p.available!==false);cart=cart.filter(it=>get(it.id));if(prev!==JSON.stringify(plans))catalog()}
+ $('#manage').hidden=!info.admin;return info}
+const storageKey=()=>me?'murr-bag-'+me.email:null;
+function state(){
+ if(me){try{sessionStorage.setItem(storageKey(),JSON.stringify(cart))}catch{}}
+ for(const [el,n] of [[$('#nbag'),cart.length],[$('#nfav'),me?.favorites?.filter(get).length||0]]){el.hidden=n===0;el.textContent=n}
+}
+const param=(key,id)=>\`data-a="\${key}" data-id="\${esc(id)}"\`;
+function like(id){const active=me?.favorites.includes(id)||false;return \`<button class="round like" \${param('like',id)} aria-pressed="\${active}" aria-label="\${active?'Убрать из избранного':'В избранное'} · \${get(id).name}">\${ic('heart')}</button>\`}
+function ad(p,small=false){const inside=cart.some(it=>it.id===p.id);return \`<button class="btn \${inside?'incart ':''}\${small?'':'dark full'}" \${param('add',p.id)} aria-label="\${inside?'В корзине':'В корзину'} · \${p.name}">\${inside?ic('tick'):small?'':ic('bag')}\${inside?'В корзине':'В корзину'}</button>\`}
+const price=p=>\`<div class="price">\${fmt(p.price)}<small>\${p.min===2?'за место':'/ мес.'}</small></div>\`;
+const details=p=>\`<ul class="features">\${p.features.map(x=>\`<li>\${ic('tick')}\${x}</li>\`).join('')}</ul>\`;
+const empty=(icon,title,sub,button='К каталогу',action='back')=>\`<section class="empty">\${ic(icon)}<h3>\${title}</h3><span>\${sub}</span><button class="btn outline" data-a="\${action}">\${button}</button></section>\`;
+function catalog(){
+ const q=$('#query').value.trim().toLowerCase();
+ $('.filters').innerHTML=Object.entries({all:{label:'Все'},individual:{label:'Для себя'},team:{label:'Для команды'}}).map(([key,v])=>\`<button \${param('filter',key)} class="\${key===branch?'active':''}" aria-pressed="\${key===branch}">\${v.label}</button>\`).join('');
+ let data=plans.filter(p=>(branch==='all'||(p.min>1?'team':'individual')===branch)&&[p.name,p.note,companies[p.brand].label,companies[p.brand].vendor,...p.features].join(' ').toLowerCase().includes(q));
+ if(sort)data.sort((a,b)=>(a.price-b.price)*(sort===1?1:-1));
+ $('#cards').innerHTML=data.slice(0,expanded||q?99:6).map((p,i)=>\`<article class="card \${p.brand} \${p.id}" style="--delay:\${Math.min(.24,i*.05)}s">\${waves(p.id)}\${logo(p.brand)}\${like(p.id)}<h3><button \${param('detail',p.id)}>\${p.name}</button></h3><p>\${p.note}</p><div class="foot">\${price(p)}\${ad(p,true)}</div></article>\`).join('')||empty('search','Тарифов не нашлось','Попробуйте другое название или снимите фильтры.','Сбросить фильтры','reset');
+ if(!plans.length)$('#cards').innerHTML=empty('bag','Тарифы временно скрыты','Проверьте доступность позже.','Обновить','reload');
+ $('[data-a="compare"]').hidden=plans.length<2;
+ $('.extra').hidden=data.length<=6||!!q;
+ $('#more').innerHTML=(expanded?'Свернуть':'Все тарифы ('+data.length+')')+ic('down');
+ $('#sortbtn').classList.toggle('on',sort>0);$('#sortmenu').innerHTML=textsort.map((v,i)=>\`<button \${param('order',i)}>\${v}\${sort===i?ic('tick'):''}</button>\`).join('');
+}
+function refresh(){state();$$('.card').forEach(el=>{const p=get(el.querySelector('h3 button').dataset.id);el.querySelector('.like').outerHTML=like(p.id);el.querySelector('.foot button').outerHTML=ad(p,true)})}
+function notify(text){const t=$('.toast');if(d.open){let e=$('#msg');if(e){e.hidden=false;e.textContent=text;e.scrollIntoView({block:'nearest'});return}}t.textContent=text;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),3000)}
+const link=(address,label,cls='plainlink')=>\`<a href="\${address}" target="_blank" rel="noopener noreferrer" class="\${cls}">\${label}</a>\`;
+function panel(which,title,html,size=''){
+ if(!d.open)ref=document.activeElement;
+ const top=d.scrollTop,same=mode===which&&d.open;
+ mode=which;d.className=size;box.innerHTML=\`<div class="panel-top"><h2 id="dtitle">\${title}</h2><button class="round" data-a="close" aria-label="Закрыть" autofocus>\${ic('x')}</button></div><div class="panel-body">\${html}<div id="msg" class="error" role="alert" hidden></div></div>\`;
+ if(!d.open)d.showModal();
+ d.scrollTop=same?top:0;
+}
+function detail(id){const p=get(id);if(!p){if(d.open)d.close();return notify('Тариф уже недоступен')}itemId=id;panel('detail',p.name,\`<div class="pair">\${logo(p.brand)}\${like(p.id)}</div><p class="text">\${p.note}</p><div class="pair pricebox">\${price(p)}<small>\${p.min>1?'В месяц, от двух мест':'Один месяц'}</small></div>\${details(p)}\${link(companies[p.brand].site,'Перейти к тарифам Claude','btn accent full')}\${ad(p)}<button class="btn full" \${plans.length<2?'hidden':''} \${param('vs',p.id)}>\${ic('compare')}Сравнить с другим тарифом</button><p class="hint">Покупку оформляет \${companies[p.brand].vendor}. Цена на сайте Anthropic может отличаться. В корзине Murr можно проверить оформление без списания денег.</p>\`)}
+function comparison(){
+ if(plans.length<2)return notify('Для сравнения нужны два открытых тарифа.');
+ if(!get(duo[0])||!get(duo[1]))duo=plans.slice(0,2).map(p=>p.id);
+ let html=duo.map((id,i)=>{const p=get(id);return \`<section>\${logo(p.brand)}<div class="selectBox"><select aria-label="Тариф \${i+1}" data-side="\${i}">\${plans.map(v=>\`<option value="\${v.id}" \${v.id===id?'selected':''} \${v.id===duo[1-i]?'disabled':''}>\${v.name}</option>\`).join('')}</select>\${ic('down')}</div>\${price(p)}<p class="hint">\${p.note}</p>\${details(p)}<button class="btn dark" \${param('detail',p.id)}>Подробнее</button></section>\`}).join('');
+ panel('compare','Сравнение тарифов',\`<p class="hint" style="margin-bottom:20px">Выберите по тарифу в каждом столбце. Цены указаны за месяц.</p><div class="compare-grid">\${html}</div>\`,'big')
+}
+function rows(edit){return cart.map(it=>{const p=get(it.id);return \`<div class="row">\${logo(p.brand)}<div class="sp"><b>\${p.name}</b><small>\${p.min>1?it.qty+' × '+fmt(p.price):'1 месяц'}</small>\${edit&&p.min>1?\`<div class="qty"><button \${param('minus',p.id)} \${it.qty<=p.min?'disabled':''} aria-label="Убрать место">−</button><span>\${it.qty}</span><button aria-label="Добавить место" \${param('plus',p.id)} \${it.qty>=p.max?'disabled':''}>+</button></div>\`:''}</div><strong>\${fmt(p.price*it.qty)}</strong>\${edit?\`<button class="round" \${param('remove',p.id)} aria-label="Удалить \${p.name}">\${ic('trash')}</button>\`:''}</div>\`}).join('')+\`<div class="total">За месяц<b>\${fmt(sum(cart))}</b></div>\`}
+function bag(){
+ panel('cart','Корзина',cart.length?rows(true)+\`<p class="note">Тестовый заказ. Деньги не спишутся, подписка не активируется.</p><button class="btn accent full" data-a="checkout">К оформлению</button><button class="btn full" data-a="close">Продолжить выбор</button><h3>Купить на сайте Claude</h3>\${[...new Set(cart.map(i=>get(i.id).brand))].map(k=>link(companies[k].site,companies[k].label,'btn outline full')).join('')}\`:empty('bag','Корзина пока пуста','Добавьте подписку, чтобы рассчитать сумму за месяц.'),'side');
+}
+function checkout(){
+ if(!me)return noauth();
+ if(!cart.length)return bag();
+ panel('checkout','Оформление',rows(false)+\`<h3>Способ оплаты</h3>\${['sbp','card'].map(k=>\`<label class="choice">\${ic(k==='sbp'?'qr':'card')}\${k==='sbp'?'СБП':'Банковская карта'}<input type="radio" name="pay" value="\${k}" \${k===pay?'checked':''}></label>\`).join('')}<div class="note">Тестовый режим. Данные карты и перевод денег не нужны. Заказ появится в кабинете без активации подписки.</div><button class="btn accent full" data-a="submit">Оформить без оплаты</button><button class="btn full" data-a="cart">Вернуться в корзину</button>\`,'side')
+}
+function noauth(){panel('err','Кабинет',empty('user','Нет связи с кабинетом','Проверьте соединение и повторите вход.','Обновить','retry'),'side')}
+function account(view='user'){
+ if(!me)return noauth();
+ const saved=view==='saved';
+ const tab=\`\${me.admin?'<a class="btn outline manage-link" href="/admin">'+ic('manage')+'Управление магазином</a>':''}<div class="row" style="padding-top:2px">\${ic('user')}<div class="sp"><b>\${esc(me.email)}</b></div></div><div class="tabs"><button class="\${!saved?'active':''}" data-a="user">Заказы · \${me.orders.length}</button><button class="\${saved?'active':''}" data-a="saved">Избранное · \${me.favorites.filter(get).length}</button></div>\`;
+ const entries=saved?me.favorites.map(id=>get(id)).filter(Boolean).map(p=>\`<div class="row">\${logo(p.brand)}<button class="sp" style="text-align:left" \${param('detail',p.id)}><b>\${p.name}</b><small>\${fmt(p.price)} в месяц</small></button>\${like(p.id)}</div>\`).join('')||empty('heart','Список пока пуст','Сохраняйте тарифы сердечком на карточке.'):me.orders.map(o=>\`<article class="order"><div class="pair"><b>№ \${o.id.slice(0,8).toUpperCase()}</b><span class="pill \${o.status}">\${({new:'Новая заявка',working:'В работе',issued:'Выдано',cancelled:'Отменено'})[o.status]}</span></div><small>\${new Date(o.created).toLocaleDateString('ru-RU')} · \${o.method==='card'?'Карта':'СБП'} · Без списания</small>\${o.items.map(it=>\`<div class="row">\${logo(get(it.id)?.brand)}<div class="sp">\${esc(it.name)}\${it.qty>1?' × '+it.qty:''}</div><b>\${fmt(it.price*it.qty)}</b></div>\`).join('')}\${o.message?\`<div class="delivery"><strong>Сообщение магазина</strong><p>\${esc(o.message)}</p></div>\`:''}<div class="pair"><b>\${fmt(o.total)}</b>\${(o.status==='new'||o.status==='working')?\`<button class="btn outline" \${param('cancel',o.id)}>Отменить заказ</button>\`:o.items.some(z=>get(z.id))?\`<button class="btn outline" \${param('repeat',o.id)}>В корзину</button>\`:''}</div></article>\`).join('')||empty('receipt','Заказов пока нет','Здесь появятся тестовые заказы из корзины Murr.');
+ panel(view,'Личный кабинет',tab+entries,'side')
+}
+function removeFilters(){branch='all';sort=0;expanded=false;$('#query').value='';$('#find').hidden=true;catalog()}
+function closeSort(){$('#sortmenu').hidden=true;$('#sortbtn').setAttribute('aria-expanded','false')}
+function actionsBusy(b){working=b;$$('#panel button,#panel input').forEach(it=>it.disabled=b)}
+function animateBag(){if(!matchMedia('(prefers-reduced-motion: reduce)').matches)$('.cart-header').animate([{transform:'scale(1)'},{transform:'scale(1.3) rotate(6deg)'},{transform:'scale(1)'}],{duration:380})}
+async function run(btn){
+ const {a,id}=btn.dataset;
+ if(working)return;
+ const change=()=>{pending='';refresh();bag()};
+ switch(a){
+ case 'menu':panel('menu','Меню','<div class="menu"><a href="#catalog">Каталог</a><a href="#how">Как купить</a><a href="#faq">Вопросы</a><button data-a="saved">Избранное</button><button data-a="compare">Сравнение</button><button data-a="user">Личный кабинет</button></div>','side');break;
+ case 'reload':location.reload();break;
+ case 'user':case 'saved':await initial;await api('me');account(a);break;
+ case 'back':d.close();removeFilters();$('#catalog').scrollIntoView();break;
+ case 'retry':try{await loadMe();account()}catch{notify('Не удалось подключиться. Попробуйте позже.')}break;
+ case 'close':d.close();break;
+ case 'detail':detail(id);break;
+ case 'compare':comparison();break;
+ case 'vs':duo=[id,duo.find(k=>k!==id)||plans.find(p=>p.id!==id)?.id];comparison();break;
+ case 'filter':branch=id;expanded=false;catalog();break;
+ case 'reset':removeFilters();break;
+ case 'search':$('#find').hidden=!$('#find').hidden;if(!$('#find').hidden)$('#query').focus();else{$('#query').value='';catalog()}break;
+ case 'clear':$('#find').hidden=true;$('#query').value='';catalog();break;
+ case 'order':sort=Number(id);catalog();break;
+ case 'sort':$('#sortmenu').hidden=!$('#sortmenu').hidden;btn.setAttribute('aria-expanded',!$('#sortmenu').hidden);break;
+ case 'more':expanded=!expanded;catalog();if(!expanded)$('#catalog').scrollIntoView();break;
+ case 'like':{
+  if(fbusy)return;
+  await initial;if(!me)return noauth();fbusy=true;
+  const fav=me.favorites.includes(id);if(!fav)burst(btn);
+  try{await api('favorites',{favorites:fav?me.favorites.filter(k=>k!==id):[...me.favorites,id]});refresh();if(d.open&&mode==='saved')account('saved');else if(d.open&&mode==='detail')detail(itemId);else notify(fav?'Удалено из избранного':'Сохранено в избранном')}finally{fbusy=false}break
+ }
+ case 'add':await initial;if(!get(id))return notify('Тариф уже недоступен');if(!cart.some(i=>i.id===id)){cart.push({id,qty:get(id).min});pending=''}animateBag();refresh();bag();break;
+ case 'cart':await initial;bag();break;
+ case 'remove':cart=cart.filter(it=>it.id!==id);change();break;
+ case 'plus':case 'minus':{let it=cart.find(x=>x.id===id);it.qty=Math.min(get(id).max,Math.max(get(id).min,it.qty+(a==='plus'?1:-1)));change();break}
+ case 'checkout':checkout();break;
+ case 'submit':{
+  if(!cart.length||!me)return;
+  if(!pending)pending=crypto.randomUUID();
+  actionsBusy(true);
+  try{await api('orders',{requestId:pending,items:cart,method:pay,total:sum(cart)});cart=[];pending='';refresh();panel('success','Заказ сохранён',\`<div class="empty">\${ic('tick')}<h3>Пробный заказ в кабинете</h3><span>Оплаты и активации подписки не было.</span><button class="btn accent" data-a="user">Мои заказы</button><button class="btn" data-a="back">Вернуться в каталог</button></div>\`)}
+  catch(e){if(e.status===409){pending='';await api('me');refresh();bag();notify('Условия заказа изменились. Проверьте сумму в корзине.')}else throw e}
+  finally{actionsBusy(false)}break
+ }
+ case 'cancel':actionsBusy(true);try{await api('cancel',{id});account()}finally{actionsBusy(false)}break;
+ case 'repeat':{const o=me.orders.find(o=>o.id===id);for(const q of o.items){if(get(q.id)&&!cart.find(i=>i.id===q.id))cart.push({id:q.id,qty:q.qty})}change();break}
+
+ case 'sources':panel(a,'О тарифах',\`<p class="text">Murr — независимая витрина Claude. Пробные заказы не требуют оплаты и не активируют подписку. Цены для демонстрации задаёт администратор магазина.</p>\${link(companies.claude.site,'Тарифы на сайте Anthropic','btn dark full')}\`);break;
+ case 'privacy':panel(a,'Данные и конфиденциальность',\`<p class="text">Это закрытая версия Murr. Вы вошли как владелец. Данные заявок хранятся на сервере магазина. К идентификатору пользователя привязаны избранные тарифы, состав, сумма, дата, статус и выбранный способ оплаты пробных заказов.</p><p class="text">Содержимое корзины хранится в текущей вкладке. Удалять позиции и отменять пробные заказы можно в кабинете и корзине. Отменённые заказы остаются в истории.</p><p class="text">Магазин не запрашивает реквизиты карт и данные для входа в Claude. Ссылки на Anthropic открываются в отдельной вкладке.</p>\`);break;
+ }
+}
+document.addEventListener('click',e=>{
+ if(!e.target.closest('#sortbtn'))closeSort();
+ if(e.target===d){const r=d.getBoundingClientRect();if(!working&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))d.close();return}
+ if(e.target.closest('.menu a'))d.close();
+ const target=e.target.closest('button[data-a]');if(!target)return;
+ run(target).catch(err=>notify(err instanceof TypeError?'Не удалось связаться с сервером. Повторите попытку.':err.message));
+});
+$('#query').addEventListener('input',catalog);
+document.addEventListener('change',e=>{const t=e.target;if(t.name==='pay'){pending='';pay=t.value}if(t.dataset.side!==undefined){duo[+t.dataset.side]=t.value;comparison();$('select[data-side="'+t.dataset.side+'"]').focus()}});
+d.addEventListener('cancel',e=>{if(working)e.preventDefault()});
+d.addEventListener('close',()=>{mode='';if(ref?.isConnected)ref.focus({preventScroll:true})});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeSort();if(!d.open&&!$('#find').hidden)$('#find button').click()}if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'&&!d.open){e.preventDefault();$('#catalog').scrollIntoView();$('#find').hidden=false;$('#query').focus()}});
+if(matchMedia('(pointer:fine) and (prefers-reduced-motion:no-preference)').matches){
+ const scene=$('.etch');
+ document.addEventListener('pointermove',ev=>{
+ const x=(ev.clientX/innerWidth-.5)*2,y=(ev.clientY/innerHeight-.5)*2;
+ scene.style.setProperty('--dx',5*x+'px');scene.style.setProperty('--dy',5*y+'px');scene.style.setProperty('--px',3.3*x+'px');scene.style.setProperty('--py',4*y+'px')
+ },{passive:true});
+ scene.addEventListener('click',()=>{$('.paw').animate([{transform:'rotate(0)'},{transform:'rotate(12deg)'},{transform:'rotate(0)'}],{duration:480});$('.spark>g').animate([{transform:'rotate(0)'},{transform:'rotate(200deg)'}],{duration:760,easing:'ease-out'})})
+}
+async function loadMe(){await api('me');try{let stored=JSON.parse(sessionStorage.getItem(storageKey())||'[]');if(Array.isArray(stored))cart=stored.filter(j=>{const p=get(j?.id);return p&&Number.isInteger(j.qty)&&j.qty>=p.min&&j.qty<=p.max}).map(j=>({id:j.id,qty:j.qty}))}catch{}refresh()}
+$('#cards').innerHTML='<p class="hint">Загружаем тарифы…</p>';
+const initial=loadMe().then(catalog).then(()=>{if(location.hash==='#orders')account()}).catch(()=>{me=null;$('#cards').innerHTML=empty('bag','Витрина временно недоступна','Проверьте соединение и обновите страницу.','Обновить','reload')});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!working&&me){api('me').then(()=>{refresh();if(d.open&&['user','saved'].includes(mode))account(mode);else if(d.open&&['cart','checkout'].includes(mode))bag()}).catch(()=>{})}});
+
+
+
+
+
+
+
+
+
+function burst(el){
+ if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+ const b=el.getBoundingClientRect();if(!b.width)return;
+ const layer=d.open?box:document.body;
+ for(let i=0;i<11;i++){
+ const a=i/11*Math.PI*2,dist=26+Math.random()*23,f=document.createElement('span');
+ f.className='fleck';f.style.cssText='top:'+(b.top+b.height/2)+'px;left:'+(b.left+b.width/2)+'px;transform:rotate('+i+'rad);background:'+['#cb603c','#1b211b','#dd9456'][i%3];
+ layer.append(f);f.animate([{translate:'0px 0px',opacity:1,scale:.4},{opacity:1,scale:1,offset:.36},{translate:Math.cos(a)*dist+'px '+Math.sin(a)*dist+'px',opacity:0,scale:.25}],{duration:480+Math.random()*220,easing:'ease-out'}).onfinish=()=>f.remove()
+ }
+}
+if(!matchMedia('(prefers-reduced-motion: reduce)').matches){
+ const ob=new IntersectionObserver(entries=>entries.forEach(e=>{if(e.isIntersecting){e.target.animate([{opacity:.15,transform:'translateY(17px)'},{opacity:1,transform:'translateY(0px)'}],{duration:550,easing:'ease-out'});ob.unobserve(e.target)}}),{threshold:.12});
+ $$('.how article>div, .faq details').forEach(e=>ob.observe(e))
+}`],
+  "/admin":["text/html", `<!doctype html>
+<html lang="ru"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Murr · Управление</title><link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/admin.css">
+</head><body class="desk">
+<aside><div class="as-head"><a href="/admin" class="brand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 46 44" width="40" height="38" aria-hidden="true"><path fill="#252421" d="M4 23 3 6Q3 2 7 5L16 11Q23 9 30 11L39 4Q43 1 43 7L42 23Q44 41 23 41Q2 41 4 23Z"/><g transform="rotate(-7 23 25)"><ellipse fill="#fff6e2" cx="16" cy="24" rx="5" ry="7"/><ellipse fill="#fff6e2" cx="30" cy="24" rx="5" ry="7"/><ellipse cx="17.4" cy="23" rx="2.4" ry="4.3"/><ellipse cx="31.4" cy="23" rx="2.4" ry="4.3"/><path fill="#e4774a" d="M20 30Q23 28 26 30L23 33Z"/></g><path fill="#d5633e" d="m22 0 1.8 4 4.2 1.4-4.2 1.3L22 11l-1.6-4.3-4.5-1.3L20.4 4Z"/></svg>Murr</a><a href="/" class="to-shop"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10v11h16V10M2 9l2-6h16l2 6a3.3 3.3 0 0 1-6.7 0 3.3 3.3 0 0 1-6.6 0A3.3 3.3 0 0 1 2 9Zm7 12v-6h6v6"/></svg>Витрина</a></div>
+<div class="side-label">Магазин</div>
+<nav id="menu"><a href="#orders"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13 6 4h12l3 9v7H3v-7Zm0 0h5l2 3h4l2-3h5"/></svg><span>Заявки</span><b id="newcount" hidden></b></a>
+<a href="#plans"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h10l9 9-10 10-9-9ZM10 8a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z"/></svg><span>Тарифы</span></a>
+<a href="#analytics"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21V10h3v11zm7 0V3h3v18zm7 0v-7h3v7Z"/></svg><span>Сводка</span></a>
+<a href="#journal"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5v5h5m-5 0a9 9 0 1 1 1 7m8-10v6l3 2"/></svg><span>История</span></a></nav>
+<div class="side-foot"><a class="shop-link" href="/"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10v11h16V10M2 9l2-6h16l2 6a3.3 3.3 0 0 1-6.7 0 3.3 3.3 0 0 1-6.6 0A3.3 3.3 0 0 1 2 9Zm7 12v-6h6v6"/></svg>На витрину</a>
+<div class="owner"><span class="avatar"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 21a7 6 0 0 1 14 0M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"/></svg></span><div><b>Администратор</b><span id="who"></span></div></div></div></aside>
+<main><div class="main-inner"><div class="heading"><div><div class="demo"><i></i>Тестовый режим<form method="post" action="/logout" style="margin:0"><button style="cursor:pointer;font:inherit;font-size:14px;color:#625b50;border:0;background:transparent;padding:6px" type="submit">Выйти</button></form></div><h1 id="page-title">Заявки</h1></div>
+<div class="commands"><button data-op="refresh" class="round" title="Обновить" aria-label="Обновить"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 3v6h-6M4 21v-6h6M4 9a8.6 8.6 0 0 1 16-1M20 15a8.6 8.6 0 0 1-16 1"/></svg></button>
+<button class="btn dark" data-op="create" aria-label="Новая заявка"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16M12 4v16"/></svg><span>Новая заявка</span></button></div></div>
+<div id="dash"><div class="loading">Загрузка магазина…</div></div>
+</div></main>
+<dialog id="drawer" class="side" aria-labelledby="modal-heading"><div id="dcontent"></div></dialog>
+<div id="ticker" class="toast" role="status" aria-live="polite"></div>
+<script src="/admin.js" defer></script></body></html>
+`],
+  "/admin.css":["text/css", `body.desk{--warm:#f0ede6;--ink:#252421;--thin:#e5e1d8;--muted:#6d6a61;--sheet:#fffefa;background:#f8f6f1;display:grid;grid-template-columns:clamp(215px,18vw,276px) minmax(0,1fr);margin:0;min-height:100dvh;font-size:1rem}
+.desk .ico{width:20px;height:20px;stroke-width:1.75}.desk .btn{min-height:43px;padding:12px 19px;font-size:.95rem;line-height:1.25;gap:8px}.desk .btn .ico{width:18px;height:18px}
+aside{background:#f0eee7;border-right:1px solid #e0ddd3;position:sticky;top:0;height:100dvh;display:flex;flex-direction:column;padding:31px 18px 22px}.as-head{display:flex;align-items:center;justify-content:space-between;margin-left:10px}.brand{font-size:2rem}.side-label{margin:50px 13px 10px;color:var(--muted);font-size:.91rem}
+#menu{margin:0;display:grid;gap:5px}#menu a,.shop-link,.to-shop{display:flex;gap:13px;border-radius:12px;padding:13px;color:#56554e;align-items:center;transition:background .22s;color:var(--ink);font-weight:460;font-size:1rem;line-height:1.22}.to-shop{display:none}#menu a:after{display:none}#menu a:hover,.shop-link:hover{background:#e8e4da}#menu a.active{background:#fefdf9;color:var(--ink);box-shadow:0 1px 3px #44240512;font-weight:550}#menu a.active .ico{color:var(--accent)}
+#newcount{margin-left:auto;border-radius:10px;min-width:21px;padding:3px 6px;font-size:.81rem;text-align:center;background:#f9ddc9;color:#a33f22;font-weight:610}
+.side-foot{margin-top:auto}.owner{display:flex;align-items:center;gap:10px;border-top:1px solid #dcd8ce;margin-top:12px;padding:20px 4px 0}.owner>div{min-width:0}.owner b{font-weight:540;font-size:.91rem}.avatar{display:grid;place-items:center;flex:none;width:36px;height:36px;background:#282722;border-radius:50%;color:#fffaf0}.avatar .ico{width:17px}#who{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:.84rem;color:var(--muted);max-width:100%}
+.main-inner{max-width:1540px;padding:clamp(30px,3.8vw,60px) clamp(27px,4vw,82px);margin:auto}main{min-width:0}.heading,.commands,.heading>div:first-child,.demo,.tools-admin,.box-title,.p-head,.p-actions,.p-info,.stat-small,.stepper,.line-item,.modal-foot,.log,.period{display:flex;align-items:center;gap:12px}.heading{justify-content:space-between;align-items:flex-end;margin-bottom:32px}.heading>div:first-child{flex-direction:column;align-items:flex-start;gap:10px}.heading h1{font-size:clamp(2.65rem,4vw,4.2rem);line-height:1.03;letter-spacing:-.05em;margin:0}
+.demo{color:var(--muted);font-size:.89rem;gap:7px}.demo i{width:8px;height:8px;border-radius:50%;background:#c96a3d}.commands .round,.ops,.tools-admin input,.tools-admin select,.tools-admin button{border:1px solid #dedbd1;background:var(--sheet)}.commands .round:hover,.tools-admin button:hover{background:var(--warm)}.commands .round.spinning .ico{animation:spin 1s linear infinite}
+#dash{animation:enter .37s ease-out both}.loading{color:var(--muted);padding:30px 0}
+.statset{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-bottom:25px}.statbox{position:relative;display:flex;align-items:center;justify-content:space-between;overflow:hidden;isolation:isolate;border-radius:21px;background:var(--bg);border:1px solid var(--t);padding:21px clamp(17px,1.8vw,30px);text-align:left;transition:transform .26s,box-shadow .3s}.statbox:hover{transform:translateY(-3px);box-shadow:0 7px 17px #5944340e}.statbox.selected{box-shadow:inset 0 0 0 1px var(--mark)}.statbox span{font-size:.98rem;display:block;font-weight:510;color:#443d35;white-space:nowrap}.statbox strong{font-family:var(--serif);font-size:clamp(2.7rem,3.55vw,4rem);line-height:.98;font-weight:400;display:block;letter-spacing:-.05em;margin-top:12px}.statbox .tile{width:clamp(68px,7.1vw,110px);height:auto;max-width:48%;color:var(--mark);transition:transform .45s cubic-bezier(.2,.8,.2,1)}.statbox:hover .tile{transform:rotate(-6deg) scale(1.08)}
+.new{--bg:#f8e3d6;--t:#efcfbb;--mark:#c55a30;--text:#983d1c}.working{--bg:#f3ebd1;--t:#e9dfbc;--mark:#c89521;--text:#77530d}.issued{--bg:#e3ecdf;--t:#d4dfca;--mark:#63885b;--text:#396033}.cancelled{--bg:#eeece7;--t:#ddd9d2;--mark:#938b80;--text:#57504a}
+.box{background:var(--sheet);border:1px solid var(--thin);border-radius:20px;margin-bottom:19px;overflow:hidden;box-shadow:0 2px 4px #5a392303}.box-title{justify-content:space-between;flex-wrap:wrap;padding:22px 24px;gap:16px}.box h2{font-size:1.43rem;font-family:inherit;font-weight:565;letter-spacing:-.035em}.box-sub{font-size:.95rem;color:var(--muted);margin:6px 0 0}.tools-admin{gap:9px;justify-content:space-between;padding:18px 21px;flex-wrap:wrap}.tools-admin>div{display:flex;align-items:center;gap:9px}.tools-admin input,.tools-admin select,.tools-admin button,.field input,.field select,textarea,.edit-price{border-radius:11px;padding:10px 12px;font-size:.93rem;min-height:43px;line-height:1.3}.tools-admin input{padding-left:39px;width:100%;min-width:0}.tools-admin .search{position:relative;flex:1;max-width:340px;min-width:190px}.search>.ico{position:absolute;left:13px;top:12px;width:18px;color:var(--muted)}input::placeholder,textarea::placeholder{color:#827d72}.tools-admin button{display:inline-flex;align-items:center;gap:6px}.tools-admin .ico,.box-title .ico{width:17px;height:17px}.tools-admin .pick{max-width:190px}.pick{position:relative;display:block}.pick select{appearance:none;display:block;max-width:100%;padding-right:33px;text-overflow:ellipsis;cursor:pointer}.pick .ico{position:absolute;pointer-events:none;right:10px;top:50%;transform:translateY(-50%);width:16px}
+.chip{display:inline-flex;align-items:center;gap:6px;border-radius:30px;font-size:.84rem;white-space:nowrap;font-weight:530;line-height:1.22;color:var(--text);background:var(--bg);padding:7px 11px}.chip i{border-radius:50%;width:7px;height:7px;background:var(--mark)}
+.sheet{width:100%;border-collapse:collapse;table-layout:fixed}.sheet th,.sheet td{border-block:1px solid var(--thin);text-align:left;padding:16px 12px;font-size:.932rem;overflow-wrap:anywhere;vertical-align:middle}.sheet th{font-weight:500;line-height:1.3;color:#656156;background:#f6f4ee;padding-block:12px;font-size:.884rem}.sheet th:first-child,.sheet td:first-child{padding-left:23px;width:18%}.sheet th:nth-child(2){width:29%}.sheet th:nth-child(3){width:23%}.sheet th:nth-child(4){width:13%}.sheet tr:last-child td{border-bottom:0}.sheet td:last-child{padding-right:19px}.sheet td button{font-weight:580;letter-spacing:.002em;font-variant-numeric:tabular-nums}.sheet td small,.log small,.field small,.date,.footnote{font-size:.863rem;color:var(--muted);display:block;margin-top:4px}.sheet td small{line-height:1.3}.sheet tbody tr{cursor:pointer;transition:background .2s}.sheet tbody tr:hover{background:#fbf4eb}.sheet tr:hover td button{color:var(--accent)}.sheet thead button{display:flex;align-items:center;gap:5px}.sheet .ico{width:14px;height:14px}.sheet td.money{font-weight:600;white-space:nowrap}.sheet .customer{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.flip{transform:rotate(180deg)}.sheet-foot{padding:16px 22px;display:flex;align-items:center;justify-content:space-between;gap:9px;border-top:1px solid var(--thin);font-size:.9rem;color:var(--muted)}.sheet-foot button{padding:5px 12px;border-radius:9px;border:1px solid var(--line);margin-left:6px}.sheet-foot button:hover{color:var(--ink);background:var(--warm)}
+.blank{text-align:center;padding:clamp(27px,3vw,54px) 20px;display:grid;place-items:center;border-top:1px solid var(--thin)}.blank.noline{border:none}.blank svg.envelope{width:196px;max-width:70%;margin-bottom:13px;animation:bob 5s ease-in-out infinite}.blank h2{font:400 1.94rem/1.26 var(--serif);letter-spacing:-.035em;margin:0 0 8px}.blank p{max-width:420px;color:var(--muted);margin-bottom:20px}.blank .btn{min-height:41px;font-size:.94rem}.blank>.ico{width:28px;height:28px;margin-bottom:18px;color:var(--muted)}
+@keyframes bob{50%{transform:translateY(-4px) rotate(1deg)}}
+.list-plan{padding:0 24px}.price-row{display:flex;align-items:center;gap:16px;justify-content:space-between;border-top:1px solid var(--line);padding:23px 0}.p-info{flex:1}.p-info .mark{width:40px;height:40px}.p-info b,.line-item b,.log b{font-size:1rem;font-weight:570;letter-spacing:-.02em}.p-info small{display:block;margin-top:3px}.edit-price{width:111px;display:flex;gap:3px;border:1px solid #d4d0c6;background:white;align-items:center;color:var(--muted)}.edit-price input{border:0;min-width:0;width:100%;background:transparent;color:var(--ink);outline:none;font-size:1rem;font-variant-numeric:tabular-nums}.edit-price:focus-within{border-color:var(--accent)}.p-actions{gap:23px}.switch{display:flex;gap:8px;align-items:center;cursor:pointer;font-size:.92rem;min-width:123px}.switch input{appearance:none;cursor:pointer;display:block;width:40px;height:24px;padding:3px;margin:0;border-radius:20px;background:#c9c5bc;transition:background .23s}.switch input:checked{background:#48735b}.switch input:before{content:'';display:block;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0001;transition:transform .23s}.switch input:checked:before{transform:translateX(16px)}.p-actions .btn{min-height:40px;font-size:.88rem;padding:10px 15px}.desk button:disabled{opacity:.52;cursor:default}.price-row:has(.error){flex-wrap:wrap}.price-row .error{flex:0 0 100%;margin:0}.desk .footnote{margin:12px 5px}
+
+
+.log{gap:17px;padding:18px 24px;border-top:1px solid var(--thin);width:100%;text-align:left}.log:hover{background:#fbf4eb}.log div{flex:1;min-width:0;overflow-wrap:anywhere}.log time{font-size:.875rem;flex-shrink:0;color:var(--muted)}.log .chip{justify-content:center;min-width:100px}
+.metrics{display:grid;grid-template-columns:repeat(3,1fr);padding:24px;gap:12px;border-top:1px solid var(--thin)}.metrics strong{display:block;font:400 clamp(1.75rem,3vw,2.52rem)/1.2 var(--serif);letter-spacing:-.05em}.metrics span,.legend{color:var(--muted);font-size:.92rem}.period{gap:4px;padding:4px;background:var(--warm);border-radius:24px}.period button{padding:7px 12px;border-radius:20px;font-size:.88rem}.period button.active{background:white;box-shadow:0 1px 3px #33282012}.chart{display:flex;gap:8px;align-items:flex-end;justify-content:space-between;margin:0 25px 24px}.column{display:flex;gap:6px;flex-direction:column;align-items:center;font-size:.83rem;color:var(--muted);flex:1}.column span{color:var(--ink)}.column i{width:63%;max-width:60px;border-radius:6px;background:#d57550;transition:height .3s}.column:hover i{background:var(--accent)}.rank{display:grid;align-items:center;gap:18px;grid-template-columns:minmax(160px,24%) 1fr 50px 90px;padding:15px 25px;border-top:1px solid var(--thin);font-size:.94rem}.track{overflow:hidden;background:var(--warm);height:8px;border-radius:5px}.track div{background:#cf7858;height:100%;border-radius:5px}.rank b,.rank strong{text-align:right;font-weight:540}.rank .muted{color:var(--muted)}
+#drawer{width:min(510px,100%);background:var(--paper)}#drawer .panel-top{background:#f8f6f0fa;padding:23px 24px 18px}#drawer .panel-top h2{font-size:1.9rem}
+#drawer .panel-body{padding:0 24px 28px}.info{background:var(--sheet);border:1px solid var(--thin);border-radius:15px;margin:17px 0;padding:16px}.line-item{border-top:1px solid var(--thin);padding:13px 0;gap:12px}.line-item .mark{width:31px;height:31px}.line-item>div{flex:1}.line-item small{display:block}.info .total{margin:0;padding:13px 0 0;border-top:1px solid var(--thin);font-size:1rem}.info .total b{font-size:1.16rem}.info .p-head{margin-bottom:13px;overflow-wrap:anywhere}.info .p-head .ico{flex:none}.info .p-head span{min-width:0;margin-right:auto}.info .p-head button{padding:4px;display:grid;place-items:center}
+.field{display:block;margin:20px 0 12px}.field>span:first-child{display:flex;align-items:center;justify-content:space-between;gap:4px;padding-bottom:7px;font-size:.95rem;font-weight:555}.field input,.field select,textarea{width:100%;font-size:1rem;background:#fffefa;border:1px solid #d6d2c8}.field select{padding-right:34px}.field .selectBox{display:block}textarea{font:400 1rem/1.4 -apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif;resize:vertical;min-height:84px;display:block;color:var(--ink);outline-offset:3px}.field .plainlink{font-size:.87rem;font-weight:450}.activity{margin:19px 0 12px}.activity summary{font-size:.96rem;cursor:pointer;padding:9px 0}.activity .step{margin:0 0 0 4px;position:relative;padding:6px 6px 6px 18px;font-size:.92rem;display:flex;justify-content:space-between}.step:before{content:'';position:absolute;left:1px;width:7px;height:7px;border-radius:8px;background:var(--mark);top:13px}.modal-foot{flex-wrap:wrap;justify-content:stretch;margin-top:18px;gap:8px}.modal-foot .btn{flex:auto;min-height:45px;padding-inline:12px}.modal-foot .btn.outline{font-size:.91rem}.desk .btn.bad{color:#973b23;background:#fae3d8}.desk .subtle{font-size:.9rem;color:var(--muted);padding:10px 0}.desk .subtle:hover{color:var(--accent)}.desk .note{margin:12px 0;color:#7a422d}.desk .error{font-size:.9rem}.desk .hint{font-size:.91rem}.desk .note strong{font-weight:550}
+@media(min-width:1500px){.main-inner{padding-inline:6%}.box-title,.tools-admin{padding:24px 30px}.statbox{padding-block:27px}}
+@media(max-width:1140px){body.desk{grid-template-columns:198px minmax(0,1fr)}aside{padding-inline:12px}.main-inner{padding-inline:23px}.statset{gap:10px}.statbox{padding:18px 15px}.statbox svg.tile{max-width:42%}.owner{gap:6px}.owner b{font-size:.86rem}.tools-admin{padding:15px;gap:8px}.tools-admin input,.tools-admin select,.tools-admin button{font-size:.87rem}.tools-admin .pick{max-width:143px}.sheet th,.sheet td{padding:15px 8px;font-size:.89rem}.sheet th:first-child,.sheet td:first-child{padding-left:15px}.sheet th:nth-child(2){width:25%}.sheet th:nth-child(3){width:25%}.sheet th:nth-child(4){width:13%}.sheet td:last-child{padding-right:12px}.sheet td small{font-size:.81rem}.price-row{gap:9px}.p-actions{gap:10px}.list-plan{padding-inline:18px}.p-info{gap:8px}.p-info .mark{width:34px;height:34px}}
+@media(max-width:940px){body.desk{display:block}aside{height:auto;position:static;border:0;border-bottom:1px solid var(--thin);padding:12px 4vw 0}.side-label,.side-foot{display:none}.as-head{margin:0}.brand{font-size:1.63rem}.brand svg{width:34px}.to-shop{display:flex;padding:10px 0;gap:8px;font-size:.92rem}#menu{margin:11px 0 12px;display:flex;justify-content:flex-start;gap:4px}#menu a{padding:11px 14px;gap:9px;font-size:.96rem}.main-inner{padding:24px 4vw}.heading{margin-bottom:24px}.heading h1{font-size:2.55rem}.heading>div:first-child{gap:7px}.commands{gap:8px}.statset{margin-bottom:18px}.chip{padding:6px 8px}.tools-admin .pick{max-width:150px}.sheet thead th:last-child{width:111px}.price-row{padding-block:18px}.desk .btn{font-size:.914rem}.stats h2{font-size:1.23rem}}
+@media(max-width:720px){.statbox{padding:15px;border-radius:16px;flex-direction:column;align-items:flex-start}.statbox svg.tile{position:absolute;right:9px;bottom:11px;width:42%;max-height:50px}.statbox strong{font-size:2.15rem;position:relative;z-index:1}.statbox span{font-size:.91rem}.tools-admin{display:grid;grid-template-columns:1fr;padding:14px}.tools-admin .search{max-width:none}.tools-admin .pick{min-width:0;max-width:none;flex:1}.tools-admin select{width:100%}.sheet,.sheet tbody{display:block}.sheet thead{display:none}.sheet tbody tr{display:grid;border-top:1px solid var(--line);position:relative;grid-template-columns:1fr auto;text-align:left;gap:5px 12px;padding:16px}.sheet tbody tr td,.sheet tbody tr td:first-child,.sheet tbody tr td:last-child{border:0;padding:0;width:100%;font-size:.95rem}.sheet td:nth-child(2){grid-column:1/3;min-width:0}.sheet td:first-child{display:flex;gap:10px;align-items:center}.sheet td:first-child small{margin:0}.sheet td:nth-child(5){grid-area:1/2}.sheet td:nth-child(3){grid-area:3/1}.sheet td:nth-child(4){grid-area:3/2;text-align:right}.sheet td:last-child{text-align:right}.box-title{padding:20px 16px}.list-plan{padding:0 16px}.price-row{flex-direction:column;align-items:stretch;gap:13px}.p-actions{justify-content:space-between;max-width:460px}.switch{min-width:0}.p-actions .btn{padding-inline:12px}.rank{grid-template-columns:1fr 42px 78px;gap:8px;padding:12px 15px}.rank .track{display:none}.metrics{padding:16px;gap:10px}.metrics span{font-size:.85rem}.metrics strong{font-size:1.42rem}.metrics>div{min-width:0;overflow-wrap:anywhere}.log{flex-wrap:wrap;padding:16px;gap:6px 12px}.log time{width:100%;font-size:.82rem}.log .chip{min-width:90px}.chart{gap:4px;margin:0 15px 15px}.column{font-size:.76rem}.column:nth-child(even) time{visibility:hidden}.chart .column i{width:78%}.legend{font-size:.88rem}.box{border-radius:16px}}
+@media(max-width:570px){#menu{justify-content:space-between;gap:2px}#menu a{padding:10px 8px;font-size:.91rem;gap:5px}#menu a .ico{display:none}#newcount{font-size:.75rem;min-width:17px;padding:1px 4px}.heading h1{font-size:2.1rem}.demo{font-size:.8rem}.commands .btn{font-size:.89rem;padding:10px 14px;min-height:40px;gap:5px}.commands .round{min-width:39px;width:39px}.commands{gap:6px}.statbox{padding:12px}.statbox span{font-size:.85rem}.statset{gap:7px}.statbox svg.tile{width:32%;right:5px;bottom:12px}.statbox strong{font-size:1.95rem}.blank{padding:28px 17px}.blank p{font-size:.94rem}.blank h2{font-size:1.69rem}.tools-admin>div{gap:6px}.tools-admin .export{font-size:0;gap:0}.tools-admin .export .ico{height:19px}.tools-admin select{padding-left:9px;padding-right:24px}.tools-admin .pick .ico{right:6px}.edit-price{width:90px;padding:10px 8px}.p-actions{gap:8px}.p-actions .btn{font-size:.87rem}.switch{font-size:.84rem;gap:5px}.switch input{width:35px;height:21px}.switch input:before{width:15px;height:15px}.switch input:checked:before{transform:translateX(14px)}.log time{min-width:0}.box-title h2{font-size:1.23rem}.main-inner{padding-top:22px}#drawer .panel-body{padding-inline:16px}#drawer .panel-top{padding:18px 16px}#drawer .panel-top h2{font-size:1.65rem}.metrics{grid-template-columns:1fr 1fr}.metrics>div:last-child{grid-column:span 2}.period button{font-size:.82rem}.blank svg.envelope{width:163px}.drawer{border-radius:0}}
+@media(max-width:390px){.commands .btn{font-size:0;gap:0;padding:0;min-width:40px;min-height:40px}#menu a{font-size:.835rem;padding:10px 6px}.statbox{padding:11px 8px}.statbox svg.tile{width:29%}.statbox span{font-size:.795rem}.statset{gap:6px}.p-actions{flex-wrap:wrap}.list-plan{padding:0 12px}.p-actions .btn{font-size:.81rem;padding:8px 10px}.switch{font-size:.8rem}#newcount{display:none}}
+
+
+.desk .modal-foot .btn+.btn{margin-top:0}
+`],
+  "/admin.js":["text/javascript", `'use strict';
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const escapeHTML=v=>String(v??'').replace(/[<>"'&]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const money=n=>'$'+n.toLocaleString('ru-RU',{minimumFractionDigits:n%1?2:0,maximumFractionDigits:2});
+const stamp=t=>t?new Date(t).toLocaleString('ru-RU',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}):'Архив';
+const label={new:'Новая',working:'В работе',issued:'Выдано',cancelled:'Отменена'};
+const noun={new:'Новые',working:'В работе',issued:'Выдано',cancelled:'Отменены'};
+const views={orders:'Заявки',plans:'Тарифы',analytics:'Сводка',journal:'История'};
+const short=o=>'№ '+o.id.substring(0,8).toUpperCase();
+const iconPath={inbox:'M3 13 6 4h12l3 9v7H3v-7Zm0 0h5l2 3h4l2-3h5',shop:'M4 10v11h16V10M2 9l2-6h16l2 6a3.3 3.3 0 0 1-6.7 0 3.3 3.3 0 0 1-6.6 0A3.3 3.3 0 0 1 2 9Zm7 12v-6h6v6',stats:'M4 21V10h3v11zm7 0V3h3v18zm7 0v-7h3v7Z',time:'M3 5v5h5m-5 0a9 9 0 1 1 1 7m8-10v6l3 2',user:'M5 21a7 6 0 0 1 14 0M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z',plus:'M4 12h16M12 4v16',tag:'M3 3h10l9 9-10 10-9-9ZM10 8a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z',refresh:'M20 3v6h-6M4 21v-6h6M4 9a8.6 8.6 0 0 1 16-1M20 15a8.6 8.6 0 0 1-16 1',search:'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0ZM16 16l5.5 5.5',down:'M6 9l6 6 6-6',file:'M5 2h10l4 4v16H5ZM14 2v5h5M8 12h8M8 16h6',close:'M5 5l14 14M5 19 19 5',copy:'M8 8h13v13H8zM15 5V2H3v13h2',check:'M4 12l5 5 11-11',pen:'M4 16 17 3l4 4-13 13-5 1Z M14 6l4 4',package:'M3 7l9-5 9 5v10l-9 5-9-5ZM3 7l9 5 9-5M12 12v10m-5-17 9 5'};
+const ic=k=>\`<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="\${iconPath[k]}"/></svg>\`;
+function logo(b){
+
+ const svg=\`<path fill="#cf603f" d="M8.66 31.52l9.45-5.32.16-.46-.16-.26h-.46L16.07 25l-5.39-.7-5.15-.92-4.97-.85L0 21.82l.05-1.56.85-.92 1.24.07 3.32.25 4.98.35 3.6.27 5.34.55h.84l.13-.34-.28-.2-.23-.18-5.15-3.49-5.57-3.69-2.92-2.12-.42-1.48.82-1.05 1.56.11.48.13 2.96 2.21 4.78 3.51 2.56 1.85 3.81 2.83.33-.23.05-.22-.17-.38-1.91-3.46-2.06-4.13-1.44-3.23-.43-1.54-.1-1.55 1.7-.98 1.71.43.85 1.97 1.29 3.7 2.02 5.04.45 1.5.72 1.4.53-.1.09-.44.21-2.43.41-5.09.34-4.84.05-1.37.66-1.64L29.84 0l1.25.71.48 1.39-.26.9-.58 4.66-.94 5.78-.61 3.87.35.09.39-.39 1.56-2.06 2.58-3.37 3.84-4.86 1.78-1.9 1.52.09 1.2 1.66-.55 1.72-1.39 1.77-2.73 3.54-3.79 4.94-.3.8.33.29.55-.25 3.64-1.55 3.59-1.49 3.14-1.05 1.85-.11 1.02 1.34-.18 1.63-2.25 1.56-3.95 1.54-5.24 2.16-.28.26.14.32 2.6.52 3.37.61 2.81.71 1.73.73.36 1.52-.69 1.35-1.27.26-2.33-.5-3.74-.94-4.67-1.3-.51.09.02.42 2.09 2.33 3.84 4.65 2.32 3.1.12 1.59-1.16 1.18-1.81-.35-2.09-2.24-3.43-4.71-2.2-2.74-.34.14.04.46.98 4.98.82 5.33.33 2.85-.73 1.62-1.83.33-1.22-1.02-.57-2.84-.68-4.5-.84-5.13-.27-.87-.42.04-.38.81-1.93 5.3-1.93 4.92-1.65 3.07-1.82.71-1.59-1.04-.33-1.64 1.71-3.34 2.45-5.32 1.56-3.97-.26-.3-.58.27-3.13 3.73-3.94 4.65-3.01 3.19-2.12.28-1.3-1.47.55-1.8 2.92-3.1 3.65-3.94 2.75-3.52-.19-.35-.46.07-5.45 3.22-4.86 2.8-2.54 1.34-1.79-.32-1.07-1.56.54-1.61Z"/>\`;
+ return \`<svg aria-hidden="true" class="mark" viewBox="0 0 48 48">\${svg}</svg>\`
+}
+
+const illus={
+new:'<path d="M22 17h51v59H22z" fill="#ffffec" transform="rotate(-15 45 45)"/><g transform="rotate(8 53 51)"><path fill="#fffdf3" d="M27 17h49v60H27Z"/><path d="M35 42h32M35 50h32M35 58h22M35 66h27"/><path fill="currentColor" d="M35 25h18v9H35z"/></g><circle cx="73" cy="21" r="13" fill="currentColor"/><path stroke="#fff9ee" d="M73 15v12m-6-6h12"/><path d="m9 52-5-1m83 8 6-3M35 9l-3-7"/>',
+working:'<g transform="rotate(14 48 44)"><path fill="#fffdf3" d="M26 14q0 17 17 29-19 15-17 34h44q0-20-17-34 18-12 17-29Z"/><path fill="currentColor" stroke="none" d="M32 25h32q-6 10-16 15-11-6-16-15M30 74q2-9 18-15 14 5 18 15Z"/><path d="M48 40v9m0 4v2M24 13H72M24 78H72" stroke-width="3"/><path d="M29 66q2-7 9-13m26-33-2 2" stroke-width="1.25"/></g><path d="M9 33H3m14-11-5-5m64 40 7 3M85 47h8"/><path d="M77 12q0 10 8 10-8 0-8 10 0-10-8-10 8 0 8-10" fill="#282722"/>',
+issued:'<path fill="#fffdf3" d="M14 30 47 15l34 15v37L47 82 14 67Z"/><path fill="currentColor" d="M14 30l33 15v37L14 67ZM30 23l32 15 7-3-33-15Z"/><path d="M47 45l34-15m-19 8v14l7-3V35M21 57l10 5m-10 0 6 3"/><circle cx="75" cy="22" r="15" fill="currentColor"/><path d="m68 22 5 5 9-10" stroke="#fffdf0" stroke-width="3"/><path d="M15 18 9 12m14 1-1-8M8 25l-6-1"/>'
+};
+const tile=k=>\`<svg class="tile" viewBox="0 0 96 88" aria-hidden="true" fill="none" stroke="#29271f" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">\${illus[k]}</svg>\`;
+const letter=\`<svg viewBox="0 0 242 150" class="envelope" aria-hidden="true" stroke="#252520" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none">
+<ellipse fill="#252520" opacity=".11" stroke="none" cx="123" cy="136" rx="82" ry="5"/>
+<g transform="rotate(-5 120 90)">
+<path d="M57 64 115 20q4-3 10 0l61 45-64 56Z" fill="#f3c5a5"/>
+<path d="M76 84q-1-17 7-29l-3-35q1-5 6-1l21 13q17-4 29 1l21-16q4-3 4 3l-2 34q12 18 6 35l-45 26Z" fill="#242420"/>
+<g fill="#fff9e9" stroke="none"><ellipse cx="104" cy="60" rx="11" ry="14"/><ellipse cx="140" cy="60" rx="11" ry="14"/></g>
+<g fill="#22221e"><ellipse cx="107" cy="57" rx="4" ry="8"/><ellipse cx="143" cy="57" rx="4" ry="8"/></g>
+<path d="M116 71q5-2 11 0l-5 5Z" fill="#ef855d" stroke="none"/><path d="M114 80q7 1 8-4 3 6 8 4M96 78 82 75m15 7-16 1m68-6 12-4m-11 9 12 1" stroke="#fff7df" stroke-width="1.4"/>
+<path d="M56 64v65l131 1V64l-66 37Z" fill="#ed9364"/><path d="M57 127l57-34q7-4 14 0l59 37H56Z" fill="#f7ad7d"/>
+<path d="M78 77q-3-10 8-9 13 1 14 15 0 10-10 6-12-5-12-12M163 79q6-10-5-10-12-1-15 14-1 10 8 6 11-4 12-10" fill="#242420"/>
+<path stroke="#f8f2dd" stroke-width="1.4" d="M85 78q-3 2-1 6m6-4q-3 2-1 7m62-6q1 0 0 5m5-7q1 1 0 5"/>
+<path d="M68 120l3-2m2 3 5-4m2 2 4-2m73 4 9 2" stroke-width="1.2"/></g>
+<g fill="#d46842" stroke="none"><path d="M42 25q0 13 12 14-11 3-12 15-1-12-12-14 11-2 12-15M204 63q0 13 12 14-11 3-12 15-1-12-12-14 11-2 12-15"/></g>
+<path d="m43 72-9-5m5 17-15-1m18 13-9 5M177 38l4-13m5 20 9-8m-3 17 13-1"/>
+</svg>\`;
+const badge=k=>\`<span class="chip \${k}"><i></i>\${label[k]}</span>\`;
+const opts=(arr,v)=>arr.map(([k,n])=>\`<option value="\${k}" \${k===v?'selected':''}>\${escapeHTML(n)}</option>\`).join('');
+const pick=(id,name,values,selected)=>\`<label class="pick"><select id="\${id}" aria-label="\${name}">\${opts(values,selected)}</select>\${ic('down')}</label>\`;
+const button=(op,title,style='btn outline',other='')=>\`<button data-op="\${op}" class="\${style}" \${other}>\${title}</button>\`;
+const field=(name,id,v,limit,extra='')=>\`<label class="field"><span>\${name}</span><textarea rows="3" maxlength="\${limit}" id="\${id}">\${escapeHTML(v)}</textarea>\${extra}</label>\`;
+const actionBtn=(name,id,desc,icon)=>button(name,ic(icon),'round',\`data-id="\${id}" aria-label="\${desc}" title="\${desc}"\`);
+const root=$('#dash'),drawer=$('#drawer');
+let data={orders:[],plans:[]},view='orders',q='',status='all',plan='all',reverse=false,page=1,period=7,orderId='',saving=false,refreshing=false,ack='',toastHandle,newKey='',ready=false;
+const planBy=id=>data.plans.find(p=>p.id===id),ticket=id=>data.orders.find(o=>o.id===id);
+const fmtItems=o=>o.items.map(i=>i.name+(i.qty>1?' × '+i.qty:'')).join(', ');
+const toast=t=>{const el=$('#ticker');el.textContent=t;clearTimeout(toastHandle);el.classList.add('show');toastHandle=setTimeout(()=>el.classList.remove('show'),3100)};
+const resetList=()=>{q='';status=plan='all';page=1;reverse=false};
+const pickView=()=>Object.hasOwn(views,location.hash.slice(1))?location.hash.slice(1):'orders';
+async function query(path='admin',body){
+ const res=await fetch('/api/'+path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,cache:'no-store'});
+ if(res.status===401){location.replace('/login?next=admin');throw Error('Войдите в Murr ещё раз.')} const out=await res.json().catch(()=>({}));
+ if(!res.ok||!Array.isArray(out.orders))throw Object.assign(Error(out.error||'Сервис временно недоступен. Попробуйте снова.'),{status:res.status});
+ return out
+}
+function showError(e){
+ const msg=e instanceof TypeError?'Не удалось связаться с магазином. Попробуйте снова.':e.message;
+ if(drawer.open){let el=$('#problem');el.hidden=false;el.textContent=msg;if(e.status===409)el.insertAdjacentHTML('beforeend',button('resolve','Загрузить новые данные','btn outline'));el.scrollIntoView({block:'nearest'})}
+ else if(!ready)root.innerHTML=\`<div class="box"><div class="blank noline"><h2>Кабинет недоступен</h2><p>\${escapeHTML(msg)}</p><a class="btn outline" href="/">Вернуться в магазин</a></div></div>\`;
+ else toast(msg)
+}
+function updateCounter(){
+ const n=data.orders.filter(o=>o.status==='new').length;
+ $('#newcount').hidden=!n;$('#newcount').textContent=n;$('#who').textContent=data.email;$('#who').title=data.email
+}
+async function reload(manual=false){
+ if(refreshing||saving)return;
+ refreshing=true;const el=$('[data-op=refresh]');el.classList.add('spinning');
+ try{
+  const fresh=await query();const changed=JSON.stringify(data)!==JSON.stringify(fresh);
+  if(!manual&&(drawer.open||saving||$$('.price-row.dirty').length))return;
+  data=fresh;ready=true;updateCounter();if(changed||manual)render();if(manual)toast('Данные обновлены')
+ }catch(e){if(manual||!ready)showError(e)}finally{el.classList.remove('spinning');refreshing=false}
+}
+function render(){
+ view=pickView();$('#page-title').textContent=views[view];document.title=views[view]+' · Murr';
+ $$('#menu a').forEach(el=>{el.classList.toggle('active',el.hash==='#'+view);if(el.hash==='#'+view)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current')});
+ if(!ready)return;
+ const focused=document.activeElement?.id==='search',caret=focused?$('#search').selectionStart:0;
+ if(view==='orders')inbox();else if(view==='plans')prices();else if(view==='journal')journal();else analytics();
+ if(focused&&$('#search')){$('#search').focus();$('#search').setSelectionRange(caret,caret)}
+}
+function inbox(){
+ root.innerHTML=\`<div class="statset">\${['new','working','issued'].map(k=>\`<button class="statbox \${k} \${status===k?'selected':''}" data-op="filter" data-id="\${k}" aria-pressed="\${k===status}"><div><span>\${noun[k]}</span><strong>\${data.orders.filter(o=>o.status===k).length}</strong></div>\${tile(k)}</button>\`).join('')}</div>
+ <div class="box"><div class="tools-admin"><label class="search">\${ic('search')}<input id="search" type="search" aria-label="Поиск по номеру или пользователю" placeholder="Номер или пользователь" value="\${escapeHTML(q)}"></label><div>\${pick('status','Статус',[['all','Все статусы'],...Object.entries(noun)],status)}\${pick('plan','Тариф',[['all','Все тарифы'],...data.plans.map(p=>[p.id,p.name])],plan)}\${button('csv',ic('file')+'CSV','export','aria-label="Скачать CSV" title="Скачать CSV"')}</div></div><div id="rows"></div></div>\`;
+ renderRows()
+}
+function filtered(){
+ const query=q.trim().toLowerCase().replace(/^№\\s*/,'');
+ const a=data.orders.filter(o=>(status==='all'||o.status===status)&&(plan==='all'||o.items.some(t=>t.id===plan))&&(!query||[o.id,o.customer,fmtItems(o)].some(s=>(s||'').toLowerCase().includes(query))));
+ return reverse?a.reverse():a
+}
+function renderRows(){
+ const list=filtered(),pages=Math.ceil(list.length/12);page=Math.max(1,Math.min(pages,page));
+ let block='';
+ if(!list.length){const empty=data.orders.length===0;
+ block=\`<div class="blank">\${empty?letter:ic('search')}<h2>\${empty?'Заявок пока нет':'Ничего не найдено'}</h2><p>\${empty?'Здесь появятся заказы с витрины. Создайте пробную заявку, чтобы проверить выдачу.':'Измените запрос или выберите другой статус.'}</p>\${empty?button('create','Создать пробную заявку','btn accent'):button('clear','Сбросить фильтры')}</div>\`}
+ else block=\`<table class="sheet"><thead><tr><th><button data-op="sort" aria-label="Поменять порядок по дате">Заявка <i class="\${reverse?'flip':''}">\${ic('down')}</i></button></th><th>Клиент</th><th>Тариф</th><th>Сумма</th><th>Статус</th></tr></thead><tbody>\${list.slice((page-1)*12,page*12).map(o=>\`<tr data-op="open" data-id="\${o.id}"><td><button title="Открыть заявку">\${short(o)}</button><small>\${stamp(o.created)}</small></td><td class="customer" title="\${escapeHTML(o.customer)}">\${escapeHTML(o.customer||'Не указан')}</td><td>\${escapeHTML(fmtItems(o))}</td><td class="money">\${money(o.total)}</td><td>\${badge(o.status)}</td></tr>\`).join('')}</tbody></table>
+ <div class="sheet-foot"><span>Заявок в списке · \${list.length}</span>\${pages>1?\`<span>\${page} из \${pages} \${button('prev','Назад','',page===1?'disabled':'')}\${button('next','Далее','',page===pages?'disabled':'')}</span>\`:''}</div>\`;
+ $('#rows').innerHTML=block;$('.export').disabled=!list.length;
+}
+
+function prices(){
+ root.innerHTML=\`<div class="box"><div class="box-title"><div><h2>Прайс на месяц</h2><p class="box-sub">Цены в USD. У Team цена указана за одно место.</p></div><a class="plainlink" href="/">Открыть витрину</a></div>
+ <div class="list-plan">\${data.plans.map(p=>\`<form class="price-row" data-id="\${p.id}"><div class="p-info">\${logo()}<div><b>\${p.name}</b><small>\${p.min>1?'От двух мест':'Один пользователь'}</small></div></div><div class="p-actions"><label class="edit-price">$<input inputmode="decimal" autocomplete="off" name="price" aria-label="Цена \${p.name}" value="\${p.price.toFixed(2).replace('.',',')}"></label><label class="switch"><input type="checkbox" name="available" aria-label="Показывать \${p.name}" \${p.available?'checked':''}><span>\${p.available?'На витрине':'Скрыт'}</span></label><button class="btn dark" disabled>Сохранить</button></div><div role="alert" class="error" hidden></div></form>\`).join('')}</div></div><p class="footnote">Изменения действуют с момента сохранения. В уже оформленных заявках цены останутся прежними.</p>\`;
+}
+const parseUSD=t=>/^\\d{1,5}([.,]\\d{1,2})?$/.test(t.trim())?Number(t.trim().replace(',','.')):NaN;
+function dirty(row){
+ const p=planBy(row.dataset.id),visible=row.elements.available.checked;
+ row.querySelector('.switch span').textContent=visible?'На витрине':'Скрыт';
+ const changed=parseUSD(row.elements.price.value)!==p.price||visible!==p.available;
+ row.classList.toggle('dirty',changed);row.querySelector('button').disabled=!changed;row.querySelector('.error').hidden=true
+}
+async function savePrice(row){
+ if(saving||!row.classList.contains('dirty'))return;
+ const id=row.dataset.id,price=parseUSD(row.elements.price.value),available=row.elements.available.checked;
+ const err=row.querySelector('.error'),btn=row.querySelector('button');
+ if(!Number.isFinite(price)||price<.01||price>99999.99){err.textContent='Укажите цену от $0,01 до $99 999,99 с точностью до цента.';err.hidden=false;return}
+ saving=true;row.elements.price.disabled=row.elements.available.disabled=btn.disabled=true;btn.textContent='Сохраняем…';
+ try{
+  const fresh=await query('admin/plan',{id,price,available});data=fresh;updateCounter();row.elements.price.value=price.toFixed(2).replace('.',',');dirty(row);
+  toast(planBy(id).name+(available?' · '+money(price):' скрыт с витрины'))
+ }catch(e){err.textContent=e.message;err.hidden=false;btn.disabled=false}
+ finally{saving=false;row.elements.price.disabled=row.elements.available.disabled=false;btn.textContent='Сохранить'}
+}
+function journal(){
+ const events=data.orders.flatMap(o=>o.history.map(a=>({...a,order:o}))).sort((a,b)=>(b.at||'').localeCompare(a.at||''));
+ root.innerHTML=\`<div class="box"><div class="box-title"><div><h2>Движение заявок</h2><p class="box-sub">Последние изменения статусов идут первыми.</p></div></div>\${events.map(e=>\`<button class="log" data-op="open" data-id="\${e.order.id}">\${badge(e.status)}<div><b>\${short(e.order)} · \${escapeHTML(fmtItems(e.order))}</b><small>\${escapeHTML(e.order.customer)}</small></div><time>\${stamp(e.at)}</time></button>\`).join('')||\`<div class="blank">\${letter}<h2>Пока нет событий</h2>\${button('create','Создать пробную заявку','btn accent')}</div>\`}</div>\`;
+}
+function analytics(){
+ const start=new Date();start.setHours(0,0,0,0);start.setDate(start.getDate()-(period-1));
+ const selected=data.orders.filter(o=>new Date(o.created)>=start),filled=selected.filter(o=>o.status==='issued');
+ const totals=arr=>money(arr.reduce((s,o)=>s+Math.round(o.total*100),0)/100);
+ const counts=Array.from({length:period},(_,i)=>{const a=new Date(start);a.setDate(a.getDate()+i);const b=new Date(a);b.setDate(b.getDate()+1);return {count:selected.filter(o=>new Date(o.created)>=a&&new Date(o.created)<b).length,day:a.toLocaleDateString('ru-RU',{day:'2-digit',month:'2-digit'})}});
+ const max=Math.max(1,...counts.map(c=>c.count));
+ const planRows=data.plans.map(p=>{const it=selected.filter(o=>o.status!=='cancelled').flatMap(o=>o.items.filter(i=>i.id===p.id));return {p,count:it.length,total:it.reduce((s,i)=>s+i.qty*Math.round(i.price*100),0)/100}}).sort((a,b)=>b.count-a.count);
+ root.innerHTML=\`<section class="box"><div class="box-title"><h2>Заявки по дням</h2><div class="period">\${[7,14].map(n=>button('period',n+' дней',period===n?'active':'','data-id="'+n+'"')).join('')}</div></div>
+ <div class="metrics"><div><span>Получено</span><strong>\${selected.length}</strong></div><div><span>Выдано</span><strong>\${filled.length}</strong></div><div><span>Сумма выданных</span><strong>\${totals(filled)}</strong></div></div><div class="chart">\${counts.map(c=>\`<div class="column" title="\${c.day} · \${c.count}"><span>\${c.count}</span><i style="height:\${c.count?Math.round(115*c.count/max):2}px"></i><time>\${c.day}</time></div>\`).join('')}</div></section>
+ <div class="box"><div class="box-title"><div><h2>Спрос по тарифам</h2><p class="box-sub">Количество заявок и сумма без отменённых заказов.</p></div></div>\${planRows.map(r=>\`<div class="rank"><span>\${r.p.name}</span><div class="track"><div style="width:\${100*r.count/(planRows[0].count||1)}%"></div></div><b>\${r.count}</b><strong>\${money(r.total)}</strong></div>\`).join('')}</div>
+ <p class="footnote">Все суммы тестовые. Период определяется по дате создания заявки в вашем часовом поясе.</p>\`
+}
+function pop(title,body,stay=false){
+ const prev=stay?drawer.scrollTop:0;
+ $('#dcontent').innerHTML=\`<div class="panel-top"><h2 id="modal-heading">\${title}</h2>\${actionBtn('close','','Закрыть','close')}</div><div class="panel-body">\${body}<div class="error" id="problem" role="alert" hidden></div></div>\`;
+ if(!drawer.open)drawer.showModal();drawer.scrollTop=prev
+}
+const deliveryText='Тестовая выдача оформлена. Списания и активации подписки не было.';
+const timeline=o=>\`<details class="activity"><summary>История статусов · \${o.history.length}</summary>\${o.history.map(h=>\`<div class="step \${h.status}">\${label[h.status]}<small>\${stamp(h.at)}</small></div>\`).join('')}</details>\`;
+const lines=o=>\`<div class="info"><div class="p-head">\${ic('user')}<span>\${escapeHTML(o.customer||'Не указан')}</span>\${o.customer?actionBtn('copy',o.id,'Скопировать имя','copy'):''}</div>\${o.items.map(i=>\`<div class="line-item">\${logo()}<div><b>\${escapeHTML(i.name)}</b><small>\${i.qty>1?i.qty+' × '+money(i.price):'1 месяц'}</small></div><strong>\${money(i.price*i.qty)}</strong></div>\`).join('')}<div class="total"><small>\${o.method==='sbp'?'СБП':'Карта'} · Без списания</small><b>\${money(o.total)}</b></div></div>\`;
+function openOrder(id){
+ const o=ticket(id);if(!o)return;
+ orderId=id;ack='';const active=['new','working'].includes(o.status);
+ pop('Заявка '+short(o),\`<div class="pair">\${badge(o.status)}<span class="date">\${stamp(o.created)}</span></div>\${lines(o)}
+ \${field('Заметка для себя','private',o.note,1000,'<small>Видна только администратору.</small>')}
+ \${field('Сообщение клиенту','public',o.message,500,'<small>Появится в кабинете после сохранения.</small>')}
+ \${timeline(o)}
+ <div class="modal-foot">\${o.status==='new'?button('start','Взять в работу','btn dark'):''}\${active?button('issue',ic('package')+'Оформить выдачу','btn accent'):''}
+ \${button('save','Сохранить изменения',active?'btn outline':'btn dark')}</div>
+ \${active?button('cancel','Отменить заявку','subtle'):''}
+ <div id="confirm" hidden></div>\`)
+}
+function confirmOrder(which){
+ const issue=which==='issued',area=$('#confirm');ack=which;
+ if(issue&&!$('#public').value.trim())$('#public').value=deliveryText;
+ area.hidden=false;area.innerHTML=\`<div class="note"><strong>\${issue?'Подтвердить тестовую выдачу?':'Отменить заявку?'}</strong><p>\${issue?'Клиент увидит статус «Выдано» и сообщение в кабинете. Реальная подписка не активируется.':'Статус изменится на «Отменена». Вернуть заявку в работу будет нельзя.'}</p></div><div class="modal-foot">\${button('hide','Назад','btn outline')}\${button('confirm',issue?'Подтвердить выдачу':'Подтвердить отмену',issue?'btn accent':'btn bad')}</div>\`;
+ $('.modal-foot').hidden=true;$('.subtle').hidden=true;area.scrollIntoView({block:'end'})
+}
+async function saveOrder(next){
+ const o=ticket(orderId);if(!o)return;const message=$('#public').value.trim(),note=$('#private').value.trim();
+ if(next==='issued'&&!message){$('#public').focus();throw Error('Введите сообщение о тестовой выдаче.')}
+ data=await query('admin/order',{id:o.id,updated:o.updated,status:next,note,message});
+ updateCounter();drawer.close();render();toast(next!==o.status?short(o)+' · '+label[next]:'Изменения сохранены')
+}
+function createOrder(){
+ const options=data.plans.filter(p=>p.available);
+ if(!options.length){pop('Новая заявка',\`<p class="text">Все тарифы скрыты. Включите хотя бы один на странице тарифов.</p><a class="btn dark" href="#plans" data-op="close">Открыть тарифы</a>\`);return}
+ newKey=crypto.randomUUID();
+ pop('Новая заявка',\`<p class="hint">Пробный заказ появится в вашем кабинете и в списке заявок магазина.</p>
+ <div class="info"><div class="p-head" style="margin-bottom:0">\${ic('user')}<span>\${escapeHTML(data.email)}</span></div></div>
+ <label class="field"><span>Тариф</span>\${pick('newPlan','Тариф',options.map(p=>[p.id,p.name]),options[0].id)}</label>
+ <label class="field" id="qtyField"><span>Количество мест</span><input id="seats" inputmode="numeric" type="number" step="1" value="1" min="1" max="150"></label>
+ <label class="field"><span>Способ оплаты</span>\${pick('method','Способ оплаты',[['sbp','СБП'],['card','Банковская карта']],'sbp')}</label>
+ <div class="total">За месяц<b id="newTotal"></b></div><p class="note">Заявка создаётся без оплаты и активации подписки.</p>\${button('sendOrder','Создать заявку','btn accent full')}\`);updateNew(true)
+}
+function updateNew(change){
+ const p=planBy($('#newPlan').value);if(change){$('#seats').min=p.min;$('#seats').max=p.max;$('#seats').value=p.min;$('#qtyField').hidden=p.max===1}
+ const n=Number($('#seats').value),ok=n>=p.min&&n<=p.max&&Number.isInteger(n);
+ $('#newTotal').textContent=ok?money(n*p.price):'—';$('[data-op=sendOrder]').disabled=!ok
+}
+async function sendOrder(){
+ const id=$('#newPlan').value,qty=Number($('#seats').value),method=$('#method').value;
+ const out=await query('orders',{requestId:newKey,items:[{id,qty}],method,total:Number((planBy(id).price*qty).toFixed(2))});
+ const order=out.orders[0];drawer.close();resetList();history.replaceState(null,'','#orders');data=await query();render();updateCounter();if(order&&ticket(order.id))openOrder(order.id);else toast('Заявка создана')
+}
+
+
+function download(){
+ const safe=v=>{let s=String(v??'');if(/^\\s*[=+\\-@]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"'};
+ const table=[['Номер','Дата UTC','Клиент','Тариф','Сумма USD','Статус','Тип'],...filtered().map(o=>[o.id,o.created,o.customer,fmtItems(o),o.total.toFixed(2),label[o.status],'Демо'])];
+ const file=URL.createObjectURL(new Blob(['\\uFEFF'+table.map(row=>row.map(safe).join(';')).join('\\r\\n')],{type:'text/csv;charset=utf-8'}));
+ const a=document.createElement('a');a.href=file;a.download='murr-orders-'+new Date().toISOString().slice(0,10)+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(file),2500)
+}
+async function run(b){
+ if(saving)return;const {op,id}=b.dataset;
+ if(!ready&&!['refresh','close'].includes(op))return;
+ if(drawer.open&&$('#problem'))$('#problem').hidden=true;
+ switch(op){
+ case 'create':createOrder();break;
+ case 'refresh':if($$('.price-row.dirty').length)return toast('Сохраните изменения тарифов перед обновлением.');await reload(true);break;
+ case 'open':openOrder(id);break;
+ case 'close':drawer.close();break;
+ case 'copy':{const email=ticket(id).customer;try{await navigator.clipboard.writeText(email);b.innerHTML=ic('check');setTimeout(()=>b.innerHTML=ic('copy'),1600)}catch{const r=document.createRange();r.selectNodeContents(b.previousElementSibling);const s=window.getSelection();s.removeAllRanges();s.addRange(r)}break}
+ case 'filter':status=status===id?'all':id;page=1;inbox();break;
+ case 'clear':resetList();inbox();break;
+ case 'period':period=Number(id);analytics();break;
+ case 'sort':reverse=!reverse;page=1;renderRows();break;
+ case 'prev':page--;renderRows();break;
+ case 'next':page++;renderRows();break;
+ case 'csv':download();break;
+ case 'issue':confirmOrder('issued');break;
+ case 'cancel':confirmOrder('cancelled');break;
+ case 'hide':$('#confirm').hidden=true;$('.modal-foot').hidden=false;$('.subtle').hidden=false;if(ack==='issued'&&$('#public').value===deliveryText)$('#public').value=ticket(orderId).message;ack='';break;
+ case 'resolve':drawer.close();await reload(true);if(ticket(orderId))openOrder(orderId);break;
+ case 'confirm':case 'save':case 'start':case 'sendOrder':{
+  saving=true;b.disabled=true;
+  try{if(op==='sendOrder')await sendOrder();else await saveOrder(op==='confirm'?ack:op==='start'?'working':ticket(orderId).status)}
+  finally{saving=false;b.disabled=false}break
+ }
+ }
+}
+document.addEventListener('click',e=>{
+ if(e.target===drawer&&!saving){const r=drawer.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)drawer.close();return}
+ const btn=e.target.closest('[data-op]');if(btn)run(btn).catch(showError)
+});
+document.addEventListener('input',e=>{const el=e.target;
+ if(el.id==='search'){q=el.value;page=1;renderRows()}
+ if(el.closest('.price-row'))dirty(el.closest('.price-row'));
+ if(el.id==='seats')updateNew(false)
+});
+document.addEventListener('change',e=>{const el=e.target;if(el.id==='status'||el.id==='plan'){status=$('#status').value;plan=$('#plan').value;page=1;inbox()}if(el.id==='newPlan')updateNew(true)});
+document.addEventListener('submit',e=>{if(e.target.matches('.price-row')){e.preventDefault();savePrice(e.target).catch(showError)}});
+drawer.addEventListener('cancel',e=>{if(saving)e.preventDefault()});
+window.addEventListener('hashchange',()=>{if(drawer.open)drawer.close();render();window.scrollTo(0,0)});
+const poll=()=>{if(!document.hidden&&!drawer.open&&!saving&&!$$('.price-row.dirty').length)reload()};
+document.addEventListener('visibilitychange',poll);setInterval(poll,25000);
+render();reload();
+
+`]
+};
+
+export default {async fetch(request,env){
+ const path=new URL(request.url).pathname.replace(/^\/admin\/$/, '/admin');
+ if(path.startsWith('/api/')) return cabinet(request,env);
+ if(!Object.hasOwn(files,path))return new Response('Не найдено',{status:404});
+ if(path.startsWith('/admin')&&!isOwner(request,env))return new Response('Раздел доступен только владельцу магазина.',{status:403,headers:{'content-type':'text/plain; charset=utf-8','cache-control':'private, no-store'}});
+ const [mime,body]=files[path];
+ return new Response(request.method==='HEAD'?null:body,{headers:{
+ 'content-type':mime+'; charset=utf-8','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','cache-control':'private, no-store',
+ 'content-security-policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+ }})
+}};
