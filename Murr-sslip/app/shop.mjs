@@ -3,13 +3,24 @@
 import {randomBytes,timingSafeEqual,scrypt,createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 
-const derive=(password,salt)=>promisify(scrypt)(password,salt,32,{N:16384,r:8,p:1});
+// Buyer passwords: scrypt with the cost stored next to each hash, so it can be raised later without locking anyone out.
+// A hash without a prefix comes from the first release and is replaced at that buyer's next sign-in.
+const KDF={N:32768,r:8,p:3},LEGACY={N:16384,r:8,p:1};
+const stretch=promisify(scrypt);
+const derive=(password,salt,cost=KDF)=>stretch(password,salt,32,{N:cost.N,r:cost.r,p:cost.p,maxmem:256*cost.N*cost.r});
+const pack=hex=>'s1$'+Math.log2(KDF.N)+'$'+KDF.r+'$'+KDF.p+'$'+hex;
+const unpack=stored=>{
+  const parts=/^s1\$(\d{2})\$(\d{1,2})\$(\d{1,2})\$([a-f0-9]{64})$/.exec(stored);
+  if(!parts)return {cost:LEGACY,hex:/^[a-f0-9]{64}$/.test(stored)?stored:'',current:false};
+  const cost={N:2**Number(parts[1]),r:Number(parts[2]),p:Number(parts[3])};
+  return {cost,hex:parts[4],current:cost.N===KDF.N&&cost.r===KDF.r&&cost.p===KDF.p};
+};
 const sha=text=>createHash('sha256').update(text).digest('hex');
 const CIS=new Set('RU BY KZ KG AM AZ MD TJ UZ TM'.split(' '));
 const EUROPE=new Set(('AT BE BG HR CY CZ DK EE FI FR DE GR HU IE IT LV LT LU MT NL PL PT RO SK SI ES SE '+
   'IS NO LI CH GB AD MC SM VA AL BA ME MK RS XK UA').split(' '));
 const RESERVED=new Set(['admin','administrator','murr','support','root','owner','guest']);
-const MONTH=30*24*3600*1000,TEN=600000,HOUR=3600000;
+const MONTH=30*24*3600*1000,TEN=600000,HOUR=3600000,DAY=24*HOUR;
 const sane={EUR:[0.3,3],RUB:[20,1000]};
 const paths=new Set(['/api/account/register','/api/account/login','/api/account/logout','/api/account/profile',
   '/api/account/password','/api/support','/api/admin/support','/api/admin/fx','/api/admin/users']);
@@ -24,7 +35,7 @@ const text=(value,limit,multiline=false)=>{
   return clean;
 };
 
-export function createShop({DB,secure,fixed=''}){
+export function createShop({DB,secure,fixed='',log=()=>{}}){
   const q=(sql,...args)=>args.length?DB.prepare(sql).bind(...args):DB.prepare(sql);
   const run=(...statements)=>DB.batch(statements);
   const cookieName=(secure?'__Host-':'')+'murr-user';
@@ -36,7 +47,11 @@ export function createShop({DB,secure,fixed=''}){
   const over=(key,limit)=>{const mark=marks.get(key);return !!mark&&mark.until>Date.now()&&mark.count>=limit};
   const hit=(key,span)=>{
     const now=Date.now();let mark=marks.get(key);
-    if(!mark||mark.until<=now){if(marks.size>20000)marks.clear();mark={count:0,until:now+span};marks.set(key,mark)}
+    if(!mark||mark.until<=now){
+      // A full table drops its oldest entry. It is never emptied, which would reset every lockout at once.
+      if(!mark&&marks.size>=40000)marks.delete(marks.keys().next().value);
+      mark={count:0,until:now+span};marks.set(key,mark);
+    }
     mark.count++;
   };
   const seen=new Map();
@@ -47,10 +62,16 @@ export function createShop({DB,secure,fixed=''}){
   },60000).unref();
 
   let hashing=0;
-  async function seal(password,salt){
+  async function seal(password,salt,cost=KDF){
     if(hashing>=3)throw Object.assign(Error('busy'),{busy:true});
     hashing++;
-    try{return (await derive(password,salt)).toString('hex')}finally{hashing--}
+    try{return (await derive(password,salt,cost)).toString('hex')}finally{hashing--}
+  }
+  // Compare a password with a stored hash, using the cost that hash was made with.
+  async function matches(password,salt,stored){
+    const {cost,hex,current}=unpack(stored);
+    const got=await seal(password,salt,cost);
+    return {ok:!!hex&&timingSafeEqual(Buffer.from(got,'hex'),Buffer.from(hex,'hex')),current};
   }
   const loginOf=value=>{
     const login=typeof value==='string'?value.trim().toLowerCase():'';
@@ -81,7 +102,8 @@ export function createShop({DB,secure,fixed=''}){
       q('INSERT INTO murr_sessions (token,user_id,expires) VALUES (?,?,?)',sha(token),id,now+MONTH)
     ];
     if(guest)statements.push(
-      q('UPDATE cabinet_orders SET user_id=?, customer=? WHERE user_id=?',uid,login,guest),
+      q('UPDATE cabinet_orders SET user_id=?, customer=? WHERE user_id=? AND NOT EXISTS '+
+        '(SELECT 1 FROM cabinet_orders held WHERE held.user_id=? AND held.request_id=cabinet_orders.request_id)',uid,login,guest,uid),
       q('UPDATE murr_messages SET thread=? WHERE thread=?',uid,guest),
       q("UPDATE murr_messages SET label=? WHERE thread=? AND author='user'",login,uid),
       q('INSERT INTO cabinet_favorites (user_id,favorites) SELECT ?,favorites FROM cabinet_favorites WHERE user_id=? ON CONFLICT(user_id) DO NOTHING',uid,guest),
@@ -100,7 +122,7 @@ export function createShop({DB,secure,fixed=''}){
     if(!password)return fail(400,'Пароль: от 8 до 128 знаков.');
     if(RESERVED.has(login))return fail(409,'Этот логин уже занят.');
     const id=randomBytes(16).toString('hex'),salt=randomBytes(16).toString('hex');
-    const hash=await seal(password,salt);
+    const hash=pack(await seal(password,salt));
     const [made]=await run(q('INSERT INTO murr_users (id,login,salt,hash,created) VALUES (?,?,?,?,?) ON CONFLICT(login) DO NOTHING',
       id,login,salt,hash,new Date().toISOString()));
     if(made.meta.changes!==1)return fail(409,'Этот логин уже занят.');
@@ -114,13 +136,21 @@ export function createShop({DB,secure,fixed=''}){
     const login=loginOf(body.login),password=passwordOf(body.password);
     const wrong=()=>fail(401,'Неверный логин или пароль.');
     if(!login||!password)return wrong();
-    if(over('try:'+ctx.ip,10)||over('try@'+login,10))return fail(429,'Слишком много попыток. Попробуйте позже.');
+    // Ten wrong passwords close this login for the address that sent them, not for its owner elsewhere.
+    // The per-login ceiling is higher and only slows a guess spread over many addresses.
+    const here='try@'+login+'|'+ctx.ip;
+    if(over('try:'+ctx.ip,20)||over(here,10)||over('try@'+login,50)){
+      log('buyer-login-blocked ip='+ctx.ip+' login='+login);
+      return fail(429,'Слишком много попыток. Попробуйте позже.');
+    }
     const [found]=await run(q('SELECT id,salt,hash FROM murr_users WHERE login=?',login));
     const user=found.results[0];
     // An unknown login costs the same work as a wrong password.
-    const hash=await seal(password,user?user.salt:'0'.repeat(32));
-    if(!user||!timingSafeEqual(Buffer.from(hash,'hex'),Buffer.from(user.hash,'hex'))){
-      hit('try:'+ctx.ip,TEN);hit('try@'+login,TEN);return wrong();
+    const check=user?await matches(password,user.salt,user.hash):(await seal(password,'0'.repeat(32)),{ok:false});
+    if(!check.ok){hit('try:'+ctx.ip,TEN);hit(here,TEN);hit('try@'+login,TEN);return wrong()}
+    if(!check.current){
+      const salt=randomBytes(16).toString('hex');
+      await run(q('UPDATE murr_users SET salt=?, hash=? WHERE id=?',salt,pack(await seal(password,salt)),user.id));
     }
     return enter(user.id,login,ctx.guest);
   }
@@ -140,16 +170,16 @@ export function createShop({DB,secure,fixed=''}){
 
   async function changePassword(ctx,body){
     if(!ctx.user)return fail(401,'Войдите в аккаунт.');
-    const next=passwordOf(body.next),key='try@'+ctx.user.login;
+    const next=passwordOf(body.next),key='pw:'+ctx.user.key;
     if(!next)return fail(400,'Новый пароль: от 8 до 128 знаков.');
     if(over(key,10))return fail(429,'Слишком много попыток. Попробуйте позже.');
     const [found]=await run(q('SELECT salt,hash FROM murr_users WHERE id=?',ctx.user.id));
     const user=found.results[0],current=passwordOf(body.current);
-    if(!user||!current||!timingSafeEqual(Buffer.from(await seal(current,user.salt),'hex'),Buffer.from(user.hash,'hex'))){
+    if(!user||!current||!(await matches(current,user.salt,user.hash)).ok){
       hit(key,TEN);return fail(401,'Текущий пароль не подошёл.');
     }
     const salt=randomBytes(16).toString('hex');
-    await run(q('UPDATE murr_users SET salt=?, hash=? WHERE id=?',salt,await seal(next,salt),ctx.user.id),
+    await run(q('UPDATE murr_users SET salt=?, hash=? WHERE id=?',salt,pack(await seal(next,salt)),ctx.user.id),
       q('DELETE FROM murr_sessions WHERE user_id=? AND token<>?',ctx.user.id,ctx.user.key));
     forget(ctx.user.id);
     return ok({});
@@ -168,9 +198,10 @@ export function createShop({DB,secure,fixed=''}){
     const user=found.results[0];
     if(!user)return fail(404,'Покупатель не найден.');
     const password=randomBytes(9).toString('base64url'),salt=randomBytes(16).toString('hex');
-    await run(q('UPDATE murr_users SET salt=?, hash=? WHERE id=?',salt,await seal(password,salt),user.id),
+    await run(q('UPDATE murr_users SET salt=?, hash=? WHERE id=?',salt,pack(await seal(password,salt)),user.id),
       q('DELETE FROM murr_sessions WHERE user_id=?',user.id));
     forget(user.id);
+    log('owner-reset-buyer-password login='+login);
     return ok({login,password});
   }
 
@@ -187,12 +218,23 @@ export function createShop({DB,secure,fixed=''}){
     if(!ctx.read){
       const message=text(body.body,1000,true);
       if(!message)return fail(400,'Напишите сообщение до 1000 знаков.');
-      const [size]=await run(q('SELECT COUNT(*) AS n FROM murr_messages WHERE thread=?',id));
-      if(Number(size.results[0].n)>=500)return fail(429,'В этой переписке слишком много сообщений. Напишите нам позже.');
+      const [size]=await run(q("SELECT COUNT(*) AS n,SUM(CASE WHEN author='user' AND created>? THEN 1 ELSE 0 END) AS recent FROM murr_messages WHERE thread=?",
+        new Date(Date.now()-DAY).toISOString(),id));
+      if(Number(size.results[0].recent||0)>=200)return fail(429,'Слишком много сообщений за сутки. Напишите нам позже.');
+      // Every guest cookie starts a conversation of its own, so one address may open twenty a day.
+      if(!Number(size.results[0].n)&&!ctx.user&&!ctx.owner){
+        if(over('thread:'+ctx.ip,20)){
+          log('support-thread-limit ip='+ctx.ip);
+          return fail(429,'С этого адреса сегодня открыто слишком много обращений. Создайте аккаунт или напишите завтра.');
+        }
+        hit('thread:'+ctx.ip,DAY);
+      }
       const label=ctx.owner?'Администратор':ctx.user?ctx.user.login:'Гость '+id.slice(-6);
       await run(q("INSERT INTO murr_messages (thread,author,label,body,created) VALUES (?,'user',?,?,?)",id,label,message,new Date().toISOString()));
     }
-    const opened=!ctx.read||ctx.url.searchParams.get('open')==='1';
+    // Reading marks the shop's replies as seen only for the site's own page, never for a link followed from elsewhere.
+    const from=ctx.req.headers['sec-fetch-site'];
+    const opened=!ctx.read||(ctx.url.searchParams.get('open')==='1'&&(!from||from==='same-origin'));
     const messages=await thread(id,opened?'staff':'');
     return ok({messages,unread:messages.filter(item=>item.author==='staff'&&!item.seen).length});
   }
@@ -236,16 +278,19 @@ export function createShop({DB,secure,fixed=''}){
     ['CoinGecko','https://api.coingecko.com/api/v3/simple/price?ids=tether&vs_currencies=eur,rub',data=>({EUR:data?.tether?.eur,RUB:data?.tether?.rub})],
     ['open.er-api.com','https://open.er-api.com/v6/latest/USD',data=>({EUR:data?.rates?.EUR,RUB:data?.rates?.RUB})]
   ];
-  async function refresh(){
+  // An automatic update may move a rate by at most 15 percent. A larger jump waits for the owner to press refresh.
+  const steady=pair=>!raw||Date.now()-Date.parse(raw.at)>7*DAY||['EUR','RUB'].every(code=>Math.abs(pair[code]/raw[code]-1)<=0.15);
+  async function refresh(force=false){
     if(pinned)return true;
     if(refreshing)return refreshing;
     refreshing=(async()=>{
       for(const [source,address,pick] of sources){
         try{
-          const res=await fetch(address,{headers:{accept:'application/json'},signal:AbortSignal.timeout(8000)});
+          const res=await fetch(address,{headers:{accept:'application/json'},redirect:'error',signal:AbortSignal.timeout(8000)});
           if(!res.ok)continue;
           const pair=pick(await res.json());
           if(!valid(pair))continue;
+          if(!force&&!steady(pair)){log('fx-jump-ignored source='+source+' EUR='+pair.EUR+' RUB='+pair.RUB);continue}
           raw={EUR:pair.EUR,RUB:pair.RUB,at:new Date().toISOString(),source};
           await run(q('INSERT INTO murr_settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value','fx',JSON.stringify(raw)));
           return true;
@@ -266,7 +311,7 @@ export function createShop({DB,secure,fixed=''}){
     }
     if(pinned)return;
     if(!raw||Date.now()-Date.parse(raw.at)>HOUR)refresh();
-    setInterval(refresh,HOUR).unref();
+    setInterval(()=>refresh(),HOUR).unref();
   }
   const base=()=>pinned||raw;
   const priced=value=>Math.round(value*(1+markup/100)*1e6)/1e6;
@@ -282,7 +327,7 @@ export function createShop({DB,secure,fixed=''}){
   async function rates(ctx,body){
     if(!ctx.owner)return fail(401,'Войдите в Murr ещё раз.');
     if(!ctx.read){
-      if(body.refresh===true){if(!await refresh())return fail(502,'Источник курса не ответил. Действует прежний курс.')}
+      if(body.refresh===true){if(!await refresh(true))return fail(502,'Источник курса не ответил. Действует прежний курс.')}
       else{
         const value=Number(body.markup);
         if(typeof body.markup!=='number'||!(value>=0&&value<=100)||Math.round(value*10)!==value*10)return fail(400,'Наценка: от 0 до 100 процентов, с шагом 0,1.');

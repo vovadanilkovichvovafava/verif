@@ -157,6 +157,7 @@ async function cabinet(request, env) {
   let cancelling = null;
   let editing = null;
   const latest = "Обновите страницу. Заявка уже изменилась.";
+  const openLimit = 10;
   const priceChanged = "Цена или доступность тарифа изменилась. Обновите корзину.";
   try {
     if (pathname === "/api/favorites") {
@@ -234,10 +235,14 @@ async function cabinet(request, env) {
       statements.push(sql(
         "INSERT INTO cabinet_orders (id,user_id,request_id,items,total_cents,created,method,customer,updated,history,currency,shown_cents) " +
         "SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE ?=? AND " + guards.join(" AND ") +
+        // A buyer may hold ten orders that are not yet issued or cancelled.
+        " AND (SELECT COUNT(*) FROM cabinet_orders held WHERE held.user_id=? AND " +
+        "(CASE WHEN held.status='cancelled' THEN 'cancelled' ELSE held.progress END) IN ('new','working'))<?" +
         " ON CONFLICT(user_id,request_id) DO NOTHING",
         crypto.randomUUID(), uid, requested, JSON.stringify(items), cents, at, body.method,
         admin ? 'Администратор' : login || 'Гость ' + uid.slice(-6), at,
-        JSON.stringify([{status:"new",at}]), currency, shown, cents, Math.round(body.total * 100), ...params));
+        JSON.stringify([{status:"new",at}]), currency, shown, cents, Math.round(body.total * 100), ...params,
+        uid, admin ? 1000000 : openLimit));
     }
 
     if (pathname === "/api/admin/order") {
@@ -293,8 +298,8 @@ async function cabinet(request, env) {
     }
     statements.push(prices(), manage
       ? sql("SELECT " + fields + ",customer,note,(SELECT contact FROM murr_users WHERE 'user-'||murr_users.id=cabinet_orders.user_id) AS contact " +
-            "FROM cabinet_orders WHERE " + visible + " " + newest)
-      : sql("SELECT " + fields + ",request_id FROM cabinet_orders WHERE user_id=? " + newest, uid));
+            "FROM cabinet_orders WHERE " + visible + " " + newest + " LIMIT 1000")
+      : sql("SELECT " + fields + ",request_id FROM cabinet_orders WHERE user_id=? " + newest + " LIMIT 200", uid));
     const batch = await db.batch(statements);
     const rows = batch.at(-1).results;
     if (editing && batch[0].meta.changes !== 1) {
@@ -309,7 +314,13 @@ async function cabinet(request, env) {
     }
     if (requested) {
       const order = rows.find(row => row.request_id === requested);
-      if (!order) return fail(409, priceChanged);
+      if (!order) {
+        const waiting = rows.filter(row => row.progress === "new" || row.progress === "working").length;
+        if (!admin && waiting >= openLimit) {
+          return fail(429, "У вас уже " + openLimit + " открытых заявок. Дождитесь выдачи или отмените лишние.");
+        }
+        return fail(409, priceChanged);
+      }
       const previous = JSON.parse(order.items);
       const qty = new Map(body.items.map(row => [row.id, row.qty]));
       if (order.method !== body.method || previous.length !== qty.size ||

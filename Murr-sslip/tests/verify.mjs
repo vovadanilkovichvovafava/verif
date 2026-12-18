@@ -78,7 +78,8 @@ try{
  assert.equal(fresh.plans[0].price,44.95);assert.equal(kept.total,20);assert.equal(kept.status,'issued');assert.equal(kept.note,'Заметка');
  assert.deepEqual(kept.history.map(step=>step.status),['new','working','issued']);
  await req('/logout',303,'');cookie='';
- for(let i=0;i<8;i++)await req('/login',401,'password=');
- await req('/login',429,'password=');
+ await req('/login',401,'password=');
+ for(let i=0;i<8;i++)await req('/login',401,'password=wrong-guess-'+i);
+ await req('/login',429,'password=wrong-guess-8');
  console.log('PASS login, private routes, origin, price, order, issue, cancel, favorites, logout, limits and persistent '+(env.DATABASE_URL?'PostgreSQL':'SQLite')+' after restart')
 }finally{await stop();rmSync(dir,{recursive:true,force:true})}

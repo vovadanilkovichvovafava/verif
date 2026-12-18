@@ -6,7 +6,7 @@ FROM node:24-bookworm-slim
 ENV NODE_ENV=production PORT=3000 DATA_DIR=/data MURR_STOREFRONT=public
 WORKDIR /srv
 COPY Murr-sslip/package.json Murr-sslip/package-lock.json ./
-RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
 COPY Murr-sslip/container.mjs ./
 COPY Murr-sslip/app/ ./app/
 RUN mkdir -m 700 /data && chown node:node /data

@@ -77,8 +77,14 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const waiting=err=>['ECONNREFUSED','ECONNRESET','ENOTFOUND','EAI_AGAIN','ETIMEDOUT','EHOSTUNREACH','57P03','57P01','53300'].includes(err.code)
   ||String(err.code).startsWith('08')||/timeout|terminated/i.test(err.message);
 
+// A checked-out client reports a lost connection as an 'error' event as well as a rejected query.
+// Without a listener that event would end the process, so it is absorbed here and the query error is handled.
+const quiet=()=>{};
+
 async function migrate(pool){
   const client=await pool.connect();
+  client.on('error',quiet);
+  let fault;
   try{
     await client.query('BEGIN');
     // Two containers may start during a rolling update. Only one may change the schema at a time.
@@ -92,14 +98,16 @@ async function migrate(pool){
     else if(version<schema.length)await client.query('UPDATE murr_schema SET version=$1',[schema.length]);
     await client.query('COMMIT');
   }catch(err){
+    fault=err;
     try{await client.query('ROLLBACK')}catch{}
     throw err;
-  }finally{client.release()}
+  }finally{client.removeListener('error',quiet);client.release(fault)}
 }
 
 export async function connect(url,{attempts=45,pause=2000}={}){
   // One connection serializes transactions, as the single SQLite writer did.
-  const pool=new pg.Pool({connectionString:url,max:1,connectionTimeoutMillis:8000});
+  // A statement that runs longer than 15 seconds is cancelled, so one slow query cannot hold the connection.
+  const pool=new pg.Pool({connectionString:url,max:1,connectionTimeoutMillis:8000,statement_timeout:15000});
   pool.on('error',err=>console.error('PostgreSQL: '+err.message));
   for(let attempt=1;;attempt++){
     try{await migrate(pool);break}catch(err){
@@ -113,6 +121,7 @@ export async function connect(url,{attempts=45,pause=2000}={}){
     prepare(sql){return {sql,args:[],bind(...args){return {sql,args}}}},
     async batch(stmts){
       const client=await pool.connect();
+      client.on('error',quiet);
       let fault;
       try{
         await client.query('BEGIN');
@@ -128,7 +137,7 @@ export async function connect(url,{attempts=45,pause=2000}={}){
         console.error('PostgreSQL: '+err.message);
         try{await client.query('ROLLBACK')}catch{}
         throw err;
-      }finally{client.release(fault)} // a failed connection is discarded, the next request opens a new one
+      }finally{client.removeListener('error',quiet);client.release(fault)} // a failed connection is discarded, the next request opens a new one
     }
   };
   return {DB,close:()=>pool.end()};

@@ -106,28 +106,63 @@ const guestName=(local?'':'__Host-')+'murr-guest';
 // Lax, so a visitor who follows a link from another site keeps the same cabinet. Writes still require the site's own Origin.
 const guestCookie=value=>guestName+'='+value+'; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000'+(local?'':'; Secure');
 // Accounts, the support chat and currency rates exist only on the public storefront.
-const shop=open?createShop({DB,secure:!local,fixed:process.env.MURR_FX_FIXED||''}):null;
+const shop=open?createShop({DB,secure:!local,fixed:process.env.MURR_FX_FIXED||'',log:line=>console.log('[security] '+line)}):null;
 if(shop){await shop.start();env.FX=shop.fx}
-const writes=new Map();
-let surge={count:0,until:0};
-const clientOf=req=>String(req.headers['cf-connecting-ip']||(req.headers['x-forwarded-for']||req.socket.remoteAddress||'').split(',').at(-1)).trim().slice(0,64);
-// Visitors may write 30 times per address and 600 times in total per ten minutes.
-function throttled(req){
- const now=Date.now();
+// One visitor is the address Cloudflare reports, or else the last proxy hop. An IPv6 visitor is their whole /64,
+// because a single host can use any address inside it.
+function bucket(address){
+ const ip=address.replace(/[^0-9a-fA-F:.]/g,'').toLowerCase();
+ const mapped=/^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
+ if(mapped)return mapped[1];
+ if(!ip.includes(':'))return ip;
+ const [head,tail]=ip.split('::'),left=head?head.split(':'):[],right=tail?tail.split(':'):[];
+ const groups=tail===undefined?left:[...left,...Array(Math.max(0,8-left.length-right.length)).fill('0'),...right];
+ return groups.slice(0,4).map(group=>group.replace(/^0+(?=.)/,'')).join(':')+'::/64';
+}
+const clientOf=req=>bucket(String(req.headers['cf-connecting-ip']||(req.headers['x-forwarded-for']||req.socket.remoteAddress||'').split(',').at(-1)).trim().slice(0,64));
+// Counters per ten-minute window. spend() takes one unit and says whether the budget still had room.
+const budgets=new Map();
+function spend(key,limit,span=600000){
+ const now=Date.now();let budget=budgets.get(key);
+ if(!budget||budget.until<=now){
+  if(!budget&&budgets.size>=60000)return false;
+  budget={count:0,until:now+span};budgets.set(key,budget);
+ }
+ if(budget.count>=limit)return false;
+ budget.count++;return true;
+}
+// Security events go to the container log. An address may add three lines per window, so a flood cannot fill it.
+const note=(event,req,detail='')=>{
  const who=clientOf(req);
- if(surge.until<=now)surge={count:0,until:now+600000};
- const known=writes.get(who),record=known&&known.until>now?known:{count:0,until:now+600000};
- if(record.count>=30||surge.count>=600||(!known&&writes.size>=8192))return true;
- record.count++;surge.count++;writes.set(who,record);return false;
+ if(spend('log:'+event+':'+who,3))console.log('[security] '+event+' ip='+who+(detail?' '+detail:''));
+};
+// Requests that add rows: an order, a chat message, an account.
+const creating=new Set(['/api/orders','/api/support','/api/account/register']);
+// A signed-in buyer has a budget of their own. Guests share one per address, and guest rows also have a site-wide cap,
+// so a flood from many addresses cannot fill the database and cannot stop buyers with accounts.
+function mayWrite(req,path,user){
+ if(path==='/api/account/logout')return true;
+ const adds=creating.has(path);
+ if(user)return spend('buyer:'+user.id,120)&&(!adds||spend('buyer-new:'+user.id,30));
+ const who=clientOf(req);
+ return spend('guest:'+who,120)&&(!adds||(spend('guest-new:'+who,30)&&spend('guest-new:*',600)));
 }
 const send=(res,code,body='',type='text/plain; charset=utf-8',extra={})=>{
  res.writeHead(code,{'Content-Type':type,...extra});res.end(body)
 };
 const redirect=(res,url,ck)=>send(res,303,'','text/plain',{Location:url,...(ck?{'Set-Cookie':ck}:{})});
 const page=(res,path,error='',code=200)=>send(res,code,loginTemplate.replace('%%NEXT%%',path).replace('%%ERROR%%',error),'text/html; charset=utf-8');
-const sweep=()=>{const t=Date.now();for(const [k,v] of sessions)if(v<=t)sessions.delete(k);for(const [k,v] of failures)if(v.until<=t)failures.delete(k);for(const [k,v] of writes)if(v.until<=t)writes.delete(k)};
+const sweep=()=>{const t=Date.now();for(const [k,v] of sessions)if(v<=t)sessions.delete(k);for(const [k,v] of failures)if(v.until<=t)failures.delete(k);for(const [k,v] of budgets)if(v.until<=t)budgets.delete(k)};
 setInterval(sweep,60_000).unref();
+// Owner password checks run two at a time. A few more wait their turn instead of being refused.
 let signing=0;
+const waiting=[];
+async function turn(){
+ if(signing<2){signing++;return true}
+ if(waiting.length>=8)return false;
+ await new Promise(resolve=>waiting.push(resolve));return true;
+}
+const done=()=>{const next=waiting.shift();if(next)next();else signing--};
 const strangers=new Set();
 async function getBytes(req,limit){
  const chunks=[];let size=0;
@@ -151,6 +186,11 @@ async function handle(req,res){
    return send(res,400,'Адрес сайта не совпадает с PUBLIC_ORIGIN.');
  }
  if(!req.url.startsWith('/')||req.url.startsWith('//'))return send(res,400);
+ if(!local){
+  res.setHeader('Strict-Transport-Security','max-age=31536000');
+  // Cloudflare reports how the visitor arrived. Plain HTTP is sent to HTTPS before anything else is served.
+  if(/"scheme"\s*:\s*"http"/.test(String(req.headers['cf-visitor']||'')))return send(res,308,'','text/plain; charset=utf-8',{Location:origin.origin+req.url});
+ }
  const url=new URL(req.url,origin),path=url.pathname,method=req.method;
  if(url.origin!==origin.origin)return send(res,400);
  const read=method==='GET'||method==='HEAD';
@@ -170,27 +210,41 @@ async function handle(req,res){
    if(method!=='POST'||req.headers['content-type']?.split(';')[0]!=='application/x-www-form-urlencoded')return send(res,415);
    const fields=new URLSearchParams((await getBytes(req,2048)).toString('utf8'));
    const password=fields.get('password')||'';
-   const client=(req.headers['x-forwarded-for']||req.socket.remoteAddress).split(',').at(-1).trim();
+   const client=clientOf(req);
    sweep();
+   // An empty or oversized password costs nothing to send, so it is refused without touching the counters.
+   if(!password||Buffer.byteLength(password)>256)return page(res,next,'Пароль не подошёл. Попробуйте ещё раз.',401);
+   // Eight wrong passwords close the form for five minutes, for that address only.
    const record=failures.get(client)||{count:0,until:Date.now()+5*60000};
-   if(record.count>=8||signing>=2||failures.size>4096)return page(res,next,'Слишком много попыток. Попробуйте позже.',429);
-   record.count++;failures.set(client,record);signing++;
+   if(record.count>=8){note('owner-login-blocked',req);return page(res,next,'Слишком много попыток. Попробуйте позже.',429)}
+   if(!failures.has(client)&&failures.size>=4096)failures.delete(failures.keys().next().value);
+   record.count++;failures.set(client,record);
+   if(!await turn())return page(res,next,'Сервис занят. Повторите через несколько секунд.',503);
    try{
-    if(!password||Buffer.byteLength(password)>256||!timingSafeEqual(await derive(password,owner.salt),Buffer.from(owner.hash,'hex')))return page(res,next,'Пароль не подошёл. Попробуйте ещё раз.',401);
+    if(!timingSafeEqual(await derive(password,owner.salt),Buffer.from(owner.hash,'hex'))){
+     note('owner-login-failed',req);return page(res,next,'Пароль не подошёл. Попробуйте ещё раз.',401)
+    }
     sessions.delete(key);failures.delete(client);
     if(sessions.size>=12)sessions.delete(sessions.keys().next().value);
     const token=randomBytes(32).toString('hex');sessions.set(sha(token),Date.now()+maxAge*1000);
+    note('owner-login',req);
     return redirect(res,destination,cookie(token,maxAge))
-   }finally{signing--}
+   }finally{done()}
  }
  const json='application/json; charset=utf-8',cookies=[];
- let uid='murr-owner',email=account,login='',user=null,guest='';
- if(!auth){
+ const limited=()=>send(res,429,JSON.stringify({error:'Слишком много запросов. Попробуйте позже.'}),json);
+ // No identity until one is proven below. A request that reaches the end without one is refused.
+ let uid='',email='',login='',user=null,guest='';
+ if(auth){uid='murr-owner';email=account}
+ else{
   if(read&&['/admin','/admin/'].includes(path))return redirect(res,'/login?next=admin');
   if(read&&path==='/'&&!open)return redirect(res,'/login?next=shop');
   if(!open||path.startsWith('/admin')||path.startsWith('/api/admin'))return send(res,401,JSON.stringify({error:'Войдите в Murr ещё раз.'}),json);
-  if(!read&&throttled(req))return send(res,429,JSON.stringify({error:'Слишком много запросов. Попробуйте позже.'}),json);
-  user=await shop.identify(req);
+  const api=path.startsWith('/api/');
+  if(read&&api&&!spend('read:'+clientOf(req),900))return limited();
+  // Pages and scripts are the same for everyone, so only API calls look the session up in the database.
+  user=api?await shop.identify(req):null;
+  if(!read&&!mayWrite(req,path,user)){note('write-limit',req,path);return limited()}
   let token=readCookie(req,guestName);
   const known=/^[a-f0-9]{64}$/.test(token);
   if(known)guest='guest-'+sha(token).slice(0,32);
@@ -200,6 +254,7 @@ async function handle(req,res){
    uid=guest;email='guest@murr.invalid';
   }
  }
+ if(!uid)return send(res,401,JSON.stringify({error:'Войдите в Murr ещё раз.'}),json);
  if(!read&&!path.startsWith('/api/'))return send(res,405);
  const body=read?undefined:await getBytes(req,16384);
  if(shop?.owns(path)){
@@ -217,6 +272,7 @@ async function handle(req,res){
  send(res,response.status,Buffer.from(await response.arrayBuffer()),type,cookies.length?{'Set-Cookie':cookies}:{});
 }
 const server=createServer({requestTimeout:15000,headersTimeout:12000},(req,res)=>handle(req,res).catch(e=>{
+ if(e.message!=='limit')console.error('[error] '+req.method+' '+JSON.stringify(String(req.url).slice(0,120))+' '+e.message);
  if(!res.headersSent)send(res,e.message==='limit'?413:500,'Ошибка запроса.');else res.end();
 }));
 server.listen(Number(process.env.PORT||3000),local?'127.0.0.1':'0.0.0.0',()=>console.log('Murr ready'));

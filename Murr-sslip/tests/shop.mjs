@@ -3,6 +3,8 @@
 import {spawn} from 'node:child_process';
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
+import {scryptSync} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
 import {tmpdir} from 'node:os';
 import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
@@ -18,12 +20,13 @@ const start=async()=>{
 };
 const stop=async()=>{if(server&&server.exitCode===null){server.kill('SIGTERM');await once(server,'exit')}};
 // One browser: keeps its cookies between requests.
+let seat=10;
 function browser(country){
- const jar=new Map();
- return async function call(path,code=200,body,form){
+ const jar=new Map(),address='192.0.2.'+(seat++);
+ return async function call(path,code=200,body,form,extra={}){
   const post=body!==undefined;
   const res=await fetch(origin+path,{method:post?'POST':'GET',redirect:'manual',body:post?(form?body:JSON.stringify(body)):undefined,
-   headers:{cookie:[...jar].map(([k,v])=>k+'='+v).join('; '),...(country?{'cf-ipcountry':country}:{}),
+   headers:{cookie:[...jar].map(([k,v])=>k+'='+v).join('; '),'cf-connecting-ip':address,...(country?{'cf-ipcountry':country}:{}),...extra,
     ...(post?{origin,'content-type':form?'application/x-www-form-urlencoded':'application/json'}:{})}});
   for(const line of res.headers.getSetCookie()){const [pair]=line.split(';'),at=pair.indexOf('=');if(pair.slice(at+1))jar.set(pair.slice(0,at),pair.slice(at+1));else jar.delete(pair.slice(0,at))}
   const txt=await res.text();
@@ -68,6 +71,7 @@ try{
  assert.equal((await owner('/api/admin/support',200,{thread:guestThread,body:'Сегодня до вечера.'})).messages.length,2);
  assert.equal((await ru('/api/me')).unread,1);
  assert.equal((await ru('/api/support')).unread,1);
+ assert.equal((await ru('/api/support?open=1',200,undefined,false,{'sec-fetch-site':'cross-site'})).unread,1);
  const read=await ru('/api/support?open=1');
  assert.equal(read.unread,0);assert.deepEqual(read.messages.map(item=>item.author),['user','staff']);
  assert.equal((await ru('/api/me')).unread,0);
@@ -117,6 +121,21 @@ try{
  mine=await ru('/api/me');
  assert.equal(mine.account,null);assert.equal(mine.orders.length,0);assert.equal(mine.email,'Гость');
 
+ // Ten wrong passwords close the login for the address that guessed. Its owner signs in from elsewhere.
+ const thief=browser('US');
+ for(let i=0;i<10;i++)await thief('/api/account/login',401,{login:'tester_1',password:'bad-guess-'+i+'x'});
+ await thief('/api/account/login',429,{login:'tester_1',password:'changed-pass-2'});
+ await ru('/api/account/login',200,{login:'tester_1',password:'changed-pass-2'});
+ await ru('/api/account/logout',200,{});
+
+ // A buyer may hold ten open orders. Cancelling one makes room again.
+ const hoarder=browser('US');
+ let held;
+ for(let i=0;i<10;i++)held=(await hoarder('/api/orders',200,order([{id:'cp',qty:1}],20))).orders[0];
+ assert.match((await hoarder('/api/orders',429,order([{id:'cp',qty:1}],20))).error,/10 открытых заявок/);
+ await hoarder('/api/cancel',200,{id:held.id});
+ assert.equal((await hoarder('/api/orders',200,order([{id:'cp',qty:1}],20))).orders.length,11);
+
  // A forgotten password: the owner issues a new one, old sessions end.
  const list=(await owner('/api/admin/users')).users;
  assert.equal(list.length,1);assert.equal(list[0].login,'tester_1');assert.equal(list[0].orders,1);assert.equal(list[0].contact,'@ivan_tg');
@@ -140,9 +159,27 @@ try{
  await ru('/api/admin/fx',401);
 
  // Accounts, chat, settings and the markup survive a restart.
- await stop();await start();
+ await stop();
+ // A password hash from the first release still signs in and is then stored with the current cost.
+ if(!env.DATABASE_URL){
+  const db=new DatabaseSync(dir+'/murr.sqlite'),salt='ab'.repeat(16);
+  db.prepare('INSERT INTO murr_users (id,login,salt,hash,created) VALUES (?,?,?,?,?)').run('f'.repeat(32),'old_timer',salt,
+   scryptSync('first-release-1',salt,32,{N:16384,r:8,p:1}).toString('hex'),new Date().toISOString());
+  db.close();
+ }
+ await start();
+ if(!env.DATABASE_URL){
+  const veteran=browser('US');
+  await veteran('/api/account/login',401,{login:'old_timer',password:'first-release-2'});
+  await veteran('/api/account/login',200,{login:'old_timer',password:'first-release-1'});
+  const db=new DatabaseSync(dir+'/murr.sqlite',{readOnly:true});
+  assert.match(db.prepare('SELECT hash FROM murr_users WHERE login=?').get('old_timer').hash,/^s1\$15\$8\$3\$[a-f0-9]{64}$/);
+  db.close();
+  await veteran('/api/account/logout',200,{});
+  await browser('US')('/api/account/login',200,{login:'old_timer',password:'first-release-1'});
+ }
  assert.equal((await ru('/api/me')).account.login,'tester_1');
  assert.equal((await ru('/api/support')).messages.length,2);
  assert.equal((await de('/api/me')).fx.rates.RUB,99.55);
- console.log('PASS regional currency, priced orders, support chat, accounts, profile, receipts history, password reset, markup on '+(env.DATABASE_URL?'PostgreSQL':'SQLite'));
+ console.log('PASS regional currency, priced orders, support chat, accounts, profile, receipts history, login lockout per address, open order cap, password reset, markup on '+(env.DATABASE_URL?'PostgreSQL':'SQLite, with hash upgrade'));
 }finally{await stop();rmSync(dir,{recursive:true,force:true})}

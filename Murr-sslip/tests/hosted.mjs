@@ -38,7 +38,7 @@ function call(path,code,{host=site.host,body,json,headers={}}={}){
   req.on('error',reject);req.end(post?body:undefined);
  });
 }
-const login=(password,code)=>call('/login?next=admin',code,{body:'password='+encodeURIComponent(password)});
+const login=(password,code,headers)=>call('/login?next=admin',code,{body:'password='+encodeURIComponent(password),headers});
 try{
  refuse({},/MURR_PASSWORD/);
  refuse({MURR_PASSWORD:'short'},/MURR_PASSWORD/);
@@ -53,7 +53,12 @@ try{
  await call('/login',400,{host:'other.example.test'});
  await call('/api/me',400,{host:'10.0.0.7:'+port});
  assert.match(server.log,/other\.example\.test.*PUBLIC_ORIGIN/);
- assert((await call('/login?next=admin',200)).txt.includes('action="/login?next=admin"'));
+ const form=await call('/login?next=admin',200);
+ assert(form.txt.includes('action="/login?next=admin"'));
+ // HTTPS only: browsers are told to stay on it, and a visitor who arrived over plain HTTP is sent there.
+ assert.equal(form.headers['strict-transport-security'],'max-age=31536000');
+ assert.equal((await call('/login?next=admin',308,{headers:{'cf-visitor':'{"scheme":"http"}'}})).headers.location,site.origin+'/login?next=admin');
+ await call('/login?next=admin',200,{headers:{'cf-visitor':'{"scheme":"https"}'}});
  assert.equal((await call('/admin',303)).headers.location,'/login?next=admin');
  await login(second,401);
  const entry=await login(first,303);
@@ -83,14 +88,28 @@ try{
  await call('/api/cancel',404,{headers:{cookie:other},json:{id:placed[0].id}});
  const desk=JSON.parse((await call('/api/admin',200,{headers:owner})).txt).orders;
  assert.equal(desk.length,1);assert.match(desk[0].customer,/^Гость [a-f0-9]{6}$/);
- // Guest writes are limited per address.
+ // New guest rows are limited per address: thirty per ten minutes, the order above included.
  let limited=0;
  for(let i=0;i<32;i++){
-  const res=await new Promise(resolve=>call('/api/cancel',200,{headers:guest,json:{id:placed[0].id}}).then(()=>resolve(200),err=>resolve(/ 429 /.test(err.message)?429:0)));
+  const res=await new Promise(resolve=>call('/api/support',200,{headers:guest,json:{body:'Сообщение '+i}}).then(()=>resolve(200),err=>resolve(/ 429 /.test(err.message)?429:0)));
   if(res===429)limited++;else assert.equal(res,200);
  }
- assert(limited>=3&&limited<=6,'ожидалось ограничение гостевых записей, получено '+limited);
+ assert.equal(limited,3,'ожидалось ограничение гостевых записей, получено '+limited);
+ await call('/api/cancel',200,{headers:guest,json:{id:placed[0].id}});
  await call('/api/me',200,{headers:guest});
+
+ // Wrong owner passwords close the form for the address that sent them. The owner elsewhere still gets in.
+ const from=ip=>({'cf-connecting-ip':ip});
+ for(let i=0;i<8;i++)await login('wrong-guess-'+i,401,from('198.51.100.7'));
+ await login('wrong-guess-8',429,from('198.51.100.7'));
+ await login(first,429,from('198.51.100.7'));
+ await login(first,303,from('203.0.113.9'));
+ // An empty password is refused without being counted, and one IPv6 host is its whole /64.
+ for(let i=0;i<12;i++)await login('',401,from('192.0.2.50'));
+ await login(first,303,from('192.0.2.50'));
+ for(let i=0;i<8;i++)await login('wrong-guess-'+i,401,from('2001:db8:1:2::'+(i+1)));
+ await login(first,429,from('2001:db8:1:2:aaaa:bbbb:cccc:dddd'));
+ await login(first,303,from('2001:db8:1:3::1'));
  await stop();
 
  // A changed MURR_PASSWORD replaces the owner password on the next start.
@@ -105,5 +124,5 @@ try{
  await stop();
  await start({});
  await login(second,303);
- console.log('PASS hosted origin, health probe, host check, public storefront, guest cabinet, guest limits, password from MURR_PASSWORD, password change and reuse')
+ console.log('PASS hosted origin, HTTPS redirect, health probe, host check, public storefront, guest cabinet, guest limits, owner login lockout per address, password from MURR_PASSWORD, password change and reuse')
 }finally{await stop();rmSync(dir,{recursive:true,force:true})}
