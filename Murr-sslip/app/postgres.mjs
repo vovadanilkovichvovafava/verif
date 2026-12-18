@@ -68,6 +68,8 @@ CREATE TABLE murr_settings (
 );
 ALTER TABLE cabinet_orders ADD COLUMN currency TEXT NOT NULL DEFAULT 'USD' CHECK (currency IN ('USD','EUR','RUB'));
 ALTER TABLE cabinet_orders ADD COLUMN shown_cents BIGINT NOT NULL DEFAULT 0;
+`,`
+ALTER TABLE murr_messages ADD COLUMN rating INTEGER NOT NULL DEFAULT 0 CHECK (rating IN (-1,0,1));
 `];
 
 // The worker writes SQLite placeholders. Number them, leaving quoted text alone.

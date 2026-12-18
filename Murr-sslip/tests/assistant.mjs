@@ -11,7 +11,7 @@ const dir=mkdtempSync(tmpdir()+'/murr-assistant-');
 const origin='http://127.0.0.1:14774',password=randomUUID(),secret='test-key-'+randomUUID();
 const env={...process.env,PUBLIC_ORIGIN:origin,PORT:'14774',DATA_DIR:dir,MURR_PASSWORD:password,MURR_STOREFRONT:'public',MURR_FX_FIXED:'EUR=0.9,RUB=90',
  OPENROUTER_API_KEY:secret,OPENROUTER_URL:'http://127.0.0.1:14775/api/v1'};
-delete env.DATABASE_URL;delete env.OPENROUTER_MODEL;
+delete env.DATABASE_URL;delete env.TELEGRAM_BOT_TOKEN;delete env.OPENROUTER_MODEL;
 if(process.env.TEST_DATABASE_URL)env.DATABASE_URL=process.env.TEST_DATABASE_URL;
 
 // The stand-in records what it was sent and answers by the buyer's last words.

@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import worker,{planList} from './worker.mjs';
 import {createShop} from './shop.mjs';
 import {createAssistant} from './assistant.mjs';
+import {createNotifier} from './telegram.mjs';
 
 process.umask(0o077);
 // PUBLIC_ORIGIN is the only address the site answers on. Outside the local test address it must be HTTPS.
@@ -72,7 +73,7 @@ if(databaseUrl){
   const {DatabaseSync}=await import('node:sqlite');
   const db=new DatabaseSync(join(data,'murr.sqlite'));
   db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;');
-  const migrations=['0000_cabinet.sql','0001_management.sql','0002_shop.sql'];
+  const migrations=['0000_cabinet.sql','0001_management.sql','0002_shop.sql','0003_feedback.sql'];
   const version=db.prepare('PRAGMA user_version').get().user_version;
   if(version>migrations.length)throw Error('Schema is newer than this version');
   const transaction=fn=>{db.exec('BEGIN IMMEDIATE');try{const result=fn();db.exec('COMMIT');return result}catch(err){db.exec('ROLLBACK');throw err}};
@@ -110,11 +111,38 @@ const guestCookie=value=>guestName+'='+value+'; Path=/; HttpOnly; SameSite=Lax; 
 // The support assistant answers through OpenRouter. Its key is read once and never kept in the environment.
 const helperKey=process.env.OPENROUTER_API_KEY||'';
 delete process.env.OPENROUTER_API_KEY;
-const assistant=open?createAssistant({DB,key:helperKey,plans:planList,
+// The team chat in Telegram. What the team may do from it is filled in below, once the shop exists.
+const botToken=process.env.TELEGRAM_BOT_TOKEN||'';
+delete process.env.TELEGRAM_BOT_TOKEN;
+const teamActions={};
+const notifier=open?createNotifier({DB,token:botToken,chat:process.env.TELEGRAM_CHAT_ID||'',base:process.env.TELEGRAM_API_URL||'https://api.telegram.org',
+ site:origin.origin,zone:process.env.MURR_TIMEZONE||'Europe/Moscow',hour:/^([01]?\d|2[0-3])$/.test(process.env.TELEGRAM_DIGEST_HOUR||'')?Number(process.env.TELEGRAM_DIGEST_HOUR):22,actions:teamActions,
+ log:line=>console.log('[telegram] '+line)}):null;
+const assistant=open?createAssistant({DB,key:helperKey,plans:planList,notifier,
  model:process.env.OPENROUTER_MODEL||'qwen/qwen3-235b-a22b-2507',base:process.env.OPENROUTER_URL||'https://openrouter.ai/api/v1',
  dailyLimit:Number(process.env.SUPPORT_AI_DAILY_LIMIT)||1000,log:line=>console.log('[assistant] '+line)}):null;
-const shop=open?createShop({DB,secure:!local,fixed:process.env.MURR_FX_FIXED||'',log:line=>console.log('[security] '+line),assistant}):null;
-if(shop){await assistant.start();await shop.start();env.FX=shop.fx}
+const shop=open?createShop({DB,secure:!local,fixed:process.env.MURR_FX_FIXED||'',log:line=>console.log('[security] '+line),assistant,notifier}):null;
+if(shop){
+ await assistant.start();await shop.start();env.FX=shop.fx;
+ // The team chat acts with the owner's rights, through the same order rules as the admin page.
+ const asOwner=async(path,body)=>{
+  const headers=new Headers({'oai-authenticated-user-id':'murr-owner','oai-authenticated-user-email':account});
+  if(body){headers.set('origin',origin.origin);headers.set('content-type','application/json')}
+  const response=await worker.fetch(new Request(new URL(path,origin),{method:body?'POST':'GET',headers,body:body?JSON.stringify(body):undefined}),env);
+  return {status:response.status,data:await response.json().catch(()=>({}))};
+ };
+ teamActions.rate=shop.rate;teamActions.edit=shop.edit;
+ teamActions.orders=async()=>(await asOwner('/api/admin')).data.orders||[];
+ teamActions.move=async(id,status)=>{
+  const found=(await teamActions.orders()).find(item=>item.id===id);
+  if(!found)return {ok:false,error:'Заявка не найдена.'};
+  if(found.status===status)return {ok:true};
+  const out=await asOwner('/api/admin/order',{id,status,note:found.note,message:found.message||(status==='issued'?'Заказ готов.':''),updated:found.updated});
+  return out.status===200?{ok:true}:{ok:false,error:out.data.error||'Не удалось изменить статус.'};
+ };
+ env.onOrder=order=>notifier.order(order);
+ await notifier.start();
+}
 // One visitor is the address Cloudflare reports, or else the last proxy hop. An IPv6 visitor is their whole /64,
 // because a single host can use any address inside it.
 function bucket(address){

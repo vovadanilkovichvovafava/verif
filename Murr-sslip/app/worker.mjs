@@ -329,6 +329,13 @@ async function cabinet(request, env) {
           previous.some(row => qty.get(row.id) !== row.qty) || order.total_cents !== Math.round(body.total * 100)) {
         return fail(409, "С этим номером уже оформлен другой заказ. Обновите корзину.");
       }
+      // A newly stored order is announced to the shop's team. A repeated request is not.
+      if (batch[0].meta.changes === 1 && typeof env.onOrder === "function") {
+        try {
+          env.onOrder({ id: order.id, customer: admin ? "Администратор" : login || "Гость " + uid.slice(-6), items: previous,
+            total: order.total_cents / 100, currency: order.currency, shown: (order.shown_cents || order.total_cents) / 100, method: order.method });
+        } catch {}
+      }
     }
     const orders = rows.map(r => ({
       id: r.id, items: JSON.parse(r.items), total: r.total_cents / 100, created: r.created,
@@ -705,7 +712,7 @@ setInterval(async()=>{
  if(document.hidden||!me||me.admin||working)return;
  const open=d.open&&mode==='support';
  if(!open&&++idle%4)return;
- try{const fresh=await ask('support'+(open?'?open=1':''));if(open){if(fresh.messages.length!==chat.messages.length){chat=fresh;redraw()}}else helpBadge(fresh.unread)}catch{}
+ try{const fresh=await ask('support'+(open?'?open=1':''));if(open){const mark=list=>JSON.stringify(list.map(m=>[m.id,m.body]));if(mark(fresh.messages)!==mark(chat.messages)){chat=fresh;redraw()}}else helpBadge(fresh.unread)}catch{}
 },15000);
 function removeFilters(){branch='all';sort=0;expanded=false;$('#query').value='';$('#find').hidden=true;catalog()}
 function closeSort(){$('#sortmenu').hidden=true;$('#sortbtn').setAttribute('aria-expanded','false')}
@@ -774,7 +781,7 @@ async function run(btn){
   actionsBusy(true);try{await ask('account/password',{current,next});account('profile');flash('Пароль изменён. На других устройствах нужно войти заново.')}finally{actionsBusy(false)}break
  }
  case 'sources':panel(a,'О тарифах',\`<p class="text">Murr — независимая витрина Claude. Пробные заказы не требуют оплаты и не активируют подписку. Цены для демонстрации задаёт администратор магазина.</p>\${link(companies.claude.site,'Тарифы на сайте Anthropic','btn dark full')}\`);break;
- case 'privacy':panel(a,'Данные и конфиденциальность',\`<p class="text">Данные хранятся на сервере магазина. Без аккаунта кабинет привязан к этому браузеру через cookie. К кабинету относятся избранные тарифы, пробные заказы с составом, суммой, валютой, датой, статусом и способом оплаты, а также переписка с поддержкой. На сообщения в чате может отвечать автоматический помощник. Для этого текст переписки и сведения о ваших заказах передаются внешнему сервису обработки текста.</p><p class="text">Если вы создали аккаунт, магазин хранит логин, имя и контакт из профиля. Пароль хранится только в виде хеша. Валюта цен определяется по стране, из которой открыт сайт, и её можно сменить в шапке.</p><p class="text">По вопросам о данных и заказах пишите на <a class="plainlink" href="mailto:support@murr.ac">support@murr.ac</a>.</p><p class="text">Содержимое корзины хранится в текущей вкладке. Удалять позиции и отменять пробные заказы можно в кабинете и корзине. Отменённые заказы остаются в истории.</p><p class="text">Магазин не запрашивает реквизиты карт и данные для входа в Claude. Ссылки на Anthropic открываются в отдельной вкладке.</p>\`);break;
+ case 'privacy':panel(a,'Данные и конфиденциальность',\`<p class="text">Данные хранятся на сервере магазина. Без аккаунта кабинет привязан к этому браузеру через cookie. К кабинету относятся избранные тарифы, пробные заказы с составом, суммой, валютой, датой, статусом и способом оплаты, а также переписка с поддержкой. На сообщения в чате может отвечать автоматический помощник. Для этого текст переписки и сведения о ваших заказах передаются внешнему сервису обработки текста. Новые заявки и обращения сотрудники магазина получают в рабочем чате в мессенджере.</p><p class="text">Если вы создали аккаунт, магазин хранит логин, имя и контакт из профиля. Пароль хранится только в виде хеша. Валюта цен определяется по стране, из которой открыт сайт, и её можно сменить в шапке.</p><p class="text">По вопросам о данных и заказах пишите на <a class="plainlink" href="mailto:support@murr.ac">support@murr.ac</a>.</p><p class="text">Содержимое корзины хранится в текущей вкладке. Удалять позиции и отменять пробные заказы можно в кабинете и корзине. Отменённые заказы остаются в истории.</p><p class="text">Магазин не запрашивает реквизиты карт и данные для входа в Claude. Ссылки на Anthropic открываются в отдельной вкладке.</p>\`);break;
  }
 }
 document.addEventListener('click',e=>{
@@ -893,7 +900,7 @@ aside{background:#f0eee7;border-right:1px solid #e0ddd3;position:sticky;top:0;he
 .fx-grid .field input{width:100%;border:1px solid #d4d0c6;background:#fff}
 .fx-grid .btn{min-height:43px;padding:10px 16px;font-size:.9rem}
 #fxerr{margin:10px 24px}
-.fx-note{margin:6px 24px 20px}
+.box .fx-note{margin:6px 24px 20px}
 .temp{font:600 1.15rem/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;user-select:all;overflow-wrap:anywhere}
 #drawer .chat{max-height:44dvh;margin:14px 0 4px}
 @media(max-width:900px){.fx-grid{grid-template-columns:1fr}}
@@ -903,6 +910,9 @@ aside{background:#f0eee7;border-right:1px solid #e0ddd3;position:sticky;top:0;he
 .ai-foot{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
 .ai-foot .btn{min-height:43px;padding:10px 18px;font-size:.9rem}
 .ai-foot .footnote{margin:0;flex:1;min-width:220px}
+.tg-actions{display:flex;gap:8px;flex-wrap:wrap}
+.tg-actions .btn,.tg-pick .btn{min-height:40px;padding:9px 16px;font-size:.9rem}
+.tg-pick{display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:0 24px 20px}
 `],
   "/admin.js":["text/javascript", `'use strict';
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
@@ -1041,18 +1051,28 @@ async function loadThreads(){
   if(drawer.open&&$('#talk')&&talk){const fresh=await ask('admin/support?thread='+encodeURIComponent(talk.thread));if(fresh.messages.length!==talk.messages.length&&$('#talk')){talk=fresh;$('#talk').innerHTML=talkBody();$('#talk').scrollTop=$('#talk').scrollHeight}}
  }catch(e){if(view==='support'&&!drawer.open&&ready)toast(e.message)}
 }
-let aiInfo=null;
+let aiInfo=null,tgInfo=null;
+function tgBox(){
+ const el=$('#tgbox');if(!el)return;const t=tgInfo;
+ if(!t){el.innerHTML=\`<div class="box-title"><div><h2>Беседа в Telegram</h2><p class="box-sub">Загружаем настройки…</p></div></div>\`;return}
+ const sub=!t.configured?'Бот не подключён. Заявки и обращения видны только в админке.':t.chat?\`Уведомления приходят в беседу «\${escapeHTML(t.chat.title||t.chat.id)}». Список заказов в работе приходит в \${t.hour}:00, часовой пояс \${escapeHTML(t.zone)}.\`:'Бот подключён, беседа не выбрана.';
+ const tail=!t.configured?\`<p class="footnote fx-note">Создайте бота у @BotFather, задайте на платформе переменную TELEGRAM_BOT_TOKEN и перезапустите приложение.</p>\`
+  :t.chat?\`<p class="footnote fx-note">Под заявкой в беседе есть кнопки «В работе», «Готово» и «Отказ», под ответом помощника оценки. Чтобы исправить ответ помощника, ответьте на его сообщение в беседе новым текстом. Нажимать кнопки может любой участник беседы.</p>\`
+  :\`<div class="tg-pick">\${t.found.length?t.found.map(c=>button('tgpick',escapeHTML(c.title),'btn outline','data-id="'+escapeHTML(c.id)+'"')).join(''):'<span class="footnote">Добавьте бота в беседу, и она появится здесь.</span>'}\${button('tgfind','Обновить список')}</div>\`;
+ el.innerHTML=\`<div class="box-title"><div><h2>Беседа в Telegram</h2><p class="box-sub">\${sub}</p></div>\${t.configured&&t.chat?\`<div class="tg-actions">\${button('tgtest','Проверить')}\${button('tgdigest','Список сейчас')}\${t.pinned?'':button('tgoff','Отключить')}</div>\`:''}</div>\${tail}\`
+}
+async function loadTg(){try{tgInfo=await ask('admin/telegram');tgBox()}catch(e){const el=$('#tgbox .box-sub');if(el)el.textContent=e.message}}
 function aiBox(){
  const el=$('#aibox');if(!el)return;const a=aiInfo;
  if(!a){el.innerHTML=\`<div class="box-title"><div><h2>Автоответчик</h2><p class="box-sub">Загружаем настройки…</p></div></div>\`;return}
- el.innerHTML=\`<div class="box-title"><div><h2>Автоответчик</h2><p class="box-sub">\${a.configured?\`Модель \${escapeHTML(a.model)}. Ответов за сутки: \${a.today} из \${a.dailyLimit}.\`:'Ключ OpenRouter не задан. На обращения отвечаете только вы.'}</p></div>\${a.configured?\`<label class="switch"><input type="checkbox" id="aion" aria-label="Автоответчик" \${a.enabled?'checked':''}><span>\${a.enabled?'Включён':'Выключен'}</span></label>\`:''}</div>\${a.configured?\`<form id="aiform" class="ai-form"><label class="field"><span>Сведения для помощника</span><textarea id="ainotes" rows="5" maxlength="4000">\${escapeHTML(a.notes)}</textarea><small>Условия, сроки, способы оплаты и всё, что покупателю можно сообщать. На вопросы, которых здесь нет, помощник не отвечает сам и передаёт их вам.</small></label><div class="ai-foot"><button class="btn dark">Сохранить</button><span class="footnote">Помощник отвечает первым. Когда вы пишете в переписке, он полчаса в неё не вмешивается.</span></div></form>\`:\`<p class="footnote fx-note">Чтобы включить, задайте на платформе переменную OPENROUTER_API_KEY и перезапустите приложение.</p>\`}\`
+ el.innerHTML=\`<div class="box-title"><div><h2>Автоответчик</h2><p class="box-sub">\${a.configured?\`Модель \${escapeHTML(a.model)}. Ответов за сутки: \${a.today} из \${a.dailyLimit}. Оценки за 30 дней: 👍 \${a.liked} · 👎 \${a.disliked}.\`:'Ключ OpenRouter не задан. На обращения отвечаете только вы.'}</p></div>\${a.configured?\`<label class="switch"><input type="checkbox" id="aion" aria-label="Автоответчик" \${a.enabled?'checked':''}><span>\${a.enabled?'Включён':'Выключен'}</span></label>\`:''}</div>\${a.configured?\`<form id="aiform" class="ai-form"><label class="field"><span>Сведения для помощника</span><textarea id="ainotes" rows="5" maxlength="4000">\${escapeHTML(a.notes)}</textarea><small>Условия, сроки, способы оплаты и всё, что покупателю можно сообщать. На вопросы, которых здесь нет, помощник не отвечает сам и передаёт их вам.</small></label><div class="ai-foot"><button class="btn dark">Сохранить</button><span class="footnote">Помощник отвечает первым. Когда вы пишете в переписке, он полчаса в неё не вмешивается.</span></div></form>\`:\`<p class="footnote fx-note">Чтобы включить, задайте на платформе переменную OPENROUTER_API_KEY и перезапустите приложение.</p>\`}\`
 }
 async function loadAi(){try{aiInfo=await ask('admin/assistant');aiBox()}catch(e){const el=$('#aibox .box-sub');if(el)el.textContent=e.message}}
 function desk(){
- if(!$('#threadbox')){root.innerHTML=\`<div class="box" id="aibox"></div><div id="threadbox"></div>\`;aiBox();loadAi()}
+ if(!$('#threadbox')){root.innerHTML=\`<div class="box" id="aibox"></div><div class="box" id="tgbox"></div><div id="threadbox"></div>\`;aiBox();loadAi();tgBox();loadTg()}
  $('#threadbox').innerHTML=\`<div class="box"><div class="box-title"><div><h2>Обращения</h2><p class="box-sub">Сообщения из окна поддержки на витрине. Последние идут первыми.</p></div></div>\${threads.map(t=>\`<button class="log" data-op="thread" data-id="\${escapeHTML(t.thread)}"><span class="chip \${t.unread?'new':t.author==='staff'?'issued':'working'}"><i></i>\${t.unread?'Новое · '+t.unread:t.bot?'Автоответ':t.author==='staff'?'Отвечено':'Прочитано'}</span><div><b>\${escapeHTML(t.label)}</b><small>\${escapeHTML(t.last.slice(0,140))}</small></div><time>\${stamp(t.created)}</time></button>\`).join('')||\`<div class="blank">\${letter}<h2>Обращений пока нет</h2><p>Здесь появятся сообщения покупателей из окна поддержки.</p></div>\`}</div>\`
 }
-const talkBody=()=>talk.messages.map(m=>\`<div class="msg \${m.author==='staff'?'mine':'theirs'}">\${m.bot?'<span class="bot">Автоответ</span>':''}<p>\${escapeHTML(m.body)}</p><time>\${stamp(m.created)}</time></div>\`).join('');
+const talkBody=()=>talk.messages.map(m=>\`<div class="msg \${m.author==='staff'?'mine':'theirs'}">\${m.bot?'<span class="bot">Автоответ'+(m.rating>0?' · 👍':m.rating<0?' · 👎':'')+'</span>':''}<p>\${escapeHTML(m.body)}</p><time>\${stamp(m.created)}</time></div>\`).join('');
 function openThread(stay){
  const b=talk.buyer,name=b?b.login:threads.find(t=>t.thread===talk.thread)?.label||'Покупатель';
  pop(escapeHTML(name),\`\${b?\`<div class="info"><div class="p-head">\${ic('user')}<span>\${escapeHTML(b.name||b.login)}\${b.contact?' · '+escapeHTML(b.contact):''}</span></div></div>\`:'<p class="hint">Гость без аккаунта. Ответ он увидит в том же браузере, с которого писал.</p>'}<div class="chat" id="talk">\${talkBody()}</div>\${field('Ответ','reply','',1000)}\${button('reply','Отправить','btn accent full')}\`,stay);
@@ -1164,6 +1184,11 @@ async function run(b){
  if(drawer.open&&$('#problem'))$('#problem').hidden=true;
  switch(op){
  case 'create':createOrder();break;
+ case 'tgfind':await loadTg();break;
+ case 'tgpick':b.disabled=true;try{tgInfo=await ask('admin/telegram',{chat:id});tgBox();toast('Беседа подключена, в неё отправлено сообщение')}finally{b.disabled=false}break;
+ case 'tgtest':b.disabled=true;try{tgInfo=await ask('admin/telegram',{test:true});toast('Проверочное сообщение отправлено')}finally{b.disabled=false}break;
+ case 'tgdigest':b.disabled=true;try{tgInfo=await ask('admin/telegram',{digest:true});toast('Список заказов отправлен в беседу')}finally{b.disabled=false}break;
+ case 'tgoff':tgInfo=await ask('admin/telegram',{chat:null});tgBox();toast('Беседа отключена');break;
  case 'fxrefresh':b.disabled=true;try{fxInfo=await ask('admin/fx',{refresh:true});fxBox();toast('Курс обновлён')}finally{b.disabled=false}break;
  case 'thread':talk=await ask('admin/support?thread='+encodeURIComponent(id));openThread();loadThreads();break;
  case 'reply':{

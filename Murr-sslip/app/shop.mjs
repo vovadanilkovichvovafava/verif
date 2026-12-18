@@ -23,7 +23,7 @@ const RESERVED=new Set(['admin','administrator','murr','support','root','owner',
 const MONTH=30*24*3600*1000,TEN=600000,HOUR=3600000,DAY=24*HOUR;
 const sane={EUR:[0.3,3],RUB:[20,1000]};
 const paths=new Set(['/api/account/register','/api/account/login','/api/account/logout','/api/account/profile',
-  '/api/account/password','/api/support','/api/admin/support','/api/admin/fx','/api/admin/users','/api/admin/assistant']);
+  '/api/account/password','/api/support','/api/admin/support','/api/admin/fx','/api/admin/users','/api/admin/assistant','/api/admin/telegram']);
 
 const ok=(body,cookies=[])=>({status:200,body,cookies});
 const fail=(status,error)=>({status,body:{error},cookies:[]});
@@ -35,7 +35,7 @@ const text=(value,limit,multiline=false)=>{
   return clean;
 };
 
-export function createShop({DB,secure,fixed='',log=()=>{},assistant=null}){
+export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifier=null}){
   const q=(sql,...args)=>args.length?DB.prepare(sql).bind(...args):DB.prepare(sql);
   const run=(...statements)=>DB.batch(statements);
   const cookieName=(secure?'__Host-':'')+'murr-user';
@@ -205,13 +205,27 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null}){
     return ok({login,password});
   }
 
-  const thread=async(id,read)=>{
+  // The team rates an assistant reply or replaces its text from the Telegram chat.
+  async function rate(seq,value){
+    const [done]=await run(q("UPDATE murr_messages SET rating=? WHERE seq=? AND author='staff' AND label='bot'",value>0?1:-1,seq));
+    return done.meta.changes===1;
+  }
+  async function edit(seq,body){
+    const message=text(body,1000,true);
+    if(!message)return {ok:false,error:'Нужен текст до 1000 знаков.'};
+    const [done]=await run(q("UPDATE murr_messages SET body=? WHERE seq=? AND author='staff' AND label='bot'",message,seq));
+    return done.meta.changes===1?{ok:true}:{ok:false,error:'Ответ не найден.'};
+  }
+
+  const thread=async(id,read,team=false)=>{
     const statements=[];
     if(read)statements.push(q('UPDATE murr_messages SET seen=1 WHERE thread=? AND author=? AND seen=0',id,read));
-    statements.push(q('SELECT seq,author,label,body,created,seen FROM murr_messages WHERE thread=? ORDER BY seq DESC LIMIT 200',id));
+    statements.push(q('SELECT seq,author,label,body,created,seen,rating FROM murr_messages WHERE thread=? ORDER BY seq DESC LIMIT 200',id));
     const rows=(await run(...statements)).at(-1).results.reverse();
     // bot marks a reply written by the automatic assistant rather than by a person from the shop.
-    return rows.map(row=>({id:Number(row.seq),author:row.author,bot:row.author==='staff'&&row.label==='bot',body:row.body,created:row.created,seen:Number(row.seen)===1}));
+    // The rating is the team's own mark. Buyers never receive it.
+    return rows.map(row=>({id:Number(row.seq),author:row.author,bot:row.author==='staff'&&row.label==='bot',body:row.body,created:row.created,
+      seen:Number(row.seen)===1,...(team?{rating:Number(row.rating)}:{})}));
   };
 
   async function support(ctx,body){
@@ -234,7 +248,8 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null}){
       }
       const label=ctx.owner?'Администратор':ctx.user?ctx.user.login:'Гость '+id.slice(-6);
       await run(q("INSERT INTO murr_messages (thread,author,label,body,created) VALUES (?,'user',?,?,?)",id,label,message,new Date().toISOString()));
-      if(helper)assistant.wake(id);
+      notifier?.asked(label,message);
+      if(helper)assistant.wake(id,label);
     }
     // Reading marks the shop's replies as seen only for the site's own page, never for a link followed from elsewhere.
     const from=ctx.req.headers['sec-fetch-site'];
@@ -262,7 +277,7 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null}){
         id,message,new Date().toISOString(),id));
       if(made.meta.changes!==1)return fail(404,'Переписка не найдена.');
     }
-    const messages=await thread(id,'user');
+    const messages=await thread(id,'user',true);
     let buyer=null;
     if(id.startsWith('user-')){
       const [found]=await run(q('SELECT login,name,contact FROM murr_users WHERE id=?',id.slice(5)));
@@ -356,6 +371,27 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null}){
     return ok(await assistant.configure(change));
   }
 
+  async function teamChat(ctx,body){
+    if(!ctx.owner)return fail(401,'Войдите в Murr ещё раз.');
+    if(!notifier)return fail(404,'Уведомления недоступны.');
+    const view=()=>ok({...notifier.state(),found:notifier.find()});
+    if(ctx.read)return view();
+    if(!notifier.configured)return fail(400,'Бот не подключён.');
+    const linked=notifier.state();
+    try{
+      if(body.test===true){if(!linked.chat)return fail(400,'Сначала выберите беседу.');await notifier.test();return view()}
+      if(body.digest===true){if(!linked.chat)return fail(400,'Сначала выберите беседу.');await notifier.digest(true);return view()}
+      if(body.chat===null){if(linked.pinned)return fail(400,'Беседа задана переменной TELEGRAM_CHAT_ID.');await notifier.forget();return view()}
+      if(typeof body.chat==='string'){
+        if(linked.pinned)return fail(400,'Беседа задана переменной TELEGRAM_CHAT_ID.');
+        const picked=notifier.find().find(item=>item.id===body.chat);
+        if(!picked)return fail(404,'Беседа не найдена. Добавьте бота в беседу и обновите список.');
+        await notifier.choose(picked.id,picked.title);return view();
+      }
+    }catch(err){return fail(502,'Telegram ответил ошибкой: '+String(err.message).slice(0,160))}
+    return fail(400,'Неизвестное действие.');
+  }
+
   async function handle(ctx){
     const {path,method}=ctx;
     let body={};
@@ -371,6 +407,7 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null}){
       if(path==='/api/admin/fx')return await rates(ctx,body);
       if(path==='/api/admin/users')return await users(ctx,body);
       if(path==='/api/admin/assistant')return await helperSettings(ctx,body);
+      if(path==='/api/admin/telegram')return await teamChat(ctx,body);
       if(ctx.read)return fail(405,'Метод не поддерживается.');
       if(path==='/api/account/register')return await register(ctx,body);
       if(path==='/api/account/login')return await signIn(ctx,body);
@@ -382,5 +419,5 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null}){
       throw err;
     }
   }
-  return {owns:path=>paths.has(path),identify,handle,fx,currencyFor,start};
+  return {owns:path=>paths.has(path),identify,handle,fx,currencyFor,start,rate,edit};
 }

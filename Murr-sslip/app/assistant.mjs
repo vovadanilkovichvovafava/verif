@@ -29,7 +29,7 @@ const clip=(value,limit)=>String(value??'').replace(/[\u0000-\u0008\u000b-\u001f
 const number=value=>value.toLocaleString('ru-RU').replace(/[\u00a0\u202f]/g,' ');
 const amount=(value,currency)=>currency==='RUB'?number(value)+' ₽':(currency==='EUR'?'€':'$')+number(value);
 
-export function createAssistant({DB,key='',model,base,plans,dailyLimit=1000,threadLimit=20,log=()=>{}}){
+export function createAssistant({DB,key='',model,base,plans,dailyLimit=1000,threadLimit=20,log=()=>{},notifier=null}){
   const q=(sql,...args)=>args.length?DB.prepare(sql).bind(...args):DB.prepare(sql);
   const run=(...statements)=>DB.batch(statements);
   // The key leaves this process only for OpenRouter, over HTTPS. The local address is for tests.
@@ -49,8 +49,12 @@ export function createAssistant({DB,key='',model,base,plans,dailyLimit=1000,thre
   const active=()=>configured&&enabled;
   const save=(name,value)=>run(q('INSERT INTO murr_settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',name,value));
   async function state(){
-    const [count]=await run(q("SELECT COUNT(*) AS n FROM murr_messages WHERE author='staff' AND label='bot' AND created>?",new Date(Date.now()-DAY).toISOString()));
-    return {configured,enabled,model,notes,today:Number(count.results[0].n),dailyLimit};
+    const [count,marks]=await run(
+      q("SELECT COUNT(*) AS n FROM murr_messages WHERE author='staff' AND label='bot' AND created>?",new Date(Date.now()-DAY).toISOString()),
+      q("SELECT SUM(CASE WHEN rating>0 THEN 1 ELSE 0 END) AS liked,SUM(CASE WHEN rating<0 THEN 1 ELSE 0 END) AS disliked FROM murr_messages "+
+        "WHERE author='staff' AND label='bot' AND created>?",new Date(Date.now()-30*DAY).toISOString()));
+    return {configured,enabled,model,notes,today:Number(count.results[0].n),dailyLimit,
+      liked:Number(marks.results[0].liked||0),disliked:Number(marks.results[0].disliked||0)};
   }
   async function configure(change){
     if(typeof change.enabled==='boolean'){enabled=change.enabled;await save('ai_enabled',enabled?'1':'0')}
@@ -91,7 +95,7 @@ export function createAssistant({DB,key='',model,base,plans,dailyLimit=1000,thre
     return {content,usage:data.usage||{}};
   }
 
-  async function answer(thread){
+  async function answer(thread,label){
     const since=new Date(Date.now()-DAY).toISOString();
     const statements=[
       q('SELECT seq,author,label,body,created FROM murr_messages WHERE thread=? ORDER BY seq DESC LIMIT 14',thread),
@@ -119,12 +123,14 @@ export function createAssistant({DB,key='',model,base,plans,dailyLimit=1000,thre
     const write=[q("INSERT INTO murr_messages (thread,author,label,body,created) VALUES (?,'staff','bot',?,?)",thread,body,new Date().toISOString())];
     // An answered question no longer waits for the owner. A handed-over one stays marked as new.
     if(!handover)write.push(q("UPDATE murr_messages SET seen=1 WHERE thread=? AND author='user' AND seq<=?",thread,Number(last.seq)));
-    await run(...write);
+    write.push(q("SELECT MAX(seq) AS seq FROM murr_messages WHERE thread=? AND author='staff' AND label='bot'",thread));
+    const stored=await run(...write);
+    notifier?.answered(label,body,handover,Number(stored.at(-1).results[0].seq));
     log('assistant-reply thread='+thread+' handover='+handover+' tokens='+(usage.prompt_tokens??'?')+'/'+(usage.completion_tokens??'?'));
   }
 
   // Called after a buyer writes. It returns at once; the reply arrives in the chat a few seconds later.
-  function wake(thread){
+  function wake(thread,label='Покупатель'){
     if(!active())return;
     const state=busy.get(thread);
     if(state){state.again=true;return}
@@ -134,10 +140,10 @@ export function createAssistant({DB,key='',model,base,plans,dailyLimit=1000,thre
       try{
         for(let round=0;round<2;round++){
           mine.again=false;
-          await answer(thread);
+          await answer(thread,label);
           if(!mine.again)break;
         }
-      }catch(err){log('assistant-failed thread='+thread+' '+clip(err.message,200))}
+      }catch(err){log('assistant-failed thread='+thread+' '+clip(err.message,200));notifier?.silent(label,err.message)}
       finally{busy.delete(thread);running--}
     })();
   }

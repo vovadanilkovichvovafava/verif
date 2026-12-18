@@ -11,7 +11,7 @@ import {once} from 'node:events';
 const dir=mkdtempSync(tmpdir()+'/murr-shop-');
 const origin='http://127.0.0.1:14770',password=randomUUID();
 const env={...process.env,PUBLIC_ORIGIN:origin,PORT:'14770',DATA_DIR:dir,MURR_PASSWORD:password,MURR_STOREFRONT:'public',MURR_FX_FIXED:'EUR=0.9,RUB=90.5'};
-delete env.DATABASE_URL;delete env.OPENROUTER_API_KEY;
+delete env.DATABASE_URL;delete env.TELEGRAM_BOT_TOKEN;delete env.OPENROUTER_API_KEY;
 if(process.env.TEST_DATABASE_URL)env.DATABASE_URL=process.env.TEST_DATABASE_URL;
 let server;
 const start=async()=>{

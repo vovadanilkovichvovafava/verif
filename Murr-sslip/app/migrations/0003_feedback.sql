@@ -1,0 +1,1 @@
+ALTER TABLE murr_messages ADD COLUMN rating INTEGER NOT NULL DEFAULT 0 CHECK (rating IN (-1,0,1));
