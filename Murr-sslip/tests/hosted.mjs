@@ -9,7 +9,7 @@ import {once} from 'node:events';
 import {request} from 'node:http';
 const dir=mkdtempSync(tmpdir()+'/murr-hosted-');
 const site=new URL('https://murr.example.test'),port=14769;
-const base={...process.env,PUBLIC_ORIGIN:site.origin,PORT:String(port),DATA_DIR:dir};
+const base={...process.env,PUBLIC_ORIGIN:site.origin,PORT:String(port),DATA_DIR:dir,MURR_STOREFRONT:'public'};
 delete base.MURR_PASSWORD;delete base.DATABASE_URL;
 const first=randomUUID(),second=randomUUID();
 const refuse=(extra,pattern)=>{
@@ -23,11 +23,12 @@ const start=async extra=>{
  const line=await once(server.stdout,'data');assert.match(line.toString(),/ready/);
 };
 const stop=async()=>{if(server&&server.exitCode===null){server.kill('SIGTERM');await once(server,'exit')}};
-function call(path,code,{host=site.host,body,headers={}}={}){
+function call(path,code,{host=site.host,body,json,headers={}}={}){
  return new Promise((resolve,reject)=>{
+  if(json!==undefined)body=JSON.stringify(json);
   const post=body!==undefined;
-  const req=request({host:'127.0.0.1',port,path,method:post?'POST':'GET',headers:{host,...headers,
-   ...(post?{origin:site.origin,'content-type':'application/x-www-form-urlencoded','content-length':Buffer.byteLength(body)}:{})}},res=>{
+  const req=request({host:'127.0.0.1',port,path,method:post?'POST':'GET',headers:{host,
+   ...(post?{origin:site.origin,'content-type':json!==undefined?'application/json':'application/x-www-form-urlencoded','content-length':Buffer.byteLength(body)}:{}),...headers}},res=>{
    const chunks=[];res.on('data',chunk=>chunks.push(chunk));
    res.on('end',()=>{
     const txt=Buffer.concat(chunks).toString();
@@ -58,7 +59,38 @@ try{
  const entry=await login(first,303);
  const cookie=entry.headers['set-cookie'][0];
  assert.match(cookie,/^__Host-murr=[a-f0-9]{64}; Path=\/; HttpOnly; SameSite=Strict; Max-Age=43200; Secure$/);
- assert.match((await call('/admin',200,{headers:{cookie:cookie.split(';')[0]}})).txt,/action="\/logout"/);
+ const owner={cookie:cookie.split(';')[0]};
+ assert.match((await call('/admin',200,{headers:owner})).txt,/action="\/logout"/);
+
+ // The storefront is public: a visitor gets a guest cabinet, the admin stays closed.
+ const landing=await call('/',200);
+ assert.match(landing.txt,/Подписки Claude/);
+ const pass=landing.headers['set-cookie'][0];
+ assert.match(pass,/^__Host-murr-guest=[a-f0-9]{64}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=31536000; Secure$/);
+ const guest={cookie:pass.split(';')[0]};
+ assert.equal((await call('/',200,{headers:guest})).headers['set-cookie'],undefined);
+ for(const path of ['/app.js','/style.css','/icon.svg'])assert((await call(path,200,{headers:guest})).txt.length>200);
+ for(const path of ['/admin.js','/admin.css','/api/admin'])await call(path,401,{headers:guest});
+ await call('/api/admin/plan',401,{headers:guest,json:{id:'cp',price:1,available:true}});
+ const mine=JSON.parse((await call('/api/me',200,{headers:guest})).txt);
+ assert.equal(mine.admin,false);assert.equal(mine.email,'Гость');assert.equal(mine.plans.length,5);assert.equal(mine.orders.length,0);
+ await call('/api/orders',403,{headers:{...guest,origin:'https://other.example.test'},json:{requestId:randomUUID(),items:[{id:'cp',qty:1}],method:'sbp',total:20}});
+ const placed=JSON.parse((await call('/api/orders',200,{headers:guest,json:{requestId:randomUUID(),items:[{id:'cp',qty:1}],method:'sbp',total:20}})).txt).orders;
+ assert.equal(placed.length,1);assert.equal(placed[0].status,'new');
+ const other=(await call('/api/me',200)).headers['set-cookie'][0].split(';')[0];
+ assert.notEqual(other,guest.cookie);
+ assert.equal(JSON.parse((await call('/api/me',200,{headers:{cookie:other}})).txt).orders.length,0);
+ await call('/api/cancel',404,{headers:{cookie:other},json:{id:placed[0].id}});
+ const desk=JSON.parse((await call('/api/admin',200,{headers:owner})).txt).orders;
+ assert.equal(desk.length,1);assert.match(desk[0].customer,/^Гость [a-f0-9]{6}$/);
+ // Guest writes are limited per address.
+ let limited=0;
+ for(let i=0;i<32;i++){
+  const res=await new Promise(resolve=>call('/api/cancel',200,{headers:guest,json:{id:placed[0].id}}).then(()=>resolve(200),err=>resolve(/ 429 /.test(err.message)?429:0)));
+  if(res===429)limited++;else assert.equal(res,200);
+ }
+ assert(limited>=3&&limited<=6,'ожидалось ограничение гостевых записей, получено '+limited);
+ await call('/api/me',200,{headers:guest});
  await stop();
 
  // A changed MURR_PASSWORD replaces the owner password on the next start.
@@ -73,5 +105,5 @@ try{
  await stop();
  await start({});
  await login(second,303);
- console.log('PASS hosted origin, health probe, host check, password from MURR_PASSWORD, password change and reuse')
+ console.log('PASS hosted origin, health probe, host check, public storefront, guest cabinet, guest limits, password from MURR_PASSWORD, password change and reuse')
 }finally{await stop();rmSync(dir,{recursive:true,force:true})}

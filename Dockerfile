@@ -2,7 +2,8 @@
 # Нужны переменные PUBLIC_ORIGIN, MURR_PASSWORD и DATABASE_URL, см. Murr-sslip/README.md.
 FROM node:24-bookworm-slim
 
-ENV NODE_ENV=production PORT=3000 DATA_DIR=/data
+# Витрина открыта посетителям, админка остаётся под паролем. MURR_STOREFRONT=private закрывает и витрину.
+ENV NODE_ENV=production PORT=3000 DATA_DIR=/data MURR_STOREFRONT=public
 WORKDIR /srv
 COPY Murr-sslip/package.json Murr-sslip/package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force

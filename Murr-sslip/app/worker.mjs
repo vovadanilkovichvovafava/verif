@@ -218,7 +218,8 @@ async function cabinet(request, env) {
         "INSERT INTO cabinet_orders (id,user_id,request_id,items,total_cents,created,method,customer,updated,history) " +
         "SELECT ?,?,?,?,?,?,?,?,?,? WHERE ?=? AND " + guards.join(" AND ") +
         " ON CONFLICT(user_id,request_id) DO NOTHING",
-        crypto.randomUUID(), uid, requested, JSON.stringify(items), cents, at, body.method, 'Администратор', at,
+        crypto.randomUUID(), uid, requested, JSON.stringify(items), cents, at, body.method,
+        admin ? 'Администратор' : 'Гость ' + uid.slice(-6), at,
         JSON.stringify([{status:"new",at}]), cents, Math.round(body.total * 100), ...params));
     }
 
@@ -293,7 +294,7 @@ async function cabinet(request, env) {
       method: r.method, status: r.progress, message: r.message, updated: r.updated,
       ...(manage ? { customer: r.customer, note: r.note, history: JSON.parse(r.history) } : {})
     }));
-    const result = { email:'Администратор', plans: getCatalog(batch.at(-2).results), orders };
+    const result = { email: admin ? 'Администратор' : 'Гость', plans: getCatalog(batch.at(-2).results), orders };
     if (!manage) {
       const saved = batch.at(-3).results[0];
       result.admin = admin;
@@ -468,7 +469,7 @@ dialog{width:min(524px,calc(100% - 24px));max-width:none;max-height:92dvh;backgr
 @media(max-width:430px){.user{padding:0 10px}.actions .round{min-width:36px;width:36px}.filters button{padding-inline:6px;font-size:.875rem}}
 @media(max-width:375px){.filters button{font-size:.84rem}.brand{gap:4px}.actions .round{min-width:34px;width:34px}.bar .actions{gap:0}.actions .user{padding:0}.manage-link{font-size:.92rem}}
 `],
-  "/icon.svg":["image/svg+xml", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 46 44" width="40" height="38" aria-hidden="true"><path fill="#252421" d="M4 23 3 6Q3 2 7 5L16 11Q23 9 30 11L39 4Q43 1 43 7L42 23Q44 41 23 41Q2 41 4 23Z"/><g transform="rotate(-7 23 25)"><ellipse fill="#fff6e2" cx="16" cy="24" rx="5" ry="7"/><ellipse fill="#fff6e2" cx="30" cy="24" rx="5" ry="7"/><ellipse cx="17.4" cy="23" rx="2.4" ry="4.3"/><ellipse cx="31.4" cy="23" rx="2.4" ry="4.3"/><path fill="#e4774a" d="M20 30Q23 28 26 30L23 33Z"/></g><path fill="#d5633e" d="m22 0 1.8 4 4.2 1.4-4.2 1.3L22 11l-1.6-4.3-4.5-1.3L20.4 4Z"/></svg>`],
+  "/icon.svg":["image/svg+xml", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="#e4774a"><path d="M32 31c-9.5 0-17.5 7.4-17.5 15.6 0 6.2 4.9 9.9 10.6 9.9 3 0 4.9-1.6 6.9-1.6s3.9 1.6 6.9 1.6c5.7 0 10.6-3.7 10.6-9.9C49.5 38.4 41.5 31 32 31Z"/><ellipse cx="11.5" cy="29.5" rx="5.6" ry="7.4" transform="rotate(-24 11.5 29.5)"/><ellipse cx="23.8" cy="16" rx="6.2" ry="8.4" transform="rotate(-8 23.8 16)"/><ellipse cx="40.2" cy="16" rx="6.2" ry="8.4" transform="rotate(8 40.2 16)"/><ellipse cx="52.5" cy="29.5" rx="5.6" ry="7.4" transform="rotate(24 52.5 29.5)"/></g></svg>`],
   "/app.js":["text/javascript", `const companies={claude:{label:'Claude',site:'https://claude.com/pricing',vendor:'Anthropic'}};
 let plans=[
  ['cp','claude','Claude Pro',20,'Для текстов, аналитики и кода','Проекты и документы','Claude Code','Расширенный доступ к моделям Claude'],

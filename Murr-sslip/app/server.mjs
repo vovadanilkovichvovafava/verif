@@ -92,19 +92,35 @@ if(databaseUrl){
 const account='admin@murr.invalid';
 const env={MURR_OWNER_EMAIL:account,DB};
 const loginTemplate=readFileSync(new URL('./login.html',import.meta.url),'utf8');
+// The tab icon is the only site file shown before sign-in.
+const icon=await (await worker.fetch(new Request(new URL('/icon.svg',origin)),env)).text();
 const maxAge=43200, sessions=new Map(), failures=new Map();
 const cookieName=(local?'':'__Host-')+'murr';
 const cookie=(value,ttl)=>cookieName+'='+value+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+ttl+(local?'':'; Secure');
-const sessionKey=req=>{
- const v=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(cookieName+'='));
- return sha(v?.slice(cookieName.length+1)||'');
-};
+const readCookie=(req,name)=>(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(name+'='))?.slice(name.length+1)||'';
+const sessionKey=req=>sha(readCookie(req,cookieName));
+// MURR_STOREFRONT=public opens the shop to visitors. Each browser gets its own guest cabinet, the admin stays behind the password.
+const open=process.env.MURR_STOREFRONT==='public';
+const guestName=(local?'':'__Host-')+'murr-guest';
+// Lax, so a visitor who follows a link from another site keeps the same cabinet. Writes still require the site's own Origin.
+const guestCookie=value=>guestName+'='+value+'; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000'+(local?'':'; Secure');
+const writes=new Map();
+let surge={count:0,until:0};
+// Guests may write 30 times per address and 600 times in total per ten minutes.
+function throttled(req){
+ const now=Date.now();
+ const who=String(req.headers['cf-connecting-ip']||(req.headers['x-forwarded-for']||req.socket.remoteAddress||'').split(',').at(-1)).trim().slice(0,64);
+ if(surge.until<=now)surge={count:0,until:now+600000};
+ const known=writes.get(who),record=known&&known.until>now?known:{count:0,until:now+600000};
+ if(record.count>=30||surge.count>=600||(!known&&writes.size>=8192))return true;
+ record.count++;surge.count++;writes.set(who,record);return false;
+}
 const send=(res,code,body='',type='text/plain; charset=utf-8',extra={})=>{
  res.writeHead(code,{'Content-Type':type,...extra});res.end(body)
 };
 const redirect=(res,url,ck)=>send(res,303,'','text/plain',{Location:url,...(ck?{'Set-Cookie':ck}:{})});
 const page=(res,path,error='',code=200)=>send(res,code,loginTemplate.replace('%%NEXT%%',path).replace('%%ERROR%%',error),'text/html; charset=utf-8');
-const sweep=()=>{const t=Date.now();for(const [k,v] of sessions)if(v<=t)sessions.delete(k);for(const [k,v] of failures)if(v.until<=t)failures.delete(k)};
+const sweep=()=>{const t=Date.now();for(const [k,v] of sessions)if(v<=t)sessions.delete(k);for(const [k,v] of failures)if(v.until<=t)failures.delete(k);for(const [k,v] of writes)if(v.until<=t)writes.delete(k)};
 setInterval(sweep,60_000).unref();
 let signing=0;
 const strangers=new Set();
@@ -136,6 +152,7 @@ async function handle(req,res){
  if(!read&&method!=='POST'&&method!=='PUT')return send(res,405);
  if(!read&&(req.headers.origin!==origin.origin||(req.headers['sec-fetch-site']&&req.headers['sec-fetch-site']!=='same-origin')))return send(res,403);
  if(read&&path==='/healthz')return send(res,200,'murr-ok');
+ if(read&&(path==='/icon.svg'||path==='/favicon.ico'))return send(res,200,icon,'image/svg+xml',{'Cache-Control':'public, max-age=3600'});
  const key=sessionKey(req),auth=(sessions.get(key)||0)>Date.now();
  if(path==='/logout'&&method==='POST'){
    sessions.delete(key);res.setHeader('Clear-Site-Data','"storage"');
@@ -161,18 +178,25 @@ async function handle(req,res){
     return redirect(res,destination,cookie(token,maxAge))
    }finally{signing--}
  }
+ let uid='murr-owner',email=account,issued='';
  if(!auth){
-  if(read&&['/','/admin','/admin/'].includes(path))return redirect(res,'/login?next='+(path==='/'?'shop':'admin'));
-  return send(res,401,JSON.stringify({error:'Войдите в Murr ещё раз.'}),'application/json; charset=utf-8')
+  const json='application/json; charset=utf-8';
+  if(read&&['/admin','/admin/'].includes(path))return redirect(res,'/login?next=admin');
+  if(read&&path==='/'&&!open)return redirect(res,'/login?next=shop');
+  if(!open||path.startsWith('/admin')||path.startsWith('/api/admin'))return send(res,401,JSON.stringify({error:'Войдите в Murr ещё раз.'}),json);
+  if(!read&&throttled(req))return send(res,429,JSON.stringify({error:'Слишком много запросов. Попробуйте позже.'}),json);
+  let token=readCookie(req,guestName);
+  if(!/^[a-f0-9]{64}$/.test(token)){token=randomBytes(32).toString('hex');issued=guestCookie(token)}
+  uid='guest-'+sha(token).slice(0,32);email='guest@murr.invalid';
  }
  if(!read&&!path.startsWith('/api/'))return send(res,405);
  const body=read?undefined:await getBytes(req,16384);
- // Only a valid local session can generate the worker identity. No user headers are forwarded.
- const headers=new Headers({'oai-authenticated-user-id':'murr-owner','oai-authenticated-user-email':account});
+ // Only a valid owner session or a guest cookie issued here can generate the worker identity. No user headers are forwarded.
+ const headers=new Headers({'oai-authenticated-user-id':uid,'oai-authenticated-user-email':email});
  for(const name of ['origin','content-type','sec-fetch-site'])if(req.headers[name])headers.set(name,req.headers[name]);
  const response=await worker.fetch(new Request(url,{method,headers,body}),env);
  const type=response.headers.get('content-type')||'text/plain; charset=utf-8';
- send(res,response.status,Buffer.from(await response.arrayBuffer()),type);
+ send(res,response.status,Buffer.from(await response.arrayBuffer()),type,issued?{'Set-Cookie':issued}:{});
 }
 const server=createServer({requestTimeout:15000,headersTimeout:12000},(req,res)=>handle(req,res).catch(e=>{
  if(!res.headersSent)send(res,e.message==='limit'?413:500,'Ошибка запроса.');else res.end();

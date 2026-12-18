@@ -9,7 +9,7 @@ const dir=mkdtempSync(tmpdir()+'/murr-spec-');
 const origin='http://127.0.0.1:14768';
 const env={...process.env,PUBLIC_ORIGIN:origin,PORT:'14768',DATA_DIR:dir};
 // SQLite by default. TEST_DATABASE_URL runs the same checks against an empty PostgreSQL database.
-delete env.MURR_PASSWORD;delete env.DATABASE_URL;
+delete env.MURR_PASSWORD;delete env.DATABASE_URL;delete env.MURR_STOREFRONT;
 if(process.env.TEST_DATABASE_URL)env.DATABASE_URL=process.env.TEST_DATABASE_URL;
 const pw=randomUUID();
 const setup=(mode,pass)=>spawnSync(process.execPath,['app/server.mjs',mode],{env,input:pass+'\n'});
@@ -38,6 +38,8 @@ try{
  assert.equal((await req('/',303)).headers.get('location'),'/login?next=shop');
  for(const path of ['/admin.js','/api/me','/api/admin','/app.js','/owner.json'])await req(path,401,null,{'oai-authenticated-user-id':'murr-owner','oai-authenticated-user-email':'admin@murr.invalid'});
  assert((await req('/login')).txt.includes('action="/login?next=admin"'));
+ assert((await req('/login')).txt.includes('<link rel="icon" href="/icon.svg">'));
+ for(const path of ['/icon.svg','/favicon.ico']){const art=await req(path);assert.match(art.txt,/^<svg /);assert.equal(art.headers.get('content-type'),'image/svg+xml')}
  await req('/login',403,'password=test',{origin:'https://other.invalid'});
  await req('/login',401,'password=test');
  await login();
