@@ -22,7 +22,7 @@ export function createNotifier({DB,token='',chat='',base,site,zone='Europe/Mosco
   if(token&&!configured)log('telegram-off reason='+(address?'TELEGRAM_BOT_TOKEN-format':'TELEGRAM_API_URL-must-be-https'));
   const pinned=/^-?\d{1,20}$/.test(chat.trim())?chat.trim():'';
   let target=pinned?{id:pinned,title:''}:null;
-  let sentDay='';
+  let sentDay='',name='',trouble='',troubleLogged=0;
   const queue=[],known=new Map();
   let draining=false,lastFailure=0;
   const save=(name,value)=>run(q('INSERT INTO murr_settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',name,value));
@@ -134,8 +134,16 @@ export function createNotifier({DB,token='',chat='',base,site,zone='Europe/Mosco
   async function handle(update){
     const seen=update.my_chat_member?.chat||update.message?.chat;
     if(seen&&['group','supergroup','private'].includes(seen.type)){
-      if(known.size>=50)known.delete(known.keys().next().value);
-      known.set(String(seen.id),{id:String(seen.id),title:clip(seen.title||[seen.first_name,seen.last_name].filter(Boolean).join(' ')||'Личный чат',120),type:seen.type});
+      const before=known.get(String(seen.id));
+      // An update without a title keeps the name already known for that chat.
+      const title=seen.title||[seen.first_name,seen.last_name].filter(Boolean).join(' ')||before?.title||(seen.type==='private'?'Личный чат':'Беседа');
+      const entry={id:String(seen.id),title:clip(title,120),type:seen.type};
+      if(!before||before.title!==entry.title){
+        if(!before&&known.size>=50)known.delete(known.keys().next().value);
+        known.set(entry.id,entry);
+        // Kept in the database, so a restart does not lose the chats the bot has already seen.
+        await save('tg_known',JSON.stringify([...known.values()])).catch(()=>{});
+      }
     }
     if(!target)return;
     if(update.callback_query)return pressed(update.callback_query);
@@ -147,12 +155,15 @@ export function createNotifier({DB,token='',chat='',base,site,zone='Europe/Mosco
     for(;;){
       try{
         const updates=await call('getUpdates',{offset,timeout:25,allowed_updates:['message','my_chat_member','callback_query']},40000);
+        trouble='';
         for(const update of updates){
           offset=update.update_id+1;
           try{await handle(update)}catch(err){log('telegram-update-failed '+clip(err.message,160))}
         }
       }catch(err){
-        // 409 means another copy of the app is listening, as during a deploy. It will stop soon.
+        // 409 means something else receives this bot's updates: another copy of the app during a deploy, another program, or a webhook.
+        trouble=clip(err.message,160);
+        if(Date.now()-troubleLogged>600000){troubleLogged=Date.now();log('telegram-updates-failed '+trouble)}
         await sleep(err.status===409?20000:5000);
       }
     }
@@ -160,17 +171,21 @@ export function createNotifier({DB,token='',chat='',base,site,zone='Europe/Mosco
 
   async function start(){
     if(!configured)return;
-    const [saved]=await run(q("SELECT key,value FROM murr_settings WHERE key IN ('tg_chat','tg_digest')"));
+    const [saved]=await run(q("SELECT key,value FROM murr_settings WHERE key IN ('tg_chat','tg_digest','tg_known')"));
     for(const row of saved.results){
       if(row.key==='tg_digest')sentDay=row.value;
+      if(row.key==='tg_known'){
+        try{for(const entry of JSON.parse(row.value))if(/^-?\d{1,20}$/.test(String(entry.id)))known.set(String(entry.id),{id:String(entry.id),title:clip(entry.title,120),type:clip(entry.type,20)})}catch{}
+      }
       if(row.key==='tg_chat'&&!pinned){
         try{const value=JSON.parse(row.value);if(value&&/^-?\d{1,20}$/.test(String(value.id)))target={id:String(value.id),title:clip(value.title,120)}}catch{}
       }
     }
+    call('getMe',{}).then(me=>{name=clip(me.username,64)},err=>{trouble=clip(err.message,160);log('telegram-getme-failed '+trouble)});
     listen();
     setInterval(tick,20000).unref();
   }
-  const state=()=>({configured,chat:target?{id:target.id,title:target.title}:null,pinned:!!pinned,hour,zone});
+  const state=()=>({configured,chat:target?{id:target.id,title:target.title}:null,pinned:!!pinned,hour,zone,name,trouble});
   const find=()=>[...known.values()];
   async function choose(id,title){
     const next={id:String(id),title:clip(title,120)};

@@ -912,7 +912,8 @@ aside{background:#f0eee7;border-right:1px solid #e0ddd3;position:sticky;top:0;he
 .ai-foot .footnote{margin:0;flex:1;min-width:220px}
 .tg-actions{display:flex;gap:8px;flex-wrap:wrap}
 .tg-actions .btn,.tg-pick .btn{min-height:40px;padding:9px 16px;font-size:.9rem}
-.tg-pick{display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:0 24px 20px}
+.tg-pick{display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:0 24px 8px}
+.tg-error{margin:0 24px 20px}
 `],
   "/admin.js":["text/javascript", `'use strict';
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
@@ -1055,10 +1056,10 @@ let aiInfo=null,tgInfo=null;
 function tgBox(){
  const el=$('#tgbox');if(!el)return;const t=tgInfo;
  if(!t){el.innerHTML=\`<div class="box-title"><div><h2>Беседа в Telegram</h2><p class="box-sub">Загружаем настройки…</p></div></div>\`;return}
- const sub=!t.configured?'Бот не подключён. Заявки и обращения видны только в админке.':t.chat?\`Уведомления приходят в беседу «\${escapeHTML(t.chat.title||t.chat.id)}». Список заказов в работе приходит в \${t.hour}:00, часовой пояс \${escapeHTML(t.zone)}.\`:'Бот подключён, беседа не выбрана.';
+ const sub=!t.configured?'Бот не подключён. Заявки и обращения видны только в админке.':t.chat?\`Уведомления приходят в беседу «\${escapeHTML(t.chat.title||t.chat.id)}». Список заказов в работе приходит в \${t.hour}:00, часовой пояс \${escapeHTML(t.zone)}.\`:\`Бот \${t.name?'@'+escapeHTML(t.name)+' ':''}подключён, беседа не выбрана.\`;
  const tail=!t.configured?\`<p class="footnote fx-note">Создайте бота у @BotFather, задайте на платформе переменную TELEGRAM_BOT_TOKEN и перезапустите приложение.</p>\`
   :t.chat?\`<p class="footnote fx-note">Под заявкой в беседе есть кнопки «В работе», «Готово» и «Отказ», под ответом помощника оценки. Чтобы исправить ответ помощника, ответьте на его сообщение в беседе новым текстом. Нажимать кнопки может любой участник беседы.</p>\`
-  :\`<div class="tg-pick">\${t.found.length?t.found.map(c=>button('tgpick',escapeHTML(c.title),'btn outline','data-id="'+escapeHTML(c.id)+'"')).join(''):'<span class="footnote">Добавьте бота в беседу, и она появится здесь.</span>'}\${button('tgfind','Обновить список')}</div>\`;
+  :\`<div class="tg-pick">\${t.found.length?t.found.map(c=>button('tgpick',escapeHTML(c.title),'btn outline','data-id="'+escapeHTML(c.id)+'"')).join(''):''}\${button('tgfind','Обновить список')}</div><p class="footnote fx-note">\${t.found.length?'Нажмите на название беседы, чтобы выбрать её.':\`Беседа появится здесь, когда бот получит из неё событие. Напишите в беседе /start@\${t.name?escapeHTML(t.name):'имя_бота'} или удалите бота из беседы и добавьте снова, затем нажмите «Обновить список».\`}</p>\${t.trouble?\`<div class="error tg-error" role="alert">Telegram не отдаёт события: \${escapeHTML(t.trouble)}. Так бывает, если этим ботом пользуется другая программа или у него настроен webhook.</div>\`:''}\`;
  el.innerHTML=\`<div class="box-title"><div><h2>Беседа в Telegram</h2><p class="box-sub">\${sub}</p></div>\${t.configured&&t.chat?\`<div class="tg-actions">\${button('tgtest','Проверить')}\${button('tgdigest','Список сейчас')}\${t.pinned?'':button('tgoff','Отключить')}</div>\`:''}</div>\${tail}\`
 }
 async function loadTg(){try{tgInfo=await ask('admin/telegram');tgBox()}catch(e){const el=$('#tgbox .box-sub');if(el)el.textContent=e.message}}

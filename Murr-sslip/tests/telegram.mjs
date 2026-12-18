@@ -28,6 +28,7 @@ const telegram=createServer(async(req,res)=>{
   return reply(pending.filter(item=>item.update_id>=(body.offset||0)));
  }
  if(method==='sendMessage'){const message={message_id:++serial,...body};sent.push(message);return reply({message_id:message.message_id,chat:{id:body.chat_id},text:body.text})}
+ if(method==='getMe')return reply({id:123456,is_bot:true,username:'murr_test_bot'});
  if(method==='answerCallbackQuery'){acks.push(body);return reply(true)}
  if(method==='editMessageText'||method==='editMessageReplyMarkup'){edits.push({method,...body});return reply(true)}
  reply({ok:false,description:'Not Found'},404);
@@ -76,6 +77,7 @@ try{
  await owner('/login?next=admin',303,'password='+encodeURIComponent(password),true);
  let link=await owner('/api/admin/telegram');
  assert.equal(link.configured,true);assert.equal(link.chat,null);assert.equal(link.hour,22);assert.equal(link.zone,'Europe/Moscow');
+ assert.equal(link.name,'murr_test_bot');assert.equal(link.trouble,'');assert.deepEqual(link.found,[]);
  await buyer('/api/admin/telegram',401);
  await owner('/api/admin/telegram',400,{test:true});
 
@@ -163,7 +165,9 @@ try{
  await stop();await start();
  await owner('/login?next=admin',303,'password='+encodeURIComponent(password),true);
  assert.deepEqual((await owner('/api/admin/telegram')).chat,{id:team,title:'Murr · команда'});
- assert.equal((await owner('/api/admin/telegram',200,{chat:null})).chat,null);
+ // The chats the bot has seen are remembered too, so the owner can pick one again after a restart.
+ link=await owner('/api/admin/telegram',200,{chat:null});
+ assert.equal(link.chat,null);assert.deepEqual(link.found,[{id:team,title:'Murr · команда',type:'supergroup'}]);
  const quiet=sent.length;
  await browser()('/api/orders',200,order('cp',20));
  await pause(1500);
