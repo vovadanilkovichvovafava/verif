@@ -50,9 +50,9 @@ export function createAssistant({DB,key='',model,base,plans,dailyLimit=1000,thre
   const save=(name,value)=>run(q('INSERT INTO murr_settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',name,value));
   async function state(){
     const [count,marks]=await run(
-      q("SELECT COUNT(*) AS n FROM murr_messages WHERE author='staff' AND label='bot' AND created>?",new Date(Date.now()-DAY).toISOString()),
+      q("SELECT COUNT(*) AS n FROM murr_messages WHERE author='staff' AND label LIKE 'bot%' AND created>?",new Date(Date.now()-DAY).toISOString()),
       q("SELECT SUM(CASE WHEN rating>0 THEN 1 ELSE 0 END) AS liked,SUM(CASE WHEN rating<0 THEN 1 ELSE 0 END) AS disliked FROM murr_messages "+
-        "WHERE author='staff' AND label='bot' AND created>?",new Date(Date.now()-30*DAY).toISOString()));
+        "WHERE author='staff' AND label LIKE 'bot%' AND created>?",new Date(Date.now()-30*DAY).toISOString()));
     return {configured,enabled,model,notes,today:Number(count.results[0].n),dailyLimit,
       liked:Number(marks.results[0].liked||0),disliked:Number(marks.results[0].disliked||0)};
   }
@@ -99,7 +99,7 @@ export function createAssistant({DB,key='',model,base,plans,dailyLimit=1000,thre
     const since=new Date(Date.now()-DAY).toISOString();
     const statements=[
       q('SELECT seq,author,label,body,created FROM murr_messages WHERE thread=? ORDER BY seq DESC LIMIT 14',thread),
-      q("SELECT SUM(CASE WHEN thread=? THEN 1 ELSE 0 END) AS mine,COUNT(*) AS everyone FROM murr_messages WHERE author='staff' AND label='bot' AND created>?",thread,since),
+      q("SELECT SUM(CASE WHEN thread=? THEN 1 ELSE 0 END) AS mine,COUNT(*) AS everyone FROM murr_messages WHERE author='staff' AND label LIKE 'bot%' AND created>?",thread,since),
       q('SELECT id,price_cents,available FROM murr_plans'),
       q("SELECT id,items,total_cents,created,(CASE WHEN status='cancelled' THEN 'cancelled' ELSE progress END) AS progress,message,currency,shown_cents "+
         'FROM cabinet_orders WHERE user_id=? ORDER BY created DESC LIMIT 5',thread)
@@ -110,7 +110,7 @@ export function createAssistant({DB,key='',model,base,plans,dailyLimit=1000,thre
     const last=messages.at(-1);
     if(!last||last.author!=='user')return;
     // A person from the shop wrote here recently, so the conversation is theirs.
-    if(messages.some(item=>item.author==='staff'&&item.label!=='bot'&&Date.now()-Date.parse(item.created)<HALF_HOUR))return;
+    if(messages.some(item=>item.author==='staff'&&!String(item.label).startsWith('bot')&&Date.now()-Date.parse(item.created)<HALF_HOUR))return;
     if(Number(counts.results[0].mine||0)>=threadLimit||Number(counts.results[0].everyone)>=dailyLimit){
       log('assistant-limit thread='+thread);return;
     }

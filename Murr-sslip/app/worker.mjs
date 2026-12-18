@@ -557,6 +557,7 @@ footer .mail{color:var(--ink);font-weight:500;text-decoration:underline;text-und
 .chat{display:flex;flex-direction:column;gap:8px;min-height:160px;max-height:46dvh;overflow-y:auto;padding:4px 2px 10px;overscroll-behavior:contain}
 .msg{max-width:84%;padding:10px 14px;border-radius:16px;background:var(--soft);align-self:flex-start}
 .msg.mine{align-self:flex-end;background:#f9e4d8}
+.msg.old p{opacity:.55}
 .msg .bot{display:block;font-size:.74rem;font-weight:560;color:var(--muted);margin-bottom:3px}
 #typing{margin:0 2px 6px;font-style:italic}
 .msg p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -704,7 +705,7 @@ function receipt(id){
  const c=o.currency||'USD';
  panel('receipt','Чек № '+num(o),\`<div class="receipt"><div class="pair"><b class="shop">Murr</b><span class="pill \${o.status}">\${statusName[o.status]}</span></div><dl><div><dt>Дата заказа</dt><dd>\${when(o.created)}</dd></div><div><dt>Покупатель</dt><dd>\${esc(me.account?me.account.login:me.email)}</dd></div><div><dt>Способ оплаты</dt><dd>\${o.method==='card'?'Банковская карта':'СБП'}</dd></div></dl>\${o.items.map(it=>\`<div class="row"><div class="sp"><b>\${esc(it.name)}</b><small>\${it.qty} × \${show(it.shown??it.price,c)}</small></div><b>\${paid(o,it)}</b></div>\`).join('')}<div class="total">Итого<b>\${show(o.shown??o.total,c)}</b></div><div class="pair sub"><span>В расчётной валюте</span><span>\${o.total.toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})} USDT</span></div><h3>Выдача</h3>\${steps(o)}\${o.message?\`<div class="delivery"><strong>Сообщение магазина</strong><p>\${esc(o.message)}</p></div>\`:''}<div class="pair sub"><span>Вопросы по заказу</span><a class="plainlink" href="mailto:support@murr.ac">support@murr.ac</a></div><p class="note">Тестовый заказ. Деньги не списывались, подписка не активировалась.</p></div><button class="btn dark full noprint" data-a="print">Распечатать или сохранить в PDF</button><button class="btn full noprint" data-a="user">К заказам</button>\`,'side')
 }
-const thread=()=>chat.messages.map(m=>\`<div class="msg \${m.author==='user'?'mine':'theirs'}">\${m.bot?'<span class="bot">Автоматический помощник</span>':''}<p>\${esc(m.body)}</p><time>\${when(m.created)}</time></div>\`).join('')||\`<p class="hint">Напишите нам. Ответ появится в этом окне.</p>\`;
+const thread=()=>chat.messages.map(m=>\`<div class="msg \${m.author==='user'?'mine':'theirs'}\${m.corrected?' old':''}">\${m.bot?'<span class="bot">Автоматический помощник'+(m.corrected?' · уточнено оператором ниже':'')+'</span>':''}<p>\${esc(m.body)}</p><time>\${when(m.created)}</time></div>\`).join('')||\`<p class="hint">Напишите нам. Ответ появится в этом окне.</p>\`;
 function redraw(){const list=$('#chat');if(list){list.innerHTML=thread();list.scrollTop=list.scrollHeight}}
 async function support(){
  chat=await ask('support?open=1');helpBadge(0);
@@ -726,7 +727,7 @@ setInterval(async()=>{
  if(document.hidden||!me||me.admin||working)return;
  const open=d.open&&mode==='support';
  if(!open&&++idle%4)return;
- try{const fresh=await ask('support'+(open?'?open=1':''));if(open){const mark=list=>JSON.stringify(list.map(m=>[m.id,m.body]));if(mark(fresh.messages)!==mark(chat.messages)){chat=fresh;redraw()}}else helpBadge(fresh.unread)}catch{}
+ try{const fresh=await ask('support'+(open?'?open=1':''));if(open){const mark=list=>JSON.stringify(list.map(m=>[m.id,m.body,m.corrected]));if(mark(fresh.messages)!==mark(chat.messages)){chat=fresh;redraw()}}else helpBadge(fresh.unread)}catch{}
 },15000);
 function removeFilters(){branch='all';sort=0;expanded=false;$('#query').value='';$('#find').hidden=true;catalog()}
 function closeSort(){$('#sortmenu').hidden=true;$('#sortbtn').setAttribute('aria-expanded','false')}
@@ -1072,7 +1073,7 @@ function tgBox(){
  if(!t){el.innerHTML=\`<div class="box-title"><div><h2>Беседа в Telegram</h2><p class="box-sub">Загружаем настройки…</p></div></div>\`;return}
  const sub=!t.configured?'Бот не подключён. Заявки и обращения видны только в админке.':t.chat?\`Уведомления приходят в беседу «\${escapeHTML(t.chat.title||t.chat.id)}». Список заказов в работе приходит в \${t.hour}:00, часовой пояс \${escapeHTML(t.zone)}.\`:\`Бот \${t.name?'@'+escapeHTML(t.name)+' ':''}подключён, беседа не выбрана.\`;
  const tail=!t.configured?\`<p class="footnote fx-note">Создайте бота у @BotFather, задайте на платформе переменную TELEGRAM_BOT_TOKEN и перезапустите приложение.</p>\`
-  :t.chat?\`<p class="footnote fx-note">Под заявкой в беседе есть кнопки «В работе», «Готово» и «Отказ», под ответом помощника оценки. Чтобы исправить ответ помощника, ответьте на его сообщение в беседе новым текстом. Нажимать кнопки может любой участник беседы.</p>\`
+  :t.chat?\`<p class="footnote fx-note">Под заявкой в беседе есть кнопки «В работе», «Готово» и «Отказ», под ответом помощника оценки. Чтобы уточнить ответ помощника, ответьте на его сообщение в беседе: покупатель получит ваш текст отдельным сообщением. Нажимать кнопки может любой участник беседы.</p>\`
   :\`<div class="tg-pick">\${t.found.length?t.found.map(c=>button('tgpick',escapeHTML(c.title),'btn outline','data-id="'+escapeHTML(c.id)+'"')).join(''):''}\${button('tgfind','Обновить список')}</div><p class="footnote fx-note">\${t.found.length?'Нажмите на название беседы, чтобы выбрать её.':\`Беседа появится здесь, когда бот получит из неё событие. Напишите в беседе /start@\${t.name?escapeHTML(t.name):'имя_бота'} или удалите бота из беседы и добавьте снова, затем нажмите «Обновить список».\`}</p>\${t.trouble?\`<div class="error tg-error" role="alert">Telegram не отдаёт события: \${escapeHTML(t.trouble)}. Так бывает, если этим ботом пользуется другая программа или у него настроен webhook.</div>\`:''}\`;
  el.innerHTML=\`<div class="box-title"><div><h2>Беседа в Telegram</h2><p class="box-sub">\${sub}</p></div>\${t.configured&&t.chat?\`<div class="tg-actions">\${button('tgtest','Проверить')}\${button('tgdigest','Список сейчас')}\${t.pinned?'':button('tgoff','Отключить')}</div>\`:''}</div>\${tail}\`
 }
@@ -1087,7 +1088,7 @@ function desk(){
  if(!$('#threadbox')){root.innerHTML=\`<div class="box" id="aibox"></div><div class="box" id="tgbox"></div><div id="threadbox"></div>\`;aiBox();loadAi();tgBox();loadTg()}
  $('#threadbox').innerHTML=\`<div class="box"><div class="box-title"><div><h2>Обращения</h2><p class="box-sub">Сообщения из окна поддержки на витрине. Последние идут первыми.</p></div></div>\${threads.map(t=>\`<button class="log" data-op="thread" data-id="\${escapeHTML(t.thread)}"><span class="chip \${t.unread?'new':t.author==='staff'?'issued':'working'}"><i></i>\${t.unread?'Новое · '+t.unread:t.bot?'Автоответ':t.author==='staff'?'Отвечено':'Прочитано'}</span><div><b>\${escapeHTML(t.label)}</b><small>\${escapeHTML(t.last.slice(0,140))}</small></div><time>\${stamp(t.created)}</time></button>\`).join('')||\`<div class="blank">\${letter}<h2>Обращений пока нет</h2><p>Здесь появятся сообщения покупателей из окна поддержки.</p></div>\`}</div>\`
 }
-const talkBody=()=>talk.messages.map(m=>\`<div class="msg \${m.author==='staff'?'mine':'theirs'}">\${m.bot?'<span class="bot">Автоответ'+(m.rating>0?' · 👍':m.rating<0?' · 👎':'')+'</span>':''}<p>\${escapeHTML(m.body)}</p><time>\${stamp(m.created)}</time></div>\`).join('');
+const talkBody=()=>talk.messages.map(m=>\`<div class="msg \${m.author==='staff'?'mine':'theirs'}">\${m.bot?'<span class="bot">Автоответ'+(m.rating>0?' · 👍':m.rating<0?' · 👎':'')+(m.corrected?' · уточнён':'')+'</span>':''}<p>\${escapeHTML(m.body)}</p><time>\${stamp(m.created)}</time></div>\`).join('');
 function openThread(stay){
  const b=talk.buyer,name=b?b.login:threads.find(t=>t.thread===talk.thread)?.label||'Покупатель';
  pop(escapeHTML(name),\`\${b?\`<div class="info"><div class="p-head">\${ic('user')}<span>\${escapeHTML(b.name||b.login)}\${b.contact?' · '+escapeHTML(b.contact):''}</span></div></div>\`:'<p class="hint">Гость без аккаунта. Ответ он увидит в том же браузере, с которого писал.</p>'}<div class="chat" id="talk">\${talkBody()}</div>\${field('Ответ','reply','',1000)}\${button('reply','Отправить','btn accent full')}\`,stay);

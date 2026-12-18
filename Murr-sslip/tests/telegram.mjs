@@ -150,9 +150,15 @@ try{
 
  push({message:{message_id:900,chat:{id:Number(team),type:'supergroup'},from:{first_name:'Анна'},text:'Claude Pro стоит 20 USDT в месяц, заявку обрабатываем в течение часа.',
   reply_to_message:{message_id:auto.message_id,from:{is_bot:true},text:auto.text}}});
- const fixed=await message('✏️ Ответ исправлен');
+ const fixed=await message('✏️ Уточнение отправлено покупателю');
  assert.equal(fixed.reply_to_message_id,900);
- assert.equal((await buyer('/api/support')).messages[1].body,'Claude Pro стоит 20 USDT в месяц, заявку обрабатываем в течение часа.');
+ // The buyer keeps the answer they already read, now marked, and gets the correction as a new unread message from the shop.
+ const after=await buyer('/api/support');
+ assert.deepEqual(after.messages.map(item=>[item.author,item.bot,item.corrected]),[['user',false,false],['staff',true,true],['staff',false,false]]);
+ assert.equal(after.messages[1].body,'Claude Pro стоит 20 USDT в месяц.');
+ assert.equal(after.messages[2].body,'Claude Pro стоит 20 USDT в месяц, заявку обрабатываем в течение часа.');
+ assert.equal(after.unread,2);assert.equal((await buyer('/api/me')).unread,2);
+ assert.equal((await owner('/api/admin/assistant')).today,1);
  // A reply to a message that is not an assistant answer is ignored.
  push({message:{message_id:901,chat:{id:Number(team),type:'supergroup'},from:{first_name:'Анна'},text:'Просто разговор',reply_to_message:{message_id:card.message_id,from:{is_bot:true},text:card.text}}});
 

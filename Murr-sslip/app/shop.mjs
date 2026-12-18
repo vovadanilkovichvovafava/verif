@@ -207,14 +207,19 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
 
   // The team rates an assistant reply or replaces its text from the Telegram chat.
   async function rate(seq,value){
-    const [done]=await run(q("UPDATE murr_messages SET rating=? WHERE seq=? AND author='staff' AND label='bot'",value>0?1:-1,seq));
+    const [done]=await run(q("UPDATE murr_messages SET rating=? WHERE seq=? AND author='staff' AND label LIKE 'bot%'",value>0?1:-1,seq));
     return done.meta.changes===1;
   }
+  // The buyer has already read the assistant's answer, so a correction is a new message from the shop.
+  // The old answer stays as it was and is marked as corrected.
   async function edit(seq,body){
     const message=text(body,1000,true);
     if(!message)return {ok:false,error:'Нужен текст до 1000 знаков.'};
-    const [done]=await run(q("UPDATE murr_messages SET body=? WHERE seq=? AND author='staff' AND label='bot'",message,seq));
-    return done.meta.changes===1?{ok:true}:{ok:false,error:'Ответ не найден.'};
+    const [added]=await run(
+      q("INSERT INTO murr_messages (thread,author,label,body,created) SELECT thread,'staff','',?,? FROM murr_messages WHERE seq=? AND author='staff' AND label LIKE 'bot%'",
+        message,new Date().toISOString(),seq),
+      q("UPDATE murr_messages SET label='bot-fixed' WHERE seq=? AND author='staff' AND label LIKE 'bot%'",seq));
+    return added.meta.changes===1?{ok:true}:{ok:false,error:'Ответ не найден.'};
   }
 
   const thread=async(id,read,team=false)=>{
@@ -224,7 +229,8 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
     const rows=(await run(...statements)).at(-1).results.reverse();
     // bot marks a reply written by the automatic assistant rather than by a person from the shop.
     // The rating is the team's own mark. Buyers never receive it.
-    return rows.map(row=>({id:Number(row.seq),author:row.author,bot:row.author==='staff'&&row.label==='bot',body:row.body,created:row.created,
+    return rows.map(row=>({id:Number(row.seq),author:row.author,bot:row.author==='staff'&&row.label.startsWith('bot'),
+      corrected:row.author==='staff'&&row.label==='bot-fixed',body:row.body,created:row.created,
       seen:Number(row.seen)===1,...(team?{rating:Number(row.rating)}:{})}));
   };
 
@@ -266,7 +272,7 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
         "(SELECT COUNT(*) FROM murr_messages u WHERE u.thread=m.thread AND u.author='user' AND u.seen=0) AS unread,"+
         "(SELECT l.label FROM murr_messages l WHERE l.thread=m.thread AND l.author='user' ORDER BY l.seq DESC LIMIT 1) AS label "+
         'FROM murr_messages m WHERE m.seq IN (SELECT MAX(seq) FROM murr_messages GROUP BY thread) ORDER BY m.seq DESC LIMIT 200'));
-      return ok({threads:list.results.map(row=>({thread:row.thread,last:row.body,created:row.created,author:row.author,bot:row.author==='staff'&&row.tag==='bot',
+      return ok({threads:list.results.map(row=>({thread:row.thread,last:row.body,created:row.created,author:row.author,bot:row.author==='staff'&&String(row.tag).startsWith('bot'),
         unread:Number(row.unread),label:row.label||'Покупатель'}))});
     }
     if(typeof id!=='string'||!/^(guest|user)-[a-f0-9]{32}$|^murr-owner$/.test(id))return fail(400,'Переписка не найдена.');

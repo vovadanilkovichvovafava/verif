@@ -67,7 +67,7 @@ export function createNotifier({DB,token='',chat='',base,site,zone='Europe/Mosco
   const asked=(label,body)=>notify('💬 Обращение · '+clip(label,60)+'\n'+clip(body,1000)+'\n'+where('support'));
   // The tag at the end ties a reply in the chat to the message it corrects.
   const answered=(label,body,handover,seq)=>notify((handover?'🙋 Помощник передал вопрос оператору · ':'🤖 Автоответ · ')+clip(label,60)+'\n'+clip(body,1000)+
-    '\n\nЧтобы исправить текст, ответьте на это сообщение новым. #m'+seq,votes(seq));
+    '\n\nЧтобы уточнить, ответьте на это сообщение: покупатель получит ваш текст отдельным сообщением. #m'+seq,votes(seq));
   let lastSilence=0;
   const silent=(label,reason)=>{
     if(Date.now()-lastSilence<600000)return;
@@ -129,7 +129,7 @@ export function createNotifier({DB,token='',chat='',base,site,zone='Europe/Mosco
     const outcome=await actions.edit(Number(tag[1]),message.text);
     log('telegram-edited message='+tag[1]+' ok='+outcome.ok+' by='+who(message.from));
     await call('sendMessage',{chat_id:target.id,reply_to_message_id:message.message_id,
-      text:outcome.ok?'✏️ Ответ исправлен. Покупатель увидит новый текст.':'Не получилось: '+outcome.error}).catch(()=>{});
+      text:outcome.ok?'✏️ Уточнение отправлено покупателю отдельным сообщением.':'Не получилось: '+outcome.error}).catch(()=>{});
   }
   async function handle(update){
     const seen=update.my_chat_member?.chat||update.message?.chat;
