@@ -70,6 +70,7 @@ try{
  // The storefront is public: a visitor gets a guest cabinet, the admin stays closed.
  const landing=await call('/',200);
  assert.match(landing.txt,/Подписки Claude/);
+ assert.match(landing.txt,/href="mailto:support@murr\.ac"/);
  const pass=landing.headers['set-cookie'][0];
  assert.match(pass,/^__Host-murr-guest=[a-f0-9]{64}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=31536000; Secure$/);
  const guest={cookie:pass.split(';')[0]};
