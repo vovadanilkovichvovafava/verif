@@ -1,0 +1,103 @@
+// PostgreSQL storage for hosted deploys, selected by DATABASE_URL.
+// The VPS install keeps SQLite and never loads this file or the pg package.
+import pg from 'pg';
+
+// BIGINT columns hold cents well below 2^53, so plain numbers are exact.
+pg.types.setTypeParser(20,Number);
+
+// JSON values stay in TEXT columns, exactly as in SQLite, so the worker reads the same strings from both.
+const schema=[`
+CREATE TABLE cabinet_favorites (
+  user_id TEXT PRIMARY KEY,
+  favorites TEXT NOT NULL CHECK (jsonb_typeof(favorites::jsonb) = 'array')
+);
+CREATE TABLE cabinet_orders (
+  seq BIGINT GENERATED ALWAYS AS IDENTITY,
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  items TEXT NOT NULL CHECK (jsonb_typeof(items::jsonb) = 'array' AND items::jsonb <> '[]'::jsonb),
+  total_cents BIGINT NOT NULL CHECK (total_cents >= 0),
+  created TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'demo' CHECK (status IN ('demo','cancelled')),
+  method TEXT NOT NULL CHECK (method IN ('sbp','card')),
+  customer TEXT NOT NULL DEFAULT '',
+  progress TEXT NOT NULL DEFAULT 'new' CHECK (progress IN ('new','working','issued','cancelled')),
+  note TEXT NOT NULL DEFAULT '',
+  message TEXT NOT NULL DEFAULT '',
+  updated TEXT NOT NULL DEFAULT '',
+  history TEXT NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(history::jsonb) = 'array'),
+  UNIQUE (user_id, request_id)
+);
+CREATE INDEX cabinet_orders_by_owner ON cabinet_orders (user_id, created DESC);
+CREATE INDEX murr_orders_by_date ON cabinet_orders (created DESC);
+CREATE TABLE murr_plans (
+  id TEXT PRIMARY KEY CHECK (id IN ('cp','cm','cu','ts','tp')),
+  price_cents INTEGER NOT NULL CHECK (price_cents BETWEEN 1 AND 9999999),
+  available INTEGER NOT NULL CHECK (available IN (0,1))
+);
+`];
+
+// The worker writes SQLite placeholders. Number them, leaving quoted text alone.
+const numbered=sql=>{let n=0;return sql.replace(/'(?:[^']|'')*'|\?/g,part=>part==='?'?'$'+(++n):part)};
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+// Still starting, restarting or not reachable yet. Anything else is a real fault and is not retried.
+const waiting=err=>['ECONNREFUSED','ECONNRESET','ENOTFOUND','EAI_AGAIN','ETIMEDOUT','EHOSTUNREACH','57P03','57P01','53300'].includes(err.code)
+  ||String(err.code).startsWith('08')||/timeout|terminated/i.test(err.message);
+
+async function migrate(pool){
+  const client=await pool.connect();
+  try{
+    await client.query('BEGIN');
+    // Two containers may start during a rolling update. Only one may change the schema at a time.
+    await client.query('SELECT pg_advisory_xact_lock(77866877)');
+    await client.query('CREATE TABLE IF NOT EXISTS murr_schema (version INTEGER NOT NULL)');
+    const found=(await client.query('SELECT version FROM murr_schema')).rows[0];
+    const version=found?found.version:0;
+    if(version>schema.length)throw Error('Schema is newer than this version');
+    for(let i=version;i<schema.length;i++)await client.query(schema[i]);
+    if(!found)await client.query('INSERT INTO murr_schema (version) VALUES ($1)',[schema.length]);
+    else if(version<schema.length)await client.query('UPDATE murr_schema SET version=$1',[schema.length]);
+    await client.query('COMMIT');
+  }catch(err){
+    try{await client.query('ROLLBACK')}catch{}
+    throw err;
+  }finally{client.release()}
+}
+
+export async function connect(url,{attempts=45,pause=2000}={}){
+  // One connection serializes transactions, as the single SQLite writer did.
+  const pool=new pg.Pool({connectionString:url,max:1,connectionTimeoutMillis:8000});
+  pool.on('error',err=>console.error('PostgreSQL: '+err.message));
+  for(let attempt=1;;attempt++){
+    try{await migrate(pool);break}catch(err){
+      if(attempt>=attempts||!waiting(err)){await pool.end().catch(()=>{});throw err}
+      if(attempt===1)console.error('PostgreSQL пока не отвечает ('+(err.code||err.message)+'). Жду запуска базы.');
+      await sleep(pause);
+    }
+  }
+  const DB={
+    dialect:'postgres',
+    prepare(sql){return {sql,args:[],bind(...args){return {sql,args}}}},
+    async batch(stmts){
+      const client=await pool.connect();
+      let fault;
+      try{
+        await client.query('BEGIN');
+        const out=[];
+        for(const {sql,args} of stmts){
+          const done=await client.query(numbered(sql),args);
+          out.push(done.command==='SELECT'?{results:done.rows,meta:{changes:0}}:{results:[],meta:{changes:done.rowCount??0}});
+        }
+        await client.query('COMMIT');
+        return out;
+      }catch(err){
+        fault=err;
+        console.error('PostgreSQL: '+err.message);
+        try{await client.query('ROLLBACK')}catch{}
+        throw err;
+      }finally{client.release(fault)} // a failed connection is discarded, the next request opens a new one
+    }
+  };
+  return {DB,close:()=>pool.end()};
+}

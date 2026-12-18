@@ -1,6 +1,5 @@
 // Standalone private Murr demo. No payment processing or credential provisioning.
 import {createServer} from 'node:http';
-import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,writeFileSync,mkdirSync,renameSync} from 'node:fs';
 import {randomBytes,timingSafeEqual,scrypt,createHash} from 'node:crypto';
 import {promisify} from 'node:util';
@@ -57,24 +56,39 @@ if(!owner){
   console.error('Владелец не создан. Задайте переменную MURR_PASSWORD (от 14 символов) или выполните init.');process.exit(2)
 }
 
-const db=new DatabaseSync(join(data,'murr.sqlite'));
-db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;');
-const migrations=['0000_cabinet.sql','0001_management.sql'];
-const version=db.prepare('PRAGMA user_version').get().user_version;
-if(version>migrations.length)throw Error('Schema is newer than this version');
-function transaction(fn){db.exec('BEGIN IMMEDIATE');try{const result=fn();db.exec('COMMIT');return result}catch(err){db.exec('ROLLBACK');throw err}}
-for(let i=version;i<migrations.length;i++){
-  const sql=readFileSync(new URL('./migrations/'+migrations[i],import.meta.url),'utf8');
-  transaction(()=>db.exec(sql+'\nPRAGMA user_version='+(i+1)));
+// DATABASE_URL selects a separate PostgreSQL database. Without it the data lives in a SQLite file in DATA_DIR.
+const databaseUrl=process.env.DATABASE_URL||'';
+delete process.env.DATABASE_URL;
+let DB,closeStore;
+if(databaseUrl){
+  try{
+    ({DB,close:closeStore}=await (await import('./postgres.mjs')).connect(databaseUrl));
+  }catch(err){
+    console.error('Не удалось подключиться к PostgreSQL по DATABASE_URL: '+(err.code?err.code+' ':'')+err.message);process.exit(1)
+  }
+}else{
+  const {DatabaseSync}=await import('node:sqlite');
+  const db=new DatabaseSync(join(data,'murr.sqlite'));
+  db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;');
+  const migrations=['0000_cabinet.sql','0001_management.sql'];
+  const version=db.prepare('PRAGMA user_version').get().user_version;
+  if(version>migrations.length)throw Error('Schema is newer than this version');
+  const transaction=fn=>{db.exec('BEGIN IMMEDIATE');try{const result=fn();db.exec('COMMIT');return result}catch(err){db.exec('ROLLBACK');throw err}};
+  for(let i=version;i<migrations.length;i++){
+    const sql=readFileSync(new URL('./migrations/'+migrations[i],import.meta.url),'utf8');
+    transaction(()=>db.exec(sql+'\nPRAGMA user_version='+(i+1)));
+  }
+  DB={
+   dialect:'sqlite',
+   prepare(sql){return {sql,args:[],bind(...args){return {sql,args}}}},
+   async batch(stmts){return transaction(()=>stmts.map(({sql,args})=>{
+     const query=db.prepare(sql);
+     if(query.columns().length)return {results:query.all(...args),meta:{changes:0}};
+     return {results:[],meta:{changes:Number(query.run(...args).changes)}};
+   }))}
+  };
+  closeStore=()=>db.close();
 }
-const DB={
- prepare(sql){return {sql,args:[],bind(...args){return {sql,args}}}},
- async batch(stmts){return transaction(()=>stmts.map(({sql,args})=>{
-   const query=db.prepare(sql);
-   if(query.columns().length)return {results:query.all(...args),meta:{changes:0}};
-   return {results:[],meta:{changes:Number(query.run(...args).changes)}};
- }))}
-};
 const account='admin@murr.invalid';
 const env={MURR_OWNER_EMAIL:account,DB};
 const loginTemplate=readFileSync(new URL('./login.html',import.meta.url),'utf8');
@@ -164,4 +178,4 @@ const server=createServer({requestTimeout:15000,headersTimeout:12000},(req,res)=
  if(!res.headersSent)send(res,e.message==='limit'?413:500,'Ошибка запроса.');else res.end();
 }));
 server.listen(Number(process.env.PORT||3000),local?'127.0.0.1':'0.0.0.0',()=>console.log('Murr ready'));
-for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>server.close(()=>{db.close();process.exit(0)}));
+for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>server.close(async()=>{try{await closeStore()}finally{process.exit(0)}}));

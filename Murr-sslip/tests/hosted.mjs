@@ -10,7 +10,7 @@ import {request} from 'node:http';
 const dir=mkdtempSync(tmpdir()+'/murr-hosted-');
 const site=new URL('https://murr.example.test'),port=14769;
 const base={...process.env,PUBLIC_ORIGIN:site.origin,PORT:String(port),DATA_DIR:dir};
-delete base.MURR_PASSWORD;
+delete base.MURR_PASSWORD;delete base.DATABASE_URL;
 const first=randomUUID(),second=randomUUID();
 const refuse=(extra,pattern)=>{
  const run=spawnSync(process.execPath,['container.mjs'],{env:{...base,...extra},timeout:20000});

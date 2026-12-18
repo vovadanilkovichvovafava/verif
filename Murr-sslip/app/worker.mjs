@@ -121,15 +121,29 @@ async function cabinet(request, env) {
   };
   // Mixed or discontinued baskets remain in the customer's own archive.
   // Never allow an administrative mutation for a basket omitted from the list.
-  const visible = "NOT EXISTS (SELECT 1 FROM json_each(cabinet_orders.items) AS part " +
-    "WHERE COALESCE(json_extract(part.value, '$.id'),'') NOT IN ('cp','cm','cu','ts','tp'))";
+  // The same statements run on SQLite and on PostgreSQL. Only the JSON, clock and row order fragments differ.
+  const pg = db.dialect === "postgres";
+  const visible = pg
+    ? "NOT EXISTS (SELECT 1 FROM jsonb_array_elements(cabinet_orders.items::jsonb) AS part(value) " +
+      "WHERE COALESCE(part.value->>'id','') NOT IN ('cp','cm','cu','ts','tp'))"
+    : "NOT EXISTS (SELECT 1 FROM json_each(cabinet_orders.items) AS part " +
+      "WHERE COALESCE(json_extract(part.value, '$.id'),'') NOT IN ('cp','cm','cu','ts','tp'))";
   // Version 0000 held no customer e-mail and no cancellation timestamp.
   // Read legacy entries without a backfill. Preserve the unknown time as null.
   const current = "(CASE WHEN status='cancelled' THEN 'cancelled' ELSE progress END)";
   const version = "COALESCE(NULLIF(updated,''),created)";
-  const timeline = "(CASE WHEN history!='[]' THEN history WHEN status='cancelled' THEN " +
-    "json_array(json_object('status','new','at',created),json_object('status','cancelled','at',NULL)) " +
-    "ELSE json_array(json_object('status','new','at',created)) END)";
+  const timeline = pg
+    ? "(CASE WHEN history!='[]' THEN history WHEN status='cancelled' THEN " +
+      "jsonb_build_array(jsonb_build_object('status','new','at',created),jsonb_build_object('status','cancelled','at',NULL))::text " +
+      "ELSE jsonb_build_array(jsonb_build_object('status','new','at',created))::text END)"
+    : "(CASE WHEN history!='[]' THEN history WHEN status='cancelled' THEN " +
+      "json_array(json_object('status','new','at',created),json_object('status','cancelled','at',NULL)) " +
+      "ELSE json_array(json_object('status','new','at',created)) END)";
+  // Append one history entry. Both arguments are SQL expressions or placeholders.
+  const append = (status, at) => pg
+    ? "(" + timeline + "::jsonb || jsonb_build_array(jsonb_build_object('status',CAST(" + status + " AS text),'at',CAST(" + at + " AS text))))::text"
+    : "json_insert(" + timeline + ",'$[#]',json_object('status'," + status + ",'at'," + at + "))";
+  const newest = "ORDER BY created DESC," + (pg ? "seq" : "rowid") + " DESC";
   const statements = [];
   let requested = null;
   let cancelling = null;
@@ -224,8 +238,7 @@ async function cabinet(request, env) {
       const status = body.status;
       statements.push(sql(
         "UPDATE cabinet_orders SET progress=?, status=?, note=?, message=?, updated=?, " +
-        "history=CASE WHEN " + current + "=? THEN " + timeline + " ELSE json_insert(" + timeline +
-        ",'$[#]',json_object('status',?,'at',?)) END " +
+        "history=CASE WHEN " + current + "=? THEN " + timeline + " ELSE " + append("?", "?") + " END " +
         "WHERE id=? AND " + version + "=? AND (" + current + " IN ('new','working') OR " + current + "=?) AND " + visible,
         status, status === "cancelled" ? "cancelled" : "demo", body.note.trim(), body.message.trim(),
         next, status, status, next, editing, body.updated, status));
@@ -234,22 +247,25 @@ async function cabinet(request, env) {
     if (pathname === "/api/cancel") {
       if (!exact(body, ["id"]) || !uuid(body.id)) return fail(400, "Неверный номер заказа.");
       cancelling = body.id.toLowerCase();
-      const tick = "max(strftime('%Y-%m-%dT%H:%M:%fZ','now'),strftime('%Y-%m-%dT%H:%M:%fZ'," + version + ",'+0.001 seconds' ))";
+      const tick = pg
+        ? "to_char(GREATEST(date_trunc('milliseconds',now()),CAST(" + version + " AS timestamptz)+interval '1 millisecond') " +
+          "AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')"
+        : "max(strftime('%Y-%m-%dT%H:%M:%fZ','now'),strftime('%Y-%m-%dT%H:%M:%fZ'," + version + ",'+0.001 seconds' ))";
       statements.push(sql(
         "UPDATE cabinet_orders SET progress='cancelled', status='cancelled', updated=" + tick + ", " +
-        "history=json_insert(" + timeline + ",'$[#]',json_object('status','cancelled','at'," + tick + ")) " +
+        "history=" + append("'cancelled'", tick) + " " +
         "WHERE user_id=? AND id=? AND " + current + " IN ('new','working')",
         uid, cancelling));
     }
 
-    // One D1 transaction for the write and the resulting view. Do not select
+    // One transaction for the write and the resulting view. Do not select
     // private notes, customer details or history in the customer query.
     const fields = "id,items,total_cents,created,method," + current + " AS progress,message," + version + " AS updated";
     if (!manage) statements.push(sql("SELECT favorites FROM cabinet_favorites WHERE user_id=?", uid));
     statements.push(prices(), manage
       ? sql("SELECT " + fields + ",customer,note," + timeline + " AS history FROM cabinet_orders WHERE " + visible +
-            " ORDER BY created DESC,rowid DESC")
-      : sql("SELECT " + fields + ",request_id FROM cabinet_orders WHERE user_id=? ORDER BY created DESC,rowid DESC", uid));
+            " " + newest)
+      : sql("SELECT " + fields + ",request_id FROM cabinet_orders WHERE user_id=? " + newest, uid));
     const batch = await db.batch(statements);
     const rows = batch.at(-1).results;
     if (editing && batch[0].meta.changes !== 1) {
