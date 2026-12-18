@@ -45,7 +45,8 @@ async function cabinet(request, env) {
     "/api/cancel": "POST",
     "/api/admin": "GET",
     "/api/admin/plan": "POST",
-    "/api/admin/order": "POST"
+    "/api/admin/order": "POST",
+    "/api/admin/delete": "POST"
   }[pathname];
   if (!allowed) return fail(404, "Страница не найдена.");
   if (request.method !== allowed) return fail(405, "Метод не поддерживается.", { Allow: allowed });
@@ -158,6 +159,7 @@ async function cabinet(request, env) {
   let requested = null;
   let cancelling = null;
   let editing = null;
+  let removing = false;
   const latest = "Обновите страницу. Заявка уже изменилась.";
   const openLimit = 10;
   const priceChanged = "Цена или доступность тарифа изменилась. Обновите корзину.";
@@ -269,6 +271,17 @@ async function cabinet(request, env) {
         next, status, status, next, editing, body.updated, status));
     }
 
+    if (pathname === "/api/admin/delete") {
+      // Removal is permanent: the orders leave the admin list and the buyers' cabinets. Up to 200 per request.
+      if (!exact(body, ["ids"]) || !Array.isArray(body.ids) || !body.ids.length || body.ids.length > 200 ||
+          body.ids.some(id => !uuid(id))) {
+        return fail(400, "Проверьте список заявок для удаления.");
+      }
+      const ids = [...new Set(body.ids.map(id => id.toLowerCase()))];
+      statements.push(sql("DELETE FROM cabinet_orders WHERE id IN (" + ids.map(() => "?").join(",") + ")", ...ids));
+      removing = true;
+    }
+
     if (pathname === "/api/cancel") {
       if (!exact(body, ["id"]) || !uuid(body.id)) return fail(400, "Неверный номер заказа.");
       cancelling = body.id.toLowerCase();
@@ -345,6 +358,7 @@ async function cabinet(request, env) {
     }));
     const result = { email: admin ? 'Администратор' : login || 'Гость', plans: getCatalog(batch.at(-2).results), orders,
       fx: { currency: auto, rates: fx.rates, updated: fx.updated } };
+    if (removing) result.removed = batch[0].meta.changes;
     if (!manage) {
       const saved = batch[extra.saved].results[0];
       const profile = extra.account < 0 ? null : batch[extra.account].results[0];
@@ -1003,7 +1017,7 @@ function render(){
 }
 function inbox(){
  root.innerHTML=\`<div class="statset">\${['new','working','issued'].map(k=>\`<button class="statbox \${k} \${status===k?'selected':''}" data-op="filter" data-id="\${k}" aria-pressed="\${k===status}"><div><span>\${noun[k]}</span><strong>\${data.orders.filter(o=>o.status===k).length}</strong></div>\${tile(k)}</button>\`).join('')}</div>
- <div class="box"><div class="tools-admin"><label class="search">\${ic('search')}<input id="search" type="search" aria-label="Поиск по номеру или пользователю" placeholder="Номер или пользователь" value="\${escapeHTML(q)}"></label><div>\${pick('status','Статус',[['all','Все статусы'],...Object.entries(noun)],status)}\${pick('plan','Тариф',[['all','Все тарифы'],...data.plans.map(p=>[p.id,p.name])],plan)}\${button('csv',ic('file')+'CSV','export','aria-label="Скачать CSV" title="Скачать CSV"')}</div></div><div id="rows"></div></div>\`;
+ <div class="box"><div class="tools-admin"><label class="search">\${ic('search')}<input id="search" type="search" aria-label="Поиск по номеру или пользователю" placeholder="Номер или пользователь" value="\${escapeHTML(q)}"></label><div>\${pick('status','Статус',[['all','Все статусы'],...Object.entries(noun)],status)}\${pick('plan','Тариф',[['all','Все тарифы'],...data.plans.map(p=>[p.id,p.name])],plan)}\${button('csv',ic('file')+'CSV','export','aria-label="Скачать CSV" title="Скачать CSV"')}\${button('wipe','Удалить','export wipe','aria-label="Удалить заявки из списка" title="Удалить заявки из списка"')}</div></div><div id="rows"></div></div>\`;
  renderRows()
 }
 function filtered(){
@@ -1018,7 +1032,7 @@ function renderRows(){
  block=\`<div class="blank">\${empty?letter:ic('search')}<h2>\${empty?'Заявок пока нет':'Ничего не найдено'}</h2><p>\${empty?'Здесь появятся заказы с витрины. Создайте пробную заявку, чтобы проверить выдачу.':'Измените запрос или выберите другой статус.'}</p>\${empty?button('create','Создать пробную заявку','btn accent'):button('clear','Сбросить фильтры')}</div>\`}
  else block=\`<table class="sheet"><thead><tr><th><button data-op="sort" aria-label="Поменять порядок по дате">Заявка <i class="\${reverse?'flip':''}">\${ic('down')}</i></button></th><th>Клиент</th><th>Тариф</th><th>Сумма</th><th>Статус</th></tr></thead><tbody>\${list.slice((page-1)*12,page*12).map(o=>\`<tr data-op="open" data-id="\${o.id}"><td><button title="Открыть заявку">\${short(o)}</button><small>\${stamp(o.created)}</small></td><td class="customer" title="\${escapeHTML(o.customer)}">\${escapeHTML(o.customer||'Не указан')}</td><td>\${escapeHTML(fmtItems(o))}</td><td class="money">\${money(o.total)}\${o.currency!=='USD'?'<small>'+buyer(o)+'</small>':''}</td><td>\${badge(o.status)}</td></tr>\`).join('')}</tbody></table>
  <div class="sheet-foot"><span>Заявок в списке · \${list.length}</span>\${pages>1?\`<span>\${page} из \${pages} \${button('prev','Назад','',page===1?'disabled':'')}\${button('next','Далее','',page===pages?'disabled':'')}</span>\`:''}</div>\`;
- $('#rows').innerHTML=block;$('.export').disabled=!list.length;
+ $('#rows').innerHTML=block;$('.export').disabled=!list.length;$('.wipe').disabled=!list.length;
 }
 
 function prices(){
@@ -1135,14 +1149,14 @@ function openOrder(id){
  \${timeline(o)}
  <div class="modal-foot">\${o.status==='new'?button('start','Взять в работу','btn dark'):''}\${active?button('issue',ic('package')+'Оформить выдачу','btn accent'):''}
  \${button('save','Сохранить изменения',active?'btn outline':'btn dark')}</div>
- \${active?button('cancel','Отменить заявку','subtle'):''}
+ \${active?button('cancel','Отменить заявку','subtle'):''}\${button('remove','Удалить заявку','subtle')}
  <div id="confirm" hidden></div>\`)
 }
 function confirmOrder(which){
  const issue=which==='issued',area=$('#confirm');ack=which;
  if(issue&&!$('#public').value.trim())$('#public').value=deliveryText;
  area.hidden=false;area.innerHTML=\`<div class="note"><strong>\${issue?'Подтвердить тестовую выдачу?':'Отменить заявку?'}</strong><p>\${issue?'Клиент увидит статус «Выдано» и сообщение в кабинете. Реальная подписка не активируется.':'Статус изменится на «Отменена». Вернуть заявку в работу будет нельзя.'}</p></div><div class="modal-foot">\${button('hide','Назад','btn outline')}\${button('confirm',issue?'Подтвердить выдачу':'Подтвердить отмену',issue?'btn accent':'btn bad')}</div>\`;
- $('.modal-foot').hidden=true;$('.subtle').hidden=true;area.scrollIntoView({block:'end'})
+ $('.modal-foot').hidden=true;$$('.subtle').forEach(el=>el.hidden=true);area.scrollIntoView({block:'end'})
 }
 async function saveOrder(next){
  const o=ticket(orderId);if(!o)return;const message=$('#public').value.trim(),note=$('#private').value.trim();
@@ -1185,6 +1199,24 @@ async function run(b){
  if(drawer.open&&$('#problem'))$('#problem').hidden=true;
  switch(op){
  case 'create':createOrder();break;
+ case 'remove':{
+  const area=$('#confirm');ack='';area.hidden=false;
+  area.innerHTML=\`<div class="note"><strong>Удалить заявку?</strong><p>Она исчезнет из админки и из кабинета покупателя. Вернуть её будет нельзя.</p></div><div class="modal-foot">\${button('hide','Назад','btn outline')}\${button('removego','Удалить заявку','btn bad')}</div>\`;
+  $('.modal-foot').hidden=true;$$('.subtle').forEach(el=>el.hidden=true);area.scrollIntoView({block:'end'});break
+ }
+ case 'wipe':{
+  const list=filtered(),all=list.length===data.orders.length;if(!list.length)break;
+  pop('Удаление заявок',\`<div class="note"><strong>\${all?'Удалить все заявки':'Удалить заявки из списка'}: \${list.length}?</strong><p>Они исчезнут из админки и из кабинетов покупателей. Вернуть их будет нельзя. Если нужна копия, сначала скачайте CSV.</p></div>\${all?'':'<p class="hint">Удаляются только заявки, которые сейчас показаны в списке с учётом поиска и фильтров.</p>'}<div class="modal-foot">\${button('close','Отмена','btn outline')}\${button('wipego','Удалить заявки: '+list.length,'btn bad')}</div>\`);break
+ }
+ case 'removego':case 'wipego':{
+  const ids=op==='removego'?[orderId]:filtered().map(o=>o.id);
+  saving=true;b.disabled=true;
+  try{
+   let gone=0;
+   for(let i=0;i<ids.length;i+=200){const out=await query('admin/delete',{ids:ids.slice(i,i+200)});data=out;gone+=out.removed||0}
+   updateCounter();drawer.close();if(op==='wipego')resetList();render();toast(gone===1?'Заявка удалена':'Удалено заявок: '+gone)
+  }finally{saving=false;b.disabled=false}break
+ }
  case 'tgfind':await loadTg();break;
  case 'tgpick':b.disabled=true;try{tgInfo=await ask('admin/telegram',{chat:id});tgBox();toast('Беседа подключена, в неё отправлено сообщение')}finally{b.disabled=false}break;
  case 'tgtest':b.disabled=true;try{tgInfo=await ask('admin/telegram',{test:true});toast('Проверочное сообщение отправлено')}finally{b.disabled=false}break;
@@ -1214,7 +1246,7 @@ async function run(b){
  case 'csv':download();break;
  case 'issue':confirmOrder('issued');break;
  case 'cancel':confirmOrder('cancelled');break;
- case 'hide':$('#confirm').hidden=true;$('.modal-foot').hidden=false;$('.subtle').hidden=false;if(ack==='issued'&&$('#public').value===deliveryText)$('#public').value=ticket(orderId).message;ack='';break;
+ case 'hide':$('#confirm').hidden=true;$('.modal-foot').hidden=false;$$('.subtle').forEach(el=>el.hidden=false);if(ack==='issued'&&$('#public').value===deliveryText)$('#public').value=ticket(orderId).message;ack='';break;
  case 'resolve':drawer.close();await reload(true);if(ticket(orderId))openOrder(orderId);break;
  case 'confirm':case 'save':case 'start':case 'sendOrder':{
   saving=true;b.disabled=true;

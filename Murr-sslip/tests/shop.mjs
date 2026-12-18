@@ -103,6 +103,15 @@ try{
  assert.equal((await owner('/api/admin/support?thread='+moved.thread)).buyer.contact,'@ivan_tg');
  await de('/api/account/profile',401,{name:'',contact:''});
 
+ // The owner removes an order for good. It leaves the buyer's cabinet too. Nobody else may do it.
+ await de('/api/admin/delete',401,{ids:[eur.id]});
+ await owner('/api/admin/delete',400,{ids:[]});
+ await owner('/api/admin/delete',400,{ids:['not-an-id']});
+ const cleared=await owner('/api/admin/delete',200,{ids:[eur.id,randomUUID()]});
+ assert.equal(cleared.removed,1);assert(!cleared.orders.some(item=>item.id===eur.id));assert.equal(cleared.orders.length,2);
+ assert.equal((await de('/api/me')).orders.length,0);
+ assert.equal((await owner('/api/admin/delete',200,{ids:[eur.id]})).removed,0);
+
  // The owner moves the order along. The buyer sees every step for the receipt.
  const work=(await owner('/api/admin/order',200,{id:rub.id,status:'working',updated:rub.updated,note:'',message:''})).orders.find(item=>item.id===rub.id);
  await owner('/api/admin/order',200,{id:rub.id,status:'issued',updated:work.updated,note:'',message:'Готово'});

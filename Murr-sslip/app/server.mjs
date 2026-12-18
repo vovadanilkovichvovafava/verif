@@ -303,6 +303,7 @@ async function handle(req,res){
  if(shop)headers.set('x-murr-currency',shop.currencyFor(req.headers['cf-ipcountry']));
  for(const name of ['origin','content-type','sec-fetch-site'])if(req.headers[name])headers.set(name,req.headers[name]);
  const response=await worker.fetch(new Request(url,{method,headers,body}),env);
+ if(auth&&path==='/api/admin/delete'&&response.status===200){let count=0;try{count=JSON.parse(body.toString('utf8')).ids.length}catch{}note('owner-deleted-orders',req,'requested='+count)}
  const type=response.headers.get('content-type')||'text/plain; charset=utf-8';
  send(res,response.status,Buffer.from(await response.arrayBuffer()),type,cookies.length?{'Set-Cookie':cookies}:{});
 }
