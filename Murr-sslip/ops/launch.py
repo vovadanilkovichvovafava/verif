@@ -19,7 +19,7 @@ def remote(command,body=b"",quiet=False):
     return subprocess.run([*SSH,command],input=body,stdout=subprocess.PIPE if quiet else None,check=True).stdout
 
 def bundle():
-    files=["ops/install.py","app/server.mjs","app/worker.mjs","app/shop.mjs","app/login.html",
+    files=["ops/install.py","app/server.mjs","app/worker.mjs","app/shop.mjs","app/assistant.mjs","app/login.html",
            "app/migrations/0000_cabinet.sql","app/migrations/0001_management.sql","app/migrations/0002_shop.sql"]
     buff=io.BytesIO()
     with tarfile.open(fileobj=buff,mode="w:gz") as archive:

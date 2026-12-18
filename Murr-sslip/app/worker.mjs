@@ -6,6 +6,8 @@ const plans=[
  ['ts','claude','Claude Team Standard',25,'Для совместной работы команды','От 2 до 150 участников','Общее управление оплатой','Единый вход (SSO)'],
  ['tp','claude','Claude Team Premium',125,'Для команд с высокой нагрузкой','От 2 до 150 участников','Лимит в 5 раз выше Standard','Общее управление оплатой и SSO'],
 ].map(([id,brand,name,price,note,...features])=>({id,brand,name,price,note,features,min:id[0]==='t'?2:1,max:id[0]==='t'?150:1}));
+// The support assistant describes the same catalog to buyers.
+export const planList=plans;
 
 // Serve only through server.mjs which authenticates sessions and constructs both identity headers.
 function murrPrincipal(request) {
@@ -534,6 +536,8 @@ footer .mail{color:var(--ink);font-weight:500;text-decoration:underline;text-und
 .chat{display:flex;flex-direction:column;gap:8px;min-height:160px;max-height:46dvh;overflow-y:auto;padding:4px 2px 10px;overscroll-behavior:contain}
 .msg{max-width:84%;padding:10px 14px;border-radius:16px;background:var(--soft);align-self:flex-start}
 .msg.mine{align-self:flex-end;background:#f9e4d8}
+.msg .bot{display:block;font-size:.74rem;font-weight:560;color:var(--muted);margin-bottom:3px}
+#typing{margin:0 2px 6px;font-style:italic}
 .msg p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
 .msg time{display:block;font-size:.75rem;color:var(--muted);margin-top:3px}
 @media(max-width:780px){.cur{height:38px;padding:0 2px 0 8px}.help{right:14px;bottom:14px;width:50px;padding:0;justify-content:center}.help span{display:none}}
@@ -588,7 +592,7 @@ function logo(b){
 }
 const waves=b=>\`<svg class="waves" viewBox="0 0 240 127" fill="none" stroke="currentColor" stroke-width=".92" aria-hidden="true">\${Array.from({length:25},(_,i)=>\`<path d="\${b==='cp'||b==='ts'?\`M\${10+i*5} -4Q\${13+i*5} \${48+i} \${95+i*2} \${40-i*.8}T250 \${124-i*4}\`:b==='cm'||b==='tp'?\`M\${18+i*6} -4C\${72+i*3} \${87-i*.9} \${163+i*1.6} \${0-i*2.8} 250 \${121-i*3.1}\`:\`M\${40+i*3} -5C\${114+i*5.2} \${87-i*2} \${120+i*4} \${-42+i*.75} 253 \${111-i*4.4}\`}"/>\`).join('')}</svg>\`;
 const d=$('#modal'), box=$('#panel'), show=(v,c)=>c==='RUB'?v.toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽':(c==='EUR'?'€':'$')+v.toLocaleString('ru-RU',{minimumFractionDigits:v%1?2:0,maximumFractionDigits:2}), cur=()=>chosen&&fx.rates[chosen]?chosen:fx.currency, unit=(n,c=cur())=>{const cents=Math.round(n*100);return (c==='RUB'?Math.round(cents*fx.rates.RUB/100)*100:c==='EUR'?Math.round(cents*fx.rates.EUR):cents)/100}, fmt=(n,q=1)=>show(Math.round(unit(n)*100)*q/100,cur()), shownSum=arr=>arr.reduce((s,j)=>s+Math.round(unit(get(j.id).price)*100)*j.qty,0)/100, esc=s=>String(s).replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c])), get=id=>plans.find(p=>p.id===id), sum=arr=>arr.reduce((s,j)=>s+Math.round(get(j.id).price*100)*j.qty,0)/100;
-let fx={currency:'USD',rates:{USD:1}},chosen='',chat={messages:[],unread:0},idle=0;
+let fx={currency:'USD',rates:{USD:1}},chosen='',chat={messages:[],unread:0},idle=0,awaited=0;
 try{chosen=localStorage.getItem('murr-currency')||''}catch{}
 let me=null,branch='all',sort=0,expanded=false,mode='',itemId='',duo=['cp','cm'],pay='sbp',working=false,pending='',fbusy=false,toastTimer,ref=null;
 let cart=[];
@@ -679,14 +683,24 @@ function receipt(id){
  const c=o.currency||'USD';
  panel('receipt','Чек № '+num(o),\`<div class="receipt"><div class="pair"><b class="shop">Murr</b><span class="pill \${o.status}">\${statusName[o.status]}</span></div><dl><div><dt>Дата заказа</dt><dd>\${when(o.created)}</dd></div><div><dt>Покупатель</dt><dd>\${esc(me.account?me.account.login:me.email)}</dd></div><div><dt>Способ оплаты</dt><dd>\${o.method==='card'?'Банковская карта':'СБП'}</dd></div></dl>\${o.items.map(it=>\`<div class="row"><div class="sp"><b>\${esc(it.name)}</b><small>\${it.qty} × \${show(it.shown??it.price,c)}</small></div><b>\${paid(o,it)}</b></div>\`).join('')}<div class="total">Итого<b>\${show(o.shown??o.total,c)}</b></div><div class="pair sub"><span>В расчётной валюте</span><span>\${o.total.toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})} USDT</span></div><h3>Выдача</h3>\${steps(o)}\${o.message?\`<div class="delivery"><strong>Сообщение магазина</strong><p>\${esc(o.message)}</p></div>\`:''}<div class="pair sub"><span>Вопросы по заказу</span><a class="plainlink" href="mailto:support@murr.ac">support@murr.ac</a></div><p class="note">Тестовый заказ. Деньги не списывались, подписка не активировалась.</p></div><button class="btn dark full noprint" data-a="print">Распечатать или сохранить в PDF</button><button class="btn full noprint" data-a="user">К заказам</button>\`,'side')
 }
-const thread=()=>chat.messages.map(m=>\`<div class="msg \${m.author==='user'?'mine':'theirs'}"><p>\${esc(m.body)}</p><time>\${when(m.created)}</time></div>\`).join('')||\`<p class="hint">Напишите нам. Ответ появится в этом окне.</p>\`;
+const thread=()=>chat.messages.map(m=>\`<div class="msg \${m.author==='user'?'mine':'theirs'}">\${m.bot?'<span class="bot">Автоматический помощник</span>':''}<p>\${esc(m.body)}</p><time>\${when(m.created)}</time></div>\`).join('')||\`<p class="hint">Напишите нам. Ответ появится в этом окне.</p>\`;
 function redraw(){const list=$('#chat');if(list){list.innerHTML=thread();list.scrollTop=list.scrollHeight}}
 async function support(){
  chat=await ask('support?open=1');helpBadge(0);
- panel('support','Поддержка',\`<div class="chat" id="chat"></div><label class="fld"><span>Сообщение</span><textarea id="chatbox" rows="3" maxlength="1000" placeholder="Опишите вопрос"></textarea></label><button class="btn accent full" data-a="sendmsg">Отправить</button><p class="hint">Можно написать и на почту <a class="plainlink" href="mailto:support@murr.ac">support@murr.ac</a>.</p>\${me.account||me.admin?'':'<p class="hint">Переписка привязана к этому браузеру. Создайте аккаунт в профиле, чтобы не потерять её.</p>'}\`,'side');
+ panel('support','Поддержка',\`<div class="chat" id="chat"></div><p class="hint" id="typing" hidden>Помощник печатает…</p><label class="fld"><span>Сообщение</span><textarea id="chatbox" rows="3" maxlength="1000" placeholder="Опишите вопрос"></textarea></label><button class="btn accent full" data-a="sendmsg">Отправить</button><p class="hint">Можно написать и на почту <a class="plainlink" href="mailto:support@murr.ac">support@murr.ac</a>.</p>\${chat.assistant?'<p class="hint">Сначала отвечает автоматический помощник. Сложные вопросы он передаёт оператору.</p>':''}\${me.account||me.admin?'':'<p class="hint">Переписка привязана к этому браузеру. Создайте аккаунт в профиле, чтобы не потерять её.</p>'}\`,'side');
  redraw()
 }
-async function say(){const el=$('#chatbox'),body=el.value.trim();if(!body)return;chat=await ask('support',{body});el.value='';redraw()}
+async function say(){const el=$('#chatbox'),body=el.value.trim();if(!body)return;chat=await ask('support',{body});el.value='';redraw();if(chat.assistant)expectReply()}
+// After a buyer writes, the assistant needs a few seconds. Look for its reply often, then fall back to the slow poll.
+async function expectReply(){
+ const mine=++awaited,had=chat.messages.length,line=()=>$('#typing');
+ if(line())line().hidden=false;
+ for(let i=0;i<12&&mine===awaited&&d.open&&mode==='support';i++){
+  await new Promise(resolve=>setTimeout(resolve,2500));
+  try{const fresh=await ask('support?open=1');if(fresh.messages.length>had){chat=fresh;redraw();break}}catch{}
+ }
+ if(mine===awaited&&line())line().hidden=true
+}
 setInterval(async()=>{
  if(document.hidden||!me||me.admin||working)return;
  const open=d.open&&mode==='support';
@@ -760,7 +774,7 @@ async function run(btn){
   actionsBusy(true);try{await ask('account/password',{current,next});account('profile');flash('Пароль изменён. На других устройствах нужно войти заново.')}finally{actionsBusy(false)}break
  }
  case 'sources':panel(a,'О тарифах',\`<p class="text">Murr — независимая витрина Claude. Пробные заказы не требуют оплаты и не активируют подписку. Цены для демонстрации задаёт администратор магазина.</p>\${link(companies.claude.site,'Тарифы на сайте Anthropic','btn dark full')}\`);break;
- case 'privacy':panel(a,'Данные и конфиденциальность',\`<p class="text">Данные хранятся на сервере магазина. Без аккаунта кабинет привязан к этому браузеру через cookie. К кабинету относятся избранные тарифы, пробные заказы с составом, суммой, валютой, датой, статусом и способом оплаты, а также переписка с поддержкой.</p><p class="text">Если вы создали аккаунт, магазин хранит логин, имя и контакт из профиля. Пароль хранится только в виде хеша. Валюта цен определяется по стране, из которой открыт сайт, и её можно сменить в шапке.</p><p class="text">По вопросам о данных и заказах пишите на <a class="plainlink" href="mailto:support@murr.ac">support@murr.ac</a>.</p><p class="text">Содержимое корзины хранится в текущей вкладке. Удалять позиции и отменять пробные заказы можно в кабинете и корзине. Отменённые заказы остаются в истории.</p><p class="text">Магазин не запрашивает реквизиты карт и данные для входа в Claude. Ссылки на Anthropic открываются в отдельной вкладке.</p>\`);break;
+ case 'privacy':panel(a,'Данные и конфиденциальность',\`<p class="text">Данные хранятся на сервере магазина. Без аккаунта кабинет привязан к этому браузеру через cookie. К кабинету относятся избранные тарифы, пробные заказы с составом, суммой, валютой, датой, статусом и способом оплаты, а также переписка с поддержкой. На сообщения в чате может отвечать автоматический помощник. Для этого текст переписки и сведения о ваших заказах передаются внешнему сервису обработки текста.</p><p class="text">Если вы создали аккаунт, магазин хранит логин, имя и контакт из профиля. Пароль хранится только в виде хеша. Валюта цен определяется по стране, из которой открыт сайт, и её можно сменить в шапке.</p><p class="text">По вопросам о данных и заказах пишите на <a class="plainlink" href="mailto:support@murr.ac">support@murr.ac</a>.</p><p class="text">Содержимое корзины хранится в текущей вкладке. Удалять позиции и отменять пробные заказы можно в кабинете и корзине. Отменённые заказы остаются в истории.</p><p class="text">Магазин не запрашивает реквизиты карт и данные для входа в Claude. Ссылки на Anthropic открываются в отдельной вкладке.</p>\`);break;
  }
 }
 document.addEventListener('click',e=>{
@@ -883,6 +897,12 @@ aside{background:#f0eee7;border-right:1px solid #e0ddd3;position:sticky;top:0;he
 .temp{font:600 1.15rem/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;user-select:all;overflow-wrap:anywhere}
 #drawer .chat{max-height:44dvh;margin:14px 0 4px}
 @media(max-width:900px){.fx-grid{grid-template-columns:1fr}}
+.ai-form{padding:0 24px 20px}
+.ai-form .field{margin:0 0 12px}
+.ai-form textarea{width:100%;border:1px solid #d4d0c6;background:#fff;resize:vertical}
+.ai-foot{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.ai-foot .btn{min-height:43px;padding:10px 18px;font-size:.9rem}
+.ai-foot .footnote{margin:0;flex:1;min-width:220px}
 `],
   "/admin.js":["text/javascript", `'use strict';
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
@@ -1021,10 +1041,18 @@ async function loadThreads(){
   if(drawer.open&&$('#talk')&&talk){const fresh=await ask('admin/support?thread='+encodeURIComponent(talk.thread));if(fresh.messages.length!==talk.messages.length&&$('#talk')){talk=fresh;$('#talk').innerHTML=talkBody();$('#talk').scrollTop=$('#talk').scrollHeight}}
  }catch(e){if(view==='support'&&!drawer.open&&ready)toast(e.message)}
 }
-function desk(){
- root.innerHTML=\`<div class="box"><div class="box-title"><div><h2>Обращения</h2><p class="box-sub">Сообщения из окна поддержки на витрине. Последние идут первыми.</p></div></div>\${threads.map(t=>\`<button class="log" data-op="thread" data-id="\${escapeHTML(t.thread)}"><span class="chip \${t.unread?'new':t.author==='staff'?'issued':'working'}"><i></i>\${t.unread?'Новое · '+t.unread:t.author==='staff'?'Отвечено':'Прочитано'}</span><div><b>\${escapeHTML(t.label)}</b><small>\${escapeHTML(t.last.slice(0,140))}</small></div><time>\${stamp(t.created)}</time></button>\`).join('')||\`<div class="blank">\${letter}<h2>Обращений пока нет</h2><p>Здесь появятся сообщения покупателей из окна поддержки.</p></div>\`}</div>\`
+let aiInfo=null;
+function aiBox(){
+ const el=$('#aibox');if(!el)return;const a=aiInfo;
+ if(!a){el.innerHTML=\`<div class="box-title"><div><h2>Автоответчик</h2><p class="box-sub">Загружаем настройки…</p></div></div>\`;return}
+ el.innerHTML=\`<div class="box-title"><div><h2>Автоответчик</h2><p class="box-sub">\${a.configured?\`Модель \${escapeHTML(a.model)}. Ответов за сутки: \${a.today} из \${a.dailyLimit}.\`:'Ключ OpenRouter не задан. На обращения отвечаете только вы.'}</p></div>\${a.configured?\`<label class="switch"><input type="checkbox" id="aion" aria-label="Автоответчик" \${a.enabled?'checked':''}><span>\${a.enabled?'Включён':'Выключен'}</span></label>\`:''}</div>\${a.configured?\`<form id="aiform" class="ai-form"><label class="field"><span>Сведения для помощника</span><textarea id="ainotes" rows="5" maxlength="4000">\${escapeHTML(a.notes)}</textarea><small>Условия, сроки, способы оплаты и всё, что покупателю можно сообщать. На вопросы, которых здесь нет, помощник не отвечает сам и передаёт их вам.</small></label><div class="ai-foot"><button class="btn dark">Сохранить</button><span class="footnote">Помощник отвечает первым. Когда вы пишете в переписке, он полчаса в неё не вмешивается.</span></div></form>\`:\`<p class="footnote fx-note">Чтобы включить, задайте на платформе переменную OPENROUTER_API_KEY и перезапустите приложение.</p>\`}\`
 }
-const talkBody=()=>talk.messages.map(m=>\`<div class="msg \${m.author==='staff'?'mine':'theirs'}"><p>\${escapeHTML(m.body)}</p><time>\${stamp(m.created)}</time></div>\`).join('');
+async function loadAi(){try{aiInfo=await ask('admin/assistant');aiBox()}catch(e){const el=$('#aibox .box-sub');if(el)el.textContent=e.message}}
+function desk(){
+ if(!$('#threadbox')){root.innerHTML=\`<div class="box" id="aibox"></div><div id="threadbox"></div>\`;aiBox();loadAi()}
+ $('#threadbox').innerHTML=\`<div class="box"><div class="box-title"><div><h2>Обращения</h2><p class="box-sub">Сообщения из окна поддержки на витрине. Последние идут первыми.</p></div></div>\${threads.map(t=>\`<button class="log" data-op="thread" data-id="\${escapeHTML(t.thread)}"><span class="chip \${t.unread?'new':t.author==='staff'?'issued':'working'}"><i></i>\${t.unread?'Новое · '+t.unread:t.bot?'Автоответ':t.author==='staff'?'Отвечено':'Прочитано'}</span><div><b>\${escapeHTML(t.label)}</b><small>\${escapeHTML(t.last.slice(0,140))}</small></div><time>\${stamp(t.created)}</time></button>\`).join('')||\`<div class="blank">\${letter}<h2>Обращений пока нет</h2><p>Здесь появятся сообщения покупателей из окна поддержки.</p></div>\`}</div>\`
+}
+const talkBody=()=>talk.messages.map(m=>\`<div class="msg \${m.author==='staff'?'mine':'theirs'}">\${m.bot?'<span class="bot">Автоответ</span>':''}<p>\${escapeHTML(m.body)}</p><time>\${stamp(m.created)}</time></div>\`).join('');
 function openThread(stay){
  const b=talk.buyer,name=b?b.login:threads.find(t=>t.thread===talk.thread)?.label||'Покупатель';
  pop(escapeHTML(name),\`\${b?\`<div class="info"><div class="p-head">\${ic('user')}<span>\${escapeHTML(b.name||b.login)}\${b.contact?' · '+escapeHTML(b.contact):''}</span></div></div>\`:'<p class="hint">Гость без аккаунта. Ответ он увидит в том же браузере, с которого писал.</p>'}<div class="chat" id="talk">\${talkBody()}</div>\${field('Ответ','reply','',1000)}\${button('reply','Отправить','btn accent full')}\`,stay);
@@ -1178,8 +1206,8 @@ document.addEventListener('input',e=>{const el=e.target;
  if(el.closest('.price-row'))dirty(el.closest('.price-row'));
  if(el.id==='seats')updateNew(false)
 });
-document.addEventListener('change',e=>{const el=e.target;if(el.id==='status'||el.id==='plan'){status=$('#status').value;plan=$('#plan').value;page=1;inbox()}if(el.id==='newPlan')updateNew(true)});
-document.addEventListener('submit',e=>{if(e.target.matches('.price-row')){e.preventDefault();savePrice(e.target).catch(showError)}if(e.target.id==='fxform'){e.preventDefault();saveFx().catch(err=>{const el=$('#fxerr');if(el){el.textContent=err.message;el.hidden=false}})}});
+document.addEventListener('change',e=>{const el=e.target;if(el.id==='aion'){ask('admin/assistant',{enabled:el.checked}).then(out=>{aiInfo=out;aiBox();toast(out.enabled?'Автоответчик включён':'Автоответчик выключен')}).catch(err=>{showError(err);aiBox()});return}if(el.id==='status'||el.id==='plan'){status=$('#status').value;plan=$('#plan').value;page=1;inbox()}if(el.id==='newPlan')updateNew(true)});
+document.addEventListener('submit',e=>{if(e.target.matches('.price-row')){e.preventDefault();savePrice(e.target).catch(showError)}if(e.target.id==='fxform'){e.preventDefault();saveFx().catch(err=>{const el=$('#fxerr');if(el){el.textContent=err.message;el.hidden=false}})}if(e.target.id==='aiform'){e.preventDefault();ask('admin/assistant',{notes:$('#ainotes').value}).then(out=>{aiInfo=out;aiBox();toast('Сведения сохранены')}).catch(showError)}});
 drawer.addEventListener('cancel',e=>{if(saving)e.preventDefault()});
 window.addEventListener('hashchange',()=>{if(drawer.open)drawer.close();render();window.scrollTo(0,0)});
 const poll=()=>{if(document.hidden)return;if(ready)loadThreads();if(!drawer.open&&!saving&&!$$('.price-row.dirty').length&&document.activeElement?.id!=='markup')reload()};

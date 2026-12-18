@@ -4,8 +4,9 @@ import {readFileSync,writeFileSync,mkdirSync,renameSync} from 'node:fs';
 import {randomBytes,timingSafeEqual,scrypt,createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 import {join} from 'node:path';
-import worker from './worker.mjs';
+import worker,{planList} from './worker.mjs';
 import {createShop} from './shop.mjs';
+import {createAssistant} from './assistant.mjs';
 
 process.umask(0o077);
 // PUBLIC_ORIGIN is the only address the site answers on. Outside the local test address it must be HTTPS.
@@ -106,8 +107,14 @@ const guestName=(local?'':'__Host-')+'murr-guest';
 // Lax, so a visitor who follows a link from another site keeps the same cabinet. Writes still require the site's own Origin.
 const guestCookie=value=>guestName+'='+value+'; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000'+(local?'':'; Secure');
 // Accounts, the support chat and currency rates exist only on the public storefront.
-const shop=open?createShop({DB,secure:!local,fixed:process.env.MURR_FX_FIXED||'',log:line=>console.log('[security] '+line)}):null;
-if(shop){await shop.start();env.FX=shop.fx}
+// The support assistant answers through OpenRouter. Its key is read once and never kept in the environment.
+const helperKey=process.env.OPENROUTER_API_KEY||'';
+delete process.env.OPENROUTER_API_KEY;
+const assistant=open?createAssistant({DB,key:helperKey,plans:planList,
+ model:process.env.OPENROUTER_MODEL||'qwen/qwen3-235b-a22b-2507',base:process.env.OPENROUTER_URL||'https://openrouter.ai/api/v1',
+ dailyLimit:Number(process.env.SUPPORT_AI_DAILY_LIMIT)||1000,log:line=>console.log('[assistant] '+line)}):null;
+const shop=open?createShop({DB,secure:!local,fixed:process.env.MURR_FX_FIXED||'',log:line=>console.log('[security] '+line),assistant}):null;
+if(shop){await assistant.start();await shop.start();env.FX=shop.fx}
 // One visitor is the address Cloudflare reports, or else the last proxy hop. An IPv6 visitor is their whole /64,
 // because a single host can use any address inside it.
 function bucket(address){

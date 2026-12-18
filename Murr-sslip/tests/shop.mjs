@@ -11,7 +11,7 @@ import {once} from 'node:events';
 const dir=mkdtempSync(tmpdir()+'/murr-shop-');
 const origin='http://127.0.0.1:14770',password=randomUUID();
 const env={...process.env,PUBLIC_ORIGIN:origin,PORT:'14770',DATA_DIR:dir,MURR_PASSWORD:password,MURR_STOREFRONT:'public',MURR_FX_FIXED:'EUR=0.9,RUB=90.5'};
-delete env.DATABASE_URL;
+delete env.DATABASE_URL;delete env.OPENROUTER_API_KEY;
 if(process.env.TEST_DATABASE_URL)env.DATABASE_URL=process.env.TEST_DATABASE_URL;
 let server;
 const start=async()=>{
@@ -59,7 +59,9 @@ try{
 
  // Support chat: a guest writes, the owner answers, the guest sees an unread reply.
  await ru('/api/support',400,{body:'   '});
- assert.equal((await ru('/api/support',200,{body:'Здравствуйте!\nКогда выдадут заказ?'})).messages.length,1);
+ const hello=await ru('/api/support',200,{body:'Здравствуйте!\nКогда выдадут заказ?'});
+ assert.equal(hello.messages.length,1);assert.equal(hello.assistant,false);
+ assert.equal((await owner('/api/admin/assistant')).configured,false);
  await ru('/api/admin/support',401);
  const threads=(await owner('/api/admin/support')).threads;
  assert.equal(threads.length,1);assert.match(threads[0].label,/^Гость [a-f0-9]{6}$/);assert.equal(threads[0].unread,1);

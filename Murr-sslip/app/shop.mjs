@@ -23,7 +23,7 @@ const RESERVED=new Set(['admin','administrator','murr','support','root','owner',
 const MONTH=30*24*3600*1000,TEN=600000,HOUR=3600000,DAY=24*HOUR;
 const sane={EUR:[0.3,3],RUB:[20,1000]};
 const paths=new Set(['/api/account/register','/api/account/login','/api/account/logout','/api/account/profile',
-  '/api/account/password','/api/support','/api/admin/support','/api/admin/fx','/api/admin/users']);
+  '/api/account/password','/api/support','/api/admin/support','/api/admin/fx','/api/admin/users','/api/admin/assistant']);
 
 const ok=(body,cookies=[])=>({status:200,body,cookies});
 const fail=(status,error)=>({status,body:{error},cookies:[]});
@@ -35,7 +35,7 @@ const text=(value,limit,multiline=false)=>{
   return clean;
 };
 
-export function createShop({DB,secure,fixed='',log=()=>{}}){
+export function createShop({DB,secure,fixed='',log=()=>{},assistant=null}){
   const q=(sql,...args)=>args.length?DB.prepare(sql).bind(...args):DB.prepare(sql);
   const run=(...statements)=>DB.batch(statements);
   const cookieName=(secure?'__Host-':'')+'murr-user';
@@ -208,13 +208,16 @@ export function createShop({DB,secure,fixed='',log=()=>{}}){
   const thread=async(id,read)=>{
     const statements=[];
     if(read)statements.push(q('UPDATE murr_messages SET seen=1 WHERE thread=? AND author=? AND seen=0',id,read));
-    statements.push(q('SELECT seq,author,body,created,seen FROM murr_messages WHERE thread=? ORDER BY seq DESC LIMIT 200',id));
+    statements.push(q('SELECT seq,author,label,body,created,seen FROM murr_messages WHERE thread=? ORDER BY seq DESC LIMIT 200',id));
     const rows=(await run(...statements)).at(-1).results.reverse();
-    return rows.map(row=>({id:Number(row.seq),author:row.author,body:row.body,created:row.created,seen:Number(row.seen)===1}));
+    // bot marks a reply written by the automatic assistant rather than by a person from the shop.
+    return rows.map(row=>({id:Number(row.seq),author:row.author,bot:row.author==='staff'&&row.label==='bot',body:row.body,created:row.created,seen:Number(row.seen)===1}));
   };
 
   async function support(ctx,body){
     const id=ctx.uid;
+    // The assistant answers buyers. The owner testing the chat from the storefront gets no automatic reply.
+    const helper=!!assistant&&assistant.active()&&!ctx.owner;
     if(!ctx.read){
       const message=text(body.body,1000,true);
       if(!message)return fail(400,'Напишите сообщение до 1000 знаков.');
@@ -231,23 +234,24 @@ export function createShop({DB,secure,fixed='',log=()=>{}}){
       }
       const label=ctx.owner?'Администратор':ctx.user?ctx.user.login:'Гость '+id.slice(-6);
       await run(q("INSERT INTO murr_messages (thread,author,label,body,created) VALUES (?,'user',?,?,?)",id,label,message,new Date().toISOString()));
+      if(helper)assistant.wake(id);
     }
     // Reading marks the shop's replies as seen only for the site's own page, never for a link followed from elsewhere.
     const from=ctx.req.headers['sec-fetch-site'];
     const opened=!ctx.read||(ctx.url.searchParams.get('open')==='1'&&(!from||from==='same-origin'));
     const messages=await thread(id,opened?'staff':'');
-    return ok({messages,unread:messages.filter(item=>item.author==='staff'&&!item.seen).length});
+    return ok({messages,unread:messages.filter(item=>item.author==='staff'&&!item.seen).length,assistant:helper});
   }
 
   async function desk(ctx,body){
     if(!ctx.owner)return fail(401,'Войдите в Murr ещё раз.');
     const id=ctx.read?ctx.url.searchParams.get('thread'):body.thread;
     if(id===null||id===undefined){
-      const [list]=await run(q('SELECT m.thread,m.body,m.created,m.author,'+
+      const [list]=await run(q('SELECT m.thread,m.body,m.created,m.author,m.label AS tag,'+
         "(SELECT COUNT(*) FROM murr_messages u WHERE u.thread=m.thread AND u.author='user' AND u.seen=0) AS unread,"+
         "(SELECT l.label FROM murr_messages l WHERE l.thread=m.thread AND l.author='user' ORDER BY l.seq DESC LIMIT 1) AS label "+
         'FROM murr_messages m WHERE m.seq IN (SELECT MAX(seq) FROM murr_messages GROUP BY thread) ORDER BY m.seq DESC LIMIT 200'));
-      return ok({threads:list.results.map(row=>({thread:row.thread,last:row.body,created:row.created,author:row.author,
+      return ok({threads:list.results.map(row=>({thread:row.thread,last:row.body,created:row.created,author:row.author,bot:row.author==='staff'&&row.tag==='bot',
         unread:Number(row.unread),label:row.label||'Покупатель'}))});
     }
     if(typeof id!=='string'||!/^(guest|user)-[a-f0-9]{32}$|^murr-owner$/.test(id))return fail(400,'Переписка не найдена.');
@@ -339,6 +343,19 @@ export function createShop({DB,secure,fixed='',log=()=>{}}){
     return ok({markup,source:now?.source||'',updated:now?.at||null,pinned:!!pinned,market:now?{EUR:now.EUR,RUB:now.RUB}:null,rates:fx().rates});
   }
 
+  async function helperSettings(ctx,body){
+    if(!ctx.owner)return fail(401,'Войдите в Murr ещё раз.');
+    if(!assistant)return fail(404,'Автоответчик недоступен.');
+    if(ctx.read)return ok(await assistant.state());
+    const change={};
+    if(body.enabled!==undefined){if(typeof body.enabled!=='boolean')return fail(400,'Укажите, включён ли автоответчик.');change.enabled=body.enabled}
+    if(body.notes!==undefined){
+      if(typeof body.notes!=='string'||body.notes.length>4000)return fail(400,'Сведения для помощника: до 4000 знаков.');
+      change.notes=body.notes;
+    }
+    return ok(await assistant.configure(change));
+  }
+
   async function handle(ctx){
     const {path,method}=ctx;
     let body={};
@@ -353,6 +370,7 @@ export function createShop({DB,secure,fixed='',log=()=>{}}){
       if(path==='/api/admin/support')return await desk(ctx,body);
       if(path==='/api/admin/fx')return await rates(ctx,body);
       if(path==='/api/admin/users')return await users(ctx,body);
+      if(path==='/api/admin/assistant')return await helperSettings(ctx,body);
       if(ctx.read)return fail(405,'Метод не поддерживается.');
       if(path==='/api/account/register')return await register(ctx,body);
       if(path==='/api/account/login')return await signIn(ctx,body);

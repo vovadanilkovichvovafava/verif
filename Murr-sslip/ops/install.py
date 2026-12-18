@@ -74,11 +74,11 @@ def manifest(root):
         require(not p.is_symlink(), "Ссылки в app не разрешены.")
         if rel == "migrations" and p.is_dir():
             continue
-        require(p.is_file() and (rel in ("server.mjs", "worker.mjs", "shop.mjs", "login.html") or
+        require(p.is_file() and (rel in ("server.mjs", "worker.mjs", "shop.mjs", "assistant.mjs", "login.html") or
                 re.fullmatch(r"migrations/[0-9]+_[a-zA-Z0-9_-]+\.sql", rel)),
                 "В каталоге app обнаружены посторонние файлы.")
         entries[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
-    require({"server.mjs", "worker.mjs", "shop.mjs", "login.html", "migrations/0000_cabinet.sql",
+    require({"server.mjs", "worker.mjs", "shop.mjs", "assistant.mjs", "login.html", "migrations/0000_cabinet.sql",
              "migrations/0001_management.sql", "migrations/0002_shop.sql"}.issubset(entries),
             "Неполная сборка Murr.")
     return hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
