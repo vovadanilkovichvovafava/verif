@@ -5,6 +5,7 @@ import {randomBytes,timingSafeEqual,scrypt,createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 import {join} from 'node:path';
 import worker from './worker.mjs';
+import {createShop} from './shop.mjs';
 
 process.umask(0o077);
 // PUBLIC_ORIGIN is the only address the site answers on. Outside the local test address it must be HTTPS.
@@ -70,7 +71,7 @@ if(databaseUrl){
   const {DatabaseSync}=await import('node:sqlite');
   const db=new DatabaseSync(join(data,'murr.sqlite'));
   db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;');
-  const migrations=['0000_cabinet.sql','0001_management.sql'];
+  const migrations=['0000_cabinet.sql','0001_management.sql','0002_shop.sql'];
   const version=db.prepare('PRAGMA user_version').get().user_version;
   if(version>migrations.length)throw Error('Schema is newer than this version');
   const transaction=fn=>{db.exec('BEGIN IMMEDIATE');try{const result=fn();db.exec('COMMIT');return result}catch(err){db.exec('ROLLBACK');throw err}};
@@ -104,12 +105,16 @@ const open=process.env.MURR_STOREFRONT==='public';
 const guestName=(local?'':'__Host-')+'murr-guest';
 // Lax, so a visitor who follows a link from another site keeps the same cabinet. Writes still require the site's own Origin.
 const guestCookie=value=>guestName+'='+value+'; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000'+(local?'':'; Secure');
+// Accounts, the support chat and currency rates exist only on the public storefront.
+const shop=open?createShop({DB,secure:!local,fixed:process.env.MURR_FX_FIXED||''}):null;
+if(shop){await shop.start();env.FX=shop.fx}
 const writes=new Map();
 let surge={count:0,until:0};
-// Guests may write 30 times per address and 600 times in total per ten minutes.
+const clientOf=req=>String(req.headers['cf-connecting-ip']||(req.headers['x-forwarded-for']||req.socket.remoteAddress||'').split(',').at(-1)).trim().slice(0,64);
+// Visitors may write 30 times per address and 600 times in total per ten minutes.
 function throttled(req){
  const now=Date.now();
- const who=String(req.headers['cf-connecting-ip']||(req.headers['x-forwarded-for']||req.socket.remoteAddress||'').split(',').at(-1)).trim().slice(0,64);
+ const who=clientOf(req);
  if(surge.until<=now)surge={count:0,until:now+600000};
  const known=writes.get(who),record=known&&known.until>now?known:{count:0,until:now+600000};
  if(record.count>=30||surge.count>=600||(!known&&writes.size>=8192))return true;
@@ -178,25 +183,38 @@ async function handle(req,res){
     return redirect(res,destination,cookie(token,maxAge))
    }finally{signing--}
  }
- let uid='murr-owner',email=account,issued='';
+ const json='application/json; charset=utf-8',cookies=[];
+ let uid='murr-owner',email=account,login='',user=null,guest='';
  if(!auth){
-  const json='application/json; charset=utf-8';
   if(read&&['/admin','/admin/'].includes(path))return redirect(res,'/login?next=admin');
   if(read&&path==='/'&&!open)return redirect(res,'/login?next=shop');
   if(!open||path.startsWith('/admin')||path.startsWith('/api/admin'))return send(res,401,JSON.stringify({error:'Войдите в Murr ещё раз.'}),json);
   if(!read&&throttled(req))return send(res,429,JSON.stringify({error:'Слишком много запросов. Попробуйте позже.'}),json);
+  user=await shop.identify(req);
   let token=readCookie(req,guestName);
-  if(!/^[a-f0-9]{64}$/.test(token)){token=randomBytes(32).toString('hex');issued=guestCookie(token)}
-  uid='guest-'+sha(token).slice(0,32);email='guest@murr.invalid';
+  const known=/^[a-f0-9]{64}$/.test(token);
+  if(known)guest='guest-'+sha(token).slice(0,32);
+  if(user){uid=user.uid;login=user.login;email='buyer@murr.invalid'}
+  else{
+   if(!known){token=randomBytes(32).toString('hex');cookies.push(guestCookie(token));guest='guest-'+sha(token).slice(0,32)}
+   uid=guest;email='guest@murr.invalid';
+  }
  }
  if(!read&&!path.startsWith('/api/'))return send(res,405);
  const body=read?undefined:await getBytes(req,16384);
- // Only a valid owner session or a guest cookie issued here can generate the worker identity. No user headers are forwarded.
+ if(shop?.owns(path)){
+  const out=await shop.handle({req,url,path,method,read,body,owner:auth,user,uid,guest,ip:clientOf(req)});
+  const all=[...cookies,...out.cookies];
+  return send(res,out.status,JSON.stringify(out.body),json,all.length?{'Set-Cookie':all}:{});
+ }
+ // Only a valid owner session, a buyer session or a guest cookie issued here can generate the worker identity. No user headers are forwarded.
  const headers=new Headers({'oai-authenticated-user-id':uid,'oai-authenticated-user-email':email});
+ if(login)headers.set('x-murr-login',login);
+ if(shop)headers.set('x-murr-currency',shop.currencyFor(req.headers['cf-ipcountry']));
  for(const name of ['origin','content-type','sec-fetch-site'])if(req.headers[name])headers.set(name,req.headers[name]);
  const response=await worker.fetch(new Request(url,{method,headers,body}),env);
  const type=response.headers.get('content-type')||'text/plain; charset=utf-8';
- send(res,response.status,Buffer.from(await response.arrayBuffer()),type,issued?{'Set-Cookie':issued}:{});
+ send(res,response.status,Buffer.from(await response.arrayBuffer()),type,cookies.length?{'Set-Cookie':cookies}:{});
 }
 const server=createServer({requestTimeout:15000,headersTimeout:12000},(req,res)=>handle(req,res).catch(e=>{
  if(!res.headersSent)send(res,e.message==='limit'?413:500,'Ошибка запроса.');else res.end();

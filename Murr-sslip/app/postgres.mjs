@@ -36,6 +36,38 @@ CREATE TABLE murr_plans (
   price_cents INTEGER NOT NULL CHECK (price_cents BETWEEN 1 AND 9999999),
   available INTEGER NOT NULL CHECK (available IN (0,1))
 );
+`,`
+CREATE TABLE murr_users (
+  id TEXT PRIMARY KEY,
+  login TEXT NOT NULL UNIQUE,
+  salt TEXT NOT NULL,
+  hash TEXT NOT NULL,
+  name TEXT NOT NULL DEFAULT '',
+  contact TEXT NOT NULL DEFAULT '',
+  created TEXT NOT NULL
+);
+CREATE TABLE murr_sessions (
+  token TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  expires BIGINT NOT NULL
+);
+CREATE INDEX murr_sessions_by_user ON murr_sessions (user_id);
+CREATE TABLE murr_messages (
+  seq BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  thread TEXT NOT NULL,
+  author TEXT NOT NULL CHECK (author IN ('user','staff')),
+  label TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL,
+  created TEXT NOT NULL,
+  seen INTEGER NOT NULL DEFAULT 0 CHECK (seen IN (0,1))
+);
+CREATE INDEX murr_messages_by_thread ON murr_messages (thread, seq);
+CREATE TABLE murr_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+ALTER TABLE cabinet_orders ADD COLUMN currency TEXT NOT NULL DEFAULT 'USD' CHECK (currency IN ('USD','EUR','RUB'));
+ALTER TABLE cabinet_orders ADD COLUMN shown_cents BIGINT NOT NULL DEFAULT 0;
 `];
 
 // The worker writes SQLite placeholders. Number them, leaving quoted text alone.

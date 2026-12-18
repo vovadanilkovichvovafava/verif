@@ -9,7 +9,7 @@ import {once} from 'node:events';
 import {request} from 'node:http';
 const dir=mkdtempSync(tmpdir()+'/murr-hosted-');
 const site=new URL('https://murr.example.test'),port=14769;
-const base={...process.env,PUBLIC_ORIGIN:site.origin,PORT:String(port),DATA_DIR:dir,MURR_STOREFRONT:'public'};
+const base={...process.env,PUBLIC_ORIGIN:site.origin,PORT:String(port),DATA_DIR:dir,MURR_STOREFRONT:'public',MURR_FX_FIXED:'EUR=0.9,RUB=90'};
 delete base.MURR_PASSWORD;delete base.DATABASE_URL;
 const first=randomUUID(),second=randomUUID();
 const refuse=(extra,pattern)=>{
