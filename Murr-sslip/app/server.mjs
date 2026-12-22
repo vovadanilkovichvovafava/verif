@@ -73,7 +73,7 @@ if(databaseUrl){
   const {DatabaseSync}=await import('node:sqlite');
   const db=new DatabaseSync(join(data,'murr.sqlite'));
   db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;');
-  const migrations=['0000_cabinet.sql','0001_management.sql','0002_shop.sql','0003_feedback.sql'];
+  const migrations=['0000_cabinet.sql','0001_management.sql','0002_shop.sql','0003_feedback.sql','0004_balance.sql'];
   const version=db.prepare('PRAGMA user_version').get().user_version;
   if(version>migrations.length)throw Error('Schema is newer than this version');
   const transaction=fn=>{db.exec('BEGIN IMMEDIATE');try{const result=fn();db.exec('COMMIT');return result}catch(err){db.exec('ROLLBACK');throw err}};

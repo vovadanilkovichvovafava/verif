@@ -64,6 +64,8 @@ try{
  await buyer('/api/admin/assistant',401);
 
  // A buyer with an order asks a question. The assistant answers in the chat within seconds.
+ await buyer('/api/account/register',200,{login:'asker_1',password:'long-enough-1'});
+ await owner('/api/admin/balance',200,{login:'asker_1',amount:50});
  const placed=(await buyer('/api/orders',200,{requestId:randomUUID(),items:[{id:'cp',qty:1}],method:'sbp',total:20,currency:'RUB',shown:1800})).orders[0];
  const sent=await buyer('/api/support',200,{body:'Сколько стоит Claude Pro?'});
  assert.equal(sent.assistant,true);assert.equal(sent.messages.length,1);
@@ -77,7 +79,7 @@ try{
  assert.equal(calls[0].body.model,'qwen/qwen3-235b-a22b-2507');assert.equal(calls[0].body.max_tokens,400);
  const brief=calls[0].body.messages[0];
  assert.equal(brief.role,'system');
- for(const part of ['Claude Pro: 20 USDT','Claude Team Standard: 25 USDT за одно место','тестовом режиме','Гость без аккаунта','№ '+placed.id.slice(0,8).toUpperCase(),'1 800 ₽','[ОПЕРАТОР]'])assert(brief.content.includes(part),'нет в инструкции: '+part);
+ for(const part of ['Claude Pro: 20 USDT','Claude Team Standard: 25 USDT за одно место','тестовом режиме','Аккаунт с логином asker_1','Баланс покупателя: 30 USDT','деньги на балансе','№ '+placed.id.slice(0,8).toUpperCase(),'1 800 ₽','[ОПЕРАТОР]'])assert(brief.content.includes(part),'нет в инструкции: '+part);
  assert.deepEqual(calls[0].body.messages.slice(1),[{role:'user',content:'Сколько стоит Claude Pro?'}]);
  // An answered question does not wait for the owner.
  let threads=(await owner('/api/admin/support')).threads;

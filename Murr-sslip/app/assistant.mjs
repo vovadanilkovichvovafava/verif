@@ -17,9 +17,11 @@ const RULES=`Ты автоматический помощник поддержк
 - Передай разговор оператору, если вопрос про оплату, возврат или спор, если есть проблема с уже выданной подпиской, если покупатель забыл пароль от аккаунта, просит человека или недоволен, или если ты не уверен в ответе. Тогда коротко скажи, что передаёшь вопрос оператору и он ответит в этом же чате, и закончи ответ отдельной строкой [ОПЕРАТОР].
 
 Как устроен магазин:
-- Покупатель выбирает тариф в каталоге, кладёт его в корзину и оформляет заявку. Заявка появляется в личном кабинете во вкладке «Заказы».
+- Чтобы купить, нужен аккаунт и деньги на балансе аккаунта. Баланс ведётся в USDT и виден в личном кабинете. Баланс пополняет оператор после получения оплаты: для этого покупатель пишет в поддержку.
+- Покупатель выбирает тариф в каталоге, кладёт его в корзину и оформляет заявку. Стоимость сразу списывается с баланса. Заявка появляется в личном кабинете во вкладке «Заказы».
+- Подписку продлевают кнопкой «Продлить» у выданной заявки, стоимость тоже списывается с баланса.
 - Статусы заявки: «Новая заявка», «В работе», «Выдано», «Отменено». Когда заявка выдана, в ней появляется сообщение магазина. У каждой заявки есть чек.
-- Пока заявка новая или в работе, покупатель может отменить её в кабинете.
+- Пока заявка новая или в работе, покупатель может отменить её в кабинете, деньги вернутся на баланс.
 - Цены задаются в USDT. На сайте они показаны в рублях, евро или долларах, валюту можно сменить в шапке сайта.
 - Аккаунт создаётся во вкладке «Профиль» кабинета: нужны логин и пароль. Без аккаунта заказы и переписка привязаны к браузеру.
 - Почта поддержки: support@murr.ac.`;
@@ -63,7 +65,7 @@ export function createAssistant({DB,key='',model,base,plans,dailyLimit=1000,thre
   }
 
   // Everything the model is told: fixed rules, live prices, the owner's notes and this buyer's own orders.
-  function brief({prices,account,orders}){
+  function brief({prices,account,orders,balance}){
     const live=new Map(prices.map(row=>[row.id,row]));
     const catalog=plans.map(plan=>{
       const row=live.get(plan.id);
@@ -80,6 +82,7 @@ export function createAssistant({DB,key='',model,base,plans,dailyLimit=1000,thre
     return RULES+'\n\nТарифы, цена за месяц:\n'+catalog+
       '\n\nСведения от владельца магазина:\n'+(notes||'Дополнительных сведений нет.')+
       '\n\nПокупатель в этом чате:\n- '+(account?'Аккаунт с логином '+clip(account.login,40)+(account.name?', имя '+clip(account.name,60):''):'Гость без аккаунта')+
+      (balance===null?'':'\n- Баланс покупателя: '+number(balance)+' USDT')+
       '\n- Заявки покупателя:\n'+(mine||'- Заявок нет.');
   }
 
@@ -104,8 +107,9 @@ export function createAssistant({DB,key='',model,base,plans,dailyLimit=1000,thre
       q("SELECT id,items,total_cents,created,(CASE WHEN status='cancelled' THEN 'cancelled' ELSE progress END) AS progress,message,currency,shown_cents "+
         'FROM cabinet_orders WHERE user_id=? ORDER BY created DESC LIMIT 5',thread)
     ];
-    if(thread.startsWith('user-'))statements.push(q('SELECT login,name FROM murr_users WHERE id=?',thread.slice(5)));
-    const [history,counts,prices,orders,account]=await run(...statements);
+    if(thread.startsWith('user-'))statements.push(q('SELECT login,name FROM murr_users WHERE id=?',thread.slice(5)),
+      q('SELECT CAST(COALESCE(SUM(amount_cents),0) AS BIGINT) AS cents FROM murr_ledger WHERE user_id=?',thread.slice(5)));
+    const [history,counts,prices,orders,account,funds]=await run(...statements);
     const messages=history.results.reverse();
     const last=messages.at(-1);
     if(!last||last.author!=='user')return;
@@ -114,7 +118,7 @@ export function createAssistant({DB,key='',model,base,plans,dailyLimit=1000,thre
     if(Number(counts.results[0].mine||0)>=threadLimit||Number(counts.results[0].everyone)>=dailyLimit){
       log('assistant-limit thread='+thread);return;
     }
-    const dialogue=[{role:'system',content:brief({prices:prices.results,account:account?.results[0],orders:orders.results})},
+    const dialogue=[{role:'system',content:brief({prices:prices.results,account:account?.results[0],orders:orders.results,balance:funds?Number(funds.results[0].cents)/100:null})},
       ...messages.map(item=>({role:item.author==='user'?'user':'assistant',content:clip(item.body,1000)}))];
     const {content,usage}=await complete(dialogue);
     const handover=HANDOVER.test(content);HANDOVER.lastIndex=0;

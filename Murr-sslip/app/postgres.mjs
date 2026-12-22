@@ -70,6 +70,20 @@ ALTER TABLE cabinet_orders ADD COLUMN currency TEXT NOT NULL DEFAULT 'USD' CHECK
 ALTER TABLE cabinet_orders ADD COLUMN shown_cents BIGINT NOT NULL DEFAULT 0;
 `,`
 ALTER TABLE murr_messages ADD COLUMN rating INTEGER NOT NULL DEFAULT 0 CHECK (rating IN (-1,0,1));
+`,`
+CREATE TABLE murr_ledger (
+  seq BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  amount_cents BIGINT NOT NULL CHECK (amount_cents <> 0),
+  kind TEXT NOT NULL CHECK (kind IN ('topup','order','refund','adjust')),
+  order_id TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  created TEXT NOT NULL
+);
+CREATE INDEX murr_ledger_by_user ON murr_ledger (user_id, seq);
+CREATE UNIQUE INDEX murr_ledger_once ON murr_ledger (order_id, kind) WHERE order_id <> '';
+ALTER TABLE cabinet_orders ADD COLUMN paid_cents BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE cabinet_orders ADD COLUMN renews TEXT NOT NULL DEFAULT '';
 `];
 
 // The worker writes SQLite placeholders. Number them, leaving quoted text alone.

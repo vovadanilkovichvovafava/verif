@@ -91,10 +91,12 @@ try{
  assert.equal(String((await message('Murr подключён')).chat_id),team);
 
  // A new order arrives with the three buttons. Sending the same request again is not announced twice.
+ await buyer('/api/account/register',200,{login:'tg_buyer',password:'long-enough-1'});
+ await owner('/api/admin/balance',200,{login:'tg_buyer',amount:500});
  const request=order('cp',20);
  const placed=(await buyer('/api/orders',200,request)).orders[0];
  const card=await message('Новая заявка № '+placed.id.slice(0,8).toUpperCase());
- assert.match(card.text,/Покупатель: Гость [a-f0-9]{6}\nClaude Pro × 1\nСумма: 20 USDT\nОплата: СБП\nhttp:\/\/127\.0\.0\.1:14776\/admin#orders$/);
+ assert.match(card.text,/Покупатель: tg_buyer\nClaude Pro × 1\nСумма: 20 USDT\nОплата: с баланса, 20 USDT\nhttp:\/\/127\.0\.0\.1:14776\/admin#orders$/);
  assert.deepEqual(card.reply_markup.inline_keyboard[0].map(key=>[key.text,key.callback_data]),
   [['В работе','o:w:'+placed.id],['Готово','o:d:'+placed.id],['Отказ','o:x:'+placed.id]]);
  await buyer('/api/orders',200,request);
@@ -114,7 +116,7 @@ try{
  const waiting=(await buyer('/api/orders',200,order('cm',100))).orders[0];
  await owner('/api/admin/telegram',200,{digest:true});
  const list=await message('Заказы в работе: 1');
- assert(list.text.includes('№ '+placed.id.slice(0,8).toUpperCase()+' · Гость '));assert(list.text.includes('Новых, которые ещё никто не взял: 1'));
+ assert(list.text.includes('№ '+placed.id.slice(0,8).toUpperCase()+' · tg_buyer · '));assert(list.text.includes('Новых, которые ещё никто не взял: 1'));
 
  // «Готово» closes the order with a message for the buyer. A closed order cannot be refused afterwards.
  press('o:d:'+placed.id,{message_id:card.message_id,text:moved.text},'Борис');
@@ -128,12 +130,17 @@ try{
  const second=await message('Новая заявка № '+waiting.id.slice(0,8).toUpperCase());
  press('o:x:'+waiting.id,second);
  await until(()=>acks.find(item=>item.text.endsWith(': Отказ.')),'подтверждение «Отказ»');
- assert.equal((await buyer('/api/me')).orders.find(item=>item.id===waiting.id).status,'cancelled');
+ // A refused order returns its money to the buyer's balance. A renewal is announced as one.
+ let funds=await buyer('/api/me');
+ assert.equal(funds.orders.find(item=>item.id===waiting.id).status,'cancelled');assert.equal(funds.balance,480);
+ await buyer('/api/orders',200,{...order('cp',20),renews:placed.id});
+ const again=await message('🔁 Продление, заявка № ');
+ assert(again.text.includes('Продлевает заявку № '+placed.id.slice(0,8).toUpperCase()));
 
  // A support message and the assistant's reply both arrive. The reply can be rated and corrected from the chat.
  await buyer('/api/support',200,{body:'Сколько стоит Claude Pro?'});
- assert.match((await message('💬 Обращение · Гость ')).text,/Сколько стоит Claude Pro\?\nhttp:\/\/127\.0\.0\.1:14776\/admin#support$/);
- const auto=await message('🤖 Автоответ · Гость ');
+ assert.match((await message('💬 Обращение · tg_buyer')).text,/Сколько стоит Claude Pro\?\nhttp:\/\/127\.0\.0\.1:14776\/admin#support$/);
+ const auto=await message('🤖 Автоответ · tg_buyer');
  assert(auto.text.includes('Claude Pro стоит 20 USDT в месяц.'));
  const seq=/#m(\d+)$/.exec(auto.text)[1];
  assert.deepEqual(auto.reply_markup.inline_keyboard[0].map(key=>key.callback_data),['r:+:'+seq,'r:-:'+seq]);
@@ -175,7 +182,7 @@ try{
  link=await owner('/api/admin/telegram',200,{chat:null});
  assert.equal(link.chat,null);assert.deepEqual(link.found,[{id:team,title:'Murr · команда',type:'supergroup'}]);
  const quiet=sent.length;
- await browser()('/api/orders',200,order('cp',20));
+ await buyer('/api/orders',200,order('cp',20));
  await pause(1500);
  assert.equal(sent.length,quiet);
  console.log('PASS team chat link, order notice and buttons, evening list, support and assistant notices, rating, correction on '+(env.DATABASE_URL?'PostgreSQL':'SQLite'));

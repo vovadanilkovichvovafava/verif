@@ -20,7 +20,7 @@ def remote(command,body=b"",quiet=False):
 
 def bundle():
     files=["ops/install.py","app/server.mjs","app/worker.mjs","app/shop.mjs","app/assistant.mjs","app/telegram.mjs","app/legal.mjs","app/login.html",
-           "app/migrations/0000_cabinet.sql","app/migrations/0001_management.sql","app/migrations/0002_shop.sql","app/migrations/0003_feedback.sql"]
+           "app/migrations/0000_cabinet.sql","app/migrations/0001_management.sql","app/migrations/0002_shop.sql","app/migrations/0003_feedback.sql","app/migrations/0004_balance.sql"]
     buff=io.BytesIO()
     with tarfile.open(fileobj=buff,mode="w:gz") as archive:
         for name in files:

@@ -79,7 +79,7 @@ def manifest(root):
                 "В каталоге app обнаружены посторонние файлы.")
         entries[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
     require({"server.mjs", "worker.mjs", "shop.mjs", "assistant.mjs", "telegram.mjs", "legal.mjs", "login.html", "migrations/0000_cabinet.sql",
-             "migrations/0001_management.sql", "migrations/0002_shop.sql", "migrations/0003_feedback.sql"}.issubset(entries),
+             "migrations/0001_management.sql", "migrations/0002_shop.sql", "migrations/0003_feedback.sql", "migrations/0004_balance.sql"}.issubset(entries),
             "Неполная сборка Murr.")
     return hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
 

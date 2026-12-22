@@ -23,7 +23,7 @@ const RESERVED=new Set(['admin','administrator','murr','support','root','owner',
 const MONTH=30*24*3600*1000,TEN=600000,HOUR=3600000,DAY=24*HOUR;
 const sane={EUR:[0.3,3],RUB:[20,1000]};
 const paths=new Set(['/api/account/register','/api/account/login','/api/account/logout','/api/account/profile',
-  '/api/account/password','/api/support','/api/admin/support','/api/admin/fx','/api/admin/users','/api/admin/assistant','/api/admin/telegram']);
+  '/api/account/password','/api/support','/api/admin/support','/api/admin/fx','/api/admin/users','/api/admin/assistant','/api/admin/telegram','/api/admin/balance']);
 
 const ok=(body,cookies=[])=>({status:200,body,cookies});
 const fail=(status,error)=>({status,body:{error},cookies:[]});
@@ -190,8 +190,10 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
     if(!ctx.owner)return fail(401,'Войдите в Murr ещё раз.');
     if(ctx.read){
       const [list]=await run(q('SELECT u.login,u.name,u.contact,u.created,'+
+        '(SELECT CAST(COALESCE(SUM(l.amount_cents),0) AS BIGINT) FROM murr_ledger l WHERE l.user_id=u.id) AS balance,'+
         "(SELECT COUNT(*) FROM cabinet_orders o WHERE o.user_id='user-'||u.id) AS orders FROM murr_users u ORDER BY u.created DESC LIMIT 500"));
-      return ok({users:list.results.map(row=>({login:row.login,name:row.name,contact:row.contact,created:row.created,orders:Number(row.orders)}))});
+      return ok({users:list.results.map(row=>({login:row.login,name:row.name,contact:row.contact,created:row.created,orders:Number(row.orders),
+        balance:Number(row.balance)/100}))});
     }
     const login=loginOf(body.login);
     const [found]=await run(q('SELECT id FROM murr_users WHERE login=?',login));
@@ -377,6 +379,33 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
     return ok(await assistant.configure(change));
   }
 
+  // The owner credits a buyer's balance after receiving a payment, or takes a wrong amount back. Amounts are in USDT.
+  async function balance(ctx,body){
+    if(!ctx.owner)return fail(401,'Войдите в Murr ещё раз.');
+    const login=loginOf(ctx.read?ctx.url.searchParams.get('login'):body.login);
+    const [found]=await run(q('SELECT id,login FROM murr_users WHERE login=?',login));
+    const user=found.results[0];
+    if(!user)return fail(404,'Покупатель не найден.');
+    if(!ctx.read){
+      const cents=Math.round(Number(body.amount)*100),note=text(body.note??'',200);
+      if(typeof body.amount!=='number'||!Number.isFinite(body.amount)||!cents||Math.abs(cents)>10000000||Math.abs(body.amount*100-cents)>1e-6){
+        return fail(400,'Сумма: от 0,01 до 100 000 USDT, с точностью до цента. Для списания укажите её со знаком минус.');
+      }
+      if(note===null)return fail(400,'Комментарий: до 200 знаков, без переносов строк.');
+      // A deduction never takes the balance below zero.
+      const [done]=await run(q("INSERT INTO murr_ledger (user_id,amount_cents,kind,order_id,note,created) SELECT ?,?,?,'',?,? WHERE "+
+        '(SELECT CAST(COALESCE(SUM(amount_cents),0) AS BIGINT) FROM murr_ledger WHERE user_id=?)+?>=0',
+        user.id,cents,cents>0?'topup':'adjust',note,new Date().toISOString(),user.id,cents));
+      if(done.meta.changes!==1)return fail(422,'На балансе меньше, чем вы списываете.');
+      log('owner-balance login='+user.login+' amount='+(cents/100));
+    }
+    const [sum,rows]=await run(
+      q('SELECT CAST(COALESCE(SUM(amount_cents),0) AS BIGINT) AS cents FROM murr_ledger WHERE user_id=?',user.id),
+      q('SELECT amount_cents,kind,order_id,note,created FROM murr_ledger WHERE user_id=? ORDER BY seq DESC LIMIT 50',user.id));
+    return ok({login:user.login,balance:Number(sum.results[0].cents)/100,
+      history:rows.results.map(row=>({amount:Number(row.amount_cents)/100,kind:row.kind,order:row.order_id,note:row.note,created:row.created}))});
+  }
+
   async function teamChat(ctx,body){
     if(!ctx.owner)return fail(401,'Войдите в Murr ещё раз.');
     if(!notifier)return fail(404,'Уведомления недоступны.');
@@ -414,6 +443,7 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
       if(path==='/api/admin/users')return await users(ctx,body);
       if(path==='/api/admin/assistant')return await helperSettings(ctx,body);
       if(path==='/api/admin/telegram')return await teamChat(ctx,body);
+      if(path==='/api/admin/balance')return await balance(ctx,body);
       if(ctx.read)return fail(405,'Метод не поддерживается.');
       if(path==='/api/account/register')return await register(ctx,body);
       if(path==='/api/account/login')return await signIn(ctx,body);

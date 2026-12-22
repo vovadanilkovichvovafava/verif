@@ -87,22 +87,31 @@ try{
  const mine=JSON.parse((await call('/api/me',200,{headers:guest})).txt);
  assert.equal(mine.admin,false);assert.equal(mine.email,'Гость');assert.equal(mine.plans.length,5);assert.equal(mine.orders.length,0);
  await call('/api/orders',403,{headers:{...guest,origin:'https://other.example.test'},json:{requestId:randomUUID(),items:[{id:'cp',qty:1}],method:'sbp',total:20}});
- const placed=JSON.parse((await call('/api/orders',200,{headers:guest,json:{requestId:randomUUID(),items:[{id:'cp',qty:1}],method:'sbp',total:20}})).txt).orders;
- assert.equal(placed.length,1);assert.equal(placed[0].status,'new');
+ // A guest cannot order. With an account and money on the balance the order goes through and is paid.
+ await call('/api/orders',403,{headers:guest,json:{requestId:randomUUID(),items:[{id:'cp',qty:1}],method:'sbp',total:20}});
+ const joined=await call('/api/account/register',200,{headers:guest,json:{login:'hosted_buyer',password:'long-enough-1'}});
+ const session=joined.headers['set-cookie'][0];
+ assert.match(session,/^__Host-murr-user=[a-f0-9]{64}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=2592000; Secure$/);
+ const buyer={cookie:guest.cookie+'; '+session.split(';')[0]};
+ await call('/api/orders',402,{headers:buyer,json:{requestId:randomUUID(),items:[{id:'cp',qty:1}],method:'sbp',total:20}});
+ await call('/api/admin/balance',200,{headers:owner,json:{login:'hosted_buyer',amount:50}});
+ const bought=JSON.parse((await call('/api/orders',200,{headers:buyer,json:{requestId:randomUUID(),items:[{id:'cp',qty:1}],method:'sbp',total:20}})).txt);
+ const placed=bought.orders;
+ assert.equal(placed.length,1);assert.equal(placed[0].status,'new');assert.equal(placed[0].paid,20);assert.equal(bought.balance,30);
  const other=(await call('/api/me',200)).headers['set-cookie'][0].split(';')[0];
  assert.notEqual(other,guest.cookie);
  assert.equal(JSON.parse((await call('/api/me',200,{headers:{cookie:other}})).txt).orders.length,0);
  await call('/api/cancel',404,{headers:{cookie:other},json:{id:placed[0].id}});
  const desk=JSON.parse((await call('/api/admin',200,{headers:owner})).txt).orders;
- assert.equal(desk.length,1);assert.match(desk[0].customer,/^Гость [a-f0-9]{6}$/);
- // New guest rows are limited per address: thirty per ten minutes, the order above included.
+ assert.equal(desk.length,1);assert.equal(desk[0].customer,'hosted_buyer');
+ // New guest rows are limited per address: thirty per ten minutes. The refused order and the registration above count too.
  let limited=0;
  for(let i=0;i<32;i++){
   const res=await new Promise(resolve=>call('/api/support',200,{headers:guest,json:{body:'Сообщение '+i}}).then(()=>resolve(200),err=>resolve(/ 429 /.test(err.message)?429:0)));
   if(res===429)limited++;else assert.equal(res,200);
  }
- assert.equal(limited,3,'ожидалось ограничение гостевых записей, получено '+limited);
- await call('/api/cancel',200,{headers:guest,json:{id:placed[0].id}});
+ assert.equal(limited,4,'ожидалось ограничение гостевых записей, получено '+limited);
+ assert.equal(JSON.parse((await call('/api/cancel',200,{headers:buyer,json:{id:placed[0].id}})).txt).balance,50);
  await call('/api/me',200,{headers:guest});
 
  // Wrong owner passwords close the form for the address that sent them. The owner elsewhere still gets in.

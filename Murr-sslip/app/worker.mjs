@@ -124,6 +124,14 @@ async function cabinet(request, env) {
   const db = env.DB;
   const sql = (q, ...args) => args.length ? db.prepare(q).bind(...args) : db.prepare(q);
   const prices = () => sql("SELECT id, price_cents, available FROM murr_plans");
+  // A buyer with an account has a balance in USDT cents: the sum of the ledger. Orders are paid from it.
+  const buyerId = uid.startsWith("user-") ? uid.slice(5) : "";
+  const balanceOf = "(SELECT CAST(COALESCE(SUM(amount_cents),0) AS BIGINT) FROM murr_ledger WHERE user_id=?)";
+  // Money goes back to the balance once, when a paid order ends up cancelled.
+  const refund = id => sql(
+    "INSERT INTO murr_ledger (user_id,amount_cents,kind,order_id,note,created) " +
+    "SELECT substr(user_id,6),paid_cents,'refund',id,'',? FROM cabinet_orders WHERE id=? AND paid_cents>0 AND status='cancelled' " +
+    "ON CONFLICT DO NOTHING", new Date().toISOString(), id);
   const getCatalog = rows => {
     const overrides = new Map(rows.map(row => [row.id, row]));
     return active.map(p => {
@@ -160,7 +168,8 @@ async function cabinet(request, env) {
   let requested = null;
   let cancelling = null;
   let editing = null;
-  let removing = false;
+  let removing = -1;
+  let charge = 0;
   const latest = "Обновите страницу. Заявка уже изменилась.";
   const openLimit = 10;
   const priceChanged = "Цена или доступность тарифа изменилась. Обновите корзину.";
@@ -188,11 +197,16 @@ async function cabinet(request, env) {
     }
 
     if (pathname === "/api/orders") {
-      const priced = exact(body, ["requestId","items","method","total","currency","shown"]);
-      if (!(priced || exact(body, ["requestId","items","method","total"])) || !uuid(body.requestId) ||
-          !["sbp","card"].includes(body.method) || !money(body.total)) {
+      const given = body && typeof body === "object" && !Array.isArray(body) ? Object.keys(body) : null;
+      const priced = !!given && (given.includes("currency") || given.includes("shown"));
+      const shaped = !!given && ["requestId","items","method","total"].every(key => given.includes(key)) &&
+        given.every(key => ["requestId","items","method","total","currency","shown","renews"].includes(key)) &&
+        (!priced || (given.includes("currency") && given.includes("shown")));
+      if (!shaped || !uuid(body.requestId) || !["sbp","card"].includes(body.method) || !money(body.total) ||
+          (body.renews !== undefined && !uuid(body.renews))) {
         return fail(400, "Проверьте номер запроса, сумму и способ демооплаты.");
       }
+      if (!admin && !buyerId) return fail(403, "Чтобы оформить заказ, войдите в аккаунт или создайте его в профиле.");
       if (priced && (typeof body.currency !== "string" || !Object.hasOwn(fx.rates, body.currency) || !money(body.shown))) {
         return fail(409, "Курс валюты изменился. Обновите страницу.");
       }
@@ -237,17 +251,31 @@ async function cabinet(request, env) {
       // The buyer confirms the amount they saw. A changed rate asks them to look again.
       if (priced && Math.round(body.shown * 100) !== shown) return fail(409, "Курс валюты изменился. Обновите страницу.");
       const at = new Date().toISOString();
+      const orderId = crypto.randomUUID();
+      const renews = typeof body.renews === "string" ? body.renews.toLowerCase() : "";
+      // The owner's trial orders from the admin page are not charged. A buyer's order is paid in full at once.
+      const paid = admin ? 0 : cents;
+      charge = paid;
       statements.push(sql(
-        "INSERT INTO cabinet_orders (id,user_id,request_id,items,total_cents,created,method,customer,updated,history,currency,shown_cents) " +
-        "SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE ?=? AND " + guards.join(" AND ") +
+        "INSERT INTO cabinet_orders (id,user_id,request_id,items,total_cents,created,method,customer,updated,history,currency,shown_cents,paid_cents,renews) " +
+        "SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE ?=? AND " + guards.join(" AND ") +
         // A buyer may hold ten orders that are not yet issued or cancelled.
         " AND (SELECT COUNT(*) FROM cabinet_orders held WHERE held.user_id=? AND " +
         "(CASE WHEN held.status='cancelled' THEN 'cancelled' ELSE held.progress END) IN ('new','working'))<?" +
+        // The balance must cover the order.
+        " AND " + balanceOf + ">=?" +
+        // A renewal points at the buyer's own earlier order.
+        " AND (?='' OR EXISTS (SELECT 1 FROM cabinet_orders prior WHERE prior.id=? AND prior.user_id=?))" +
         " ON CONFLICT(user_id,request_id) DO NOTHING",
-        crypto.randomUUID(), uid, requested, JSON.stringify(items), cents, at, body.method,
+        orderId, uid, requested, JSON.stringify(items), cents, at, body.method,
         admin ? 'Администратор' : login || 'Гость ' + uid.slice(-6), at,
-        JSON.stringify([{status:"new",at}]), currency, shown, cents, Math.round(body.total * 100), ...params,
-        uid, admin ? 1000000 : openLimit));
+        JSON.stringify([{status:"new",at}]), currency, shown, paid, renews, cents, Math.round(body.total * 100), ...params,
+        uid, admin ? 1000000 : openLimit, buyerId, paid, renews, renews, uid));
+      // The charge is written only if the order above was stored, and only once.
+      if (paid) statements.push(sql(
+        "INSERT INTO murr_ledger (user_id,amount_cents,kind,order_id,note,created) " +
+        "SELECT ?,?,'order',?,?,? WHERE EXISTS (SELECT 1 FROM cabinet_orders WHERE id=?) ON CONFLICT DO NOTHING",
+        buyerId, -paid, orderId, renews ? "Продление" : "", at, orderId));
     }
 
     if (pathname === "/api/admin/order") {
@@ -270,6 +298,7 @@ async function cabinet(request, env) {
         "WHERE id=? AND " + version + "=? AND (" + current + " IN ('new','working') OR " + current + "=?) AND " + visible,
         status, status === "cancelled" ? "cancelled" : "demo", body.note.trim(), body.message.trim(),
         next, status, status, next, editing, body.updated, status));
+      if (status === "cancelled") statements.push(refund(editing));
     }
 
     if (pathname === "/api/admin/delete") {
@@ -279,8 +308,14 @@ async function cabinet(request, env) {
         return fail(400, "Проверьте список заявок для удаления.");
       }
       const ids = [...new Set(body.ids.map(id => id.toLowerCase()))];
-      statements.push(sql("DELETE FROM cabinet_orders WHERE id IN (" + ids.map(() => "?").join(",") + ")", ...ids));
-      removing = true;
+      const marks = ids.map(() => "?").join(",");
+      // A paid order that was never issued gives its money back before it disappears.
+      statements.push(sql(
+        "INSERT INTO murr_ledger (user_id,amount_cents,kind,order_id,note,created) " +
+        "SELECT substr(user_id,6),paid_cents,'refund',id,'Заявка удалена',? FROM cabinet_orders WHERE id IN (" + marks + ") AND paid_cents>0 AND " +
+        current + " IN ('new','working') ON CONFLICT DO NOTHING", new Date().toISOString(), ...ids));
+      removing = statements.length;
+      statements.push(sql("DELETE FROM cabinet_orders WHERE id IN (" + marks + ")", ...ids));
     }
 
     if (pathname === "/api/cancel") {
@@ -295,17 +330,24 @@ async function cabinet(request, env) {
         "history=" + append("'cancelled'", tick) + " " +
         "WHERE user_id=? AND id=? AND " + current + " IN ('new','working')",
         uid, cancelling));
+      statements.push(refund(cancelling));
     }
 
     // One transaction for the write and the resulting view. Do not select
     // private notes or other buyers' details in the customer query.
     const fields = "id,items,total_cents,created,method," + current + " AS progress,message," + version +
-      " AS updated,currency,shown_cents," + timeline + " AS history";
-    const extra = { account: -1, unread: -1, saved: -1 };
+      " AS updated,currency,shown_cents,paid_cents,renews," + timeline + " AS history";
+    const extra = { account: -1, unread: -1, saved: -1, balance: -1, ledger: -1 };
     if (!manage) {
       if (uid.startsWith("user-")) {
         extra.account = statements.length;
         statements.push(sql("SELECT login,name,contact FROM murr_users WHERE id=?", uid.slice(5)));
+      }
+      if (buyerId) {
+        extra.balance = statements.length;
+        statements.push(sql("SELECT " + balanceOf + " AS cents", buyerId));
+        extra.ledger = statements.length;
+        statements.push(sql("SELECT amount_cents,kind,order_id,note,created FROM murr_ledger WHERE user_id=? ORDER BY seq DESC LIMIT 30", buyerId));
       }
       extra.unread = statements.length;
       statements.push(sql("SELECT COUNT(*) AS n FROM murr_messages WHERE thread=? AND author='staff' AND seen=0", uid));
@@ -331,6 +373,8 @@ async function cabinet(request, env) {
     if (requested) {
       const order = rows.find(row => row.request_id === requested);
       if (!order) {
+        const have = extra.balance < 0 ? 0 : Number(batch[extra.balance].results[0].cents);
+        if (charge && have < charge) return fail(402, "На балансе не хватает средств. Пополните баланс и повторите заказ.");
         const waiting = rows.filter(row => row.progress === "new" || row.progress === "working").length;
         if (!admin && waiting >= openLimit) {
           return fail(429, "У вас уже " + openLimit + " открытых заявок. Дождитесь выдачи или отмените лишние.");
@@ -347,7 +391,8 @@ async function cabinet(request, env) {
       if (batch[0].meta.changes === 1 && typeof env.onOrder === "function") {
         try {
           env.onOrder({ id: order.id, customer: admin ? "Администратор" : login || "Гость " + uid.slice(-6), items: previous,
-            total: order.total_cents / 100, currency: order.currency, shown: (order.shown_cents || order.total_cents) / 100, method: order.method });
+            total: order.total_cents / 100, currency: order.currency, shown: (order.shown_cents || order.total_cents) / 100, method: order.method,
+            paid: Number(order.paid_cents || 0) / 100, renews: order.renews || "" });
         } catch {}
       }
     }
@@ -355,16 +400,20 @@ async function cabinet(request, env) {
       id: r.id, items: JSON.parse(r.items), total: r.total_cents / 100, created: r.created,
       method: r.method, status: r.progress, message: r.message, updated: r.updated,
       currency: r.currency, shown: (r.shown_cents || r.total_cents) / 100, history: JSON.parse(r.history),
+      paid: Number(r.paid_cents || 0) / 100, renews: r.renews || "",
       ...(manage ? { customer: r.customer, note: r.note, contact: r.contact || "" } : {})
     }));
     const result = { email: admin ? 'Администратор' : login || 'Гость', plans: getCatalog(batch.at(-2).results), orders,
       fx: { currency: auto, rates: fx.rates, updated: fx.updated } };
-    if (removing) result.removed = batch[0].meta.changes;
+    if (removing >= 0) result.removed = batch[removing].meta.changes;
     if (!manage) {
       const saved = batch[extra.saved].results[0];
       const profile = extra.account < 0 ? null : batch[extra.account].results[0];
       result.account = profile ? { login: profile.login, name: profile.name, contact: profile.contact } : null;
       result.unread = Number(batch[extra.unread].results[0]?.n || 0);
+      result.balance = extra.balance < 0 ? 0 : Number(batch[extra.balance].results[0].cents) / 100;
+      result.ledger = extra.ledger < 0 ? [] : batch[extra.ledger].results.map(row => ({
+        amount: Number(row.amount_cents) / 100, kind: row.kind, order: row.order_id, note: row.note, created: row.created }));
       result.admin = admin;
       result.favorites = saved ? JSON.parse(saved.favorites).filter(id => base.has(id)) : [];
     }
@@ -523,6 +572,16 @@ dialog{width:min(524px,calc(100% - 24px));max-width:none;max-height:92dvh;backgr
 .empty{text-align:center;display:grid;place-items:center;align-content:center;padding:46px 8px;grid-column:1/-1;color:var(--muted)}.empty h3{margin:18px 0 8px;color:var(--ink)}.empty .btn{margin-top:22px}.empty>.ico{width:36px;height:36px;color:var(--accent)}.choice{display:flex;cursor:pointer;align-items:center;gap:10px;padding:14px;border:1px solid var(--line);border-radius:13px;margin:10px 0}.choice:has(:checked){background:#f9eee5;border-color:#cf7c61}.choice input{margin-left:auto;accent-color:var(--accent);width:18px;height:18px}.tabs{gap:4px;margin:20px 0 10px}.tabs button{font-size:.92rem;padding:9px 14px}.tabs button:not(.active){border:1px solid var(--line)}
 .order{border-top:1px solid var(--line);padding:14px 0}.order .row{padding:10px 0;border:0}.order .row .mark{width:24px;height:24px}.order .pair b{font-weight:550}.cur{display:flex;align-items:center;height:42px;padding:0 6px 0 12px;margin-right:4px;border:1px solid var(--line);border-radius:999px}
 .cur[hidden],.help[hidden],#ownerout[hidden]{display:none}
+.funds{border:1px solid var(--line);border-radius:14px;padding:12px 15px;margin:16px 0 12px;background:#fffefa}
+.funds .pair{padding:4px 0}
+.funds .pair span{color:var(--muted)}
+.wallet{margin-left:auto;padding:7px 13px;border-radius:999px;background:var(--soft);font-weight:560;font-size:.92rem;white-space:nowrap}
+.wallet:hover{background:#e2ded4}
+.ledger{margin:14px 0 6px}
+.ledger summary{cursor:pointer;font-weight:520;padding:6px 0}
+.ledger .row{padding:9px 0;border-top:1px solid var(--line);gap:12px}
+.ledger .sp small{display:block;color:var(--muted);font-size:.86rem}
+.ledger .plus{color:#306447}
 footer .mail{color:var(--ink);font-weight:500;text-decoration:underline;text-underline-offset:4px}
 .hint .plainlink,.sub .plainlink{white-space:nowrap}
 .panel-body .btn+.hint,.panel-body .hint+.hint{margin:12px 0 0}
@@ -615,7 +674,7 @@ function logo(b){
 }
 const waves=b=>\`<svg class="waves" viewBox="0 0 240 127" fill="none" stroke="currentColor" stroke-width=".92" aria-hidden="true">\${Array.from({length:25},(_,i)=>\`<path d="\${b==='cp'||b==='ts'?\`M\${10+i*5} -4Q\${13+i*5} \${48+i} \${95+i*2} \${40-i*.8}T250 \${124-i*4}\`:b==='cm'||b==='tp'?\`M\${18+i*6} -4C\${72+i*3} \${87-i*.9} \${163+i*1.6} \${0-i*2.8} 250 \${121-i*3.1}\`:\`M\${40+i*3} -5C\${114+i*5.2} \${87-i*2} \${120+i*4} \${-42+i*.75} 253 \${111-i*4.4}\`}"/>\`).join('')}</svg>\`;
 const d=$('#modal'), box=$('#panel'), show=(v,c)=>c==='RUB'?v.toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽':(c==='EUR'?'€':'$')+v.toLocaleString('ru-RU',{minimumFractionDigits:v%1?2:0,maximumFractionDigits:2}), cur=()=>chosen&&fx.rates[chosen]?chosen:fx.currency, unit=(n,c=cur())=>{const cents=Math.round(n*100);return (c==='RUB'?Math.round(cents*fx.rates.RUB/100)*100:c==='EUR'?Math.round(cents*fx.rates.EUR):cents)/100}, fmt=(n,q=1)=>show(Math.round(unit(n)*100)*q/100,cur()), shownSum=arr=>arr.reduce((s,j)=>s+Math.round(unit(get(j.id).price)*100)*j.qty,0)/100, esc=s=>String(s).replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c])), get=id=>plans.find(p=>p.id===id), sum=arr=>arr.reduce((s,j)=>s+Math.round(get(j.id).price*100)*j.qty,0)/100;
-let fx={currency:'USD',rates:{USD:1}},chosen='',chat={messages:[],unread:0},idle=0,awaited=0;
+let fx={currency:'USD',rates:{USD:1}},chosen='',chat={messages:[],unread:0},idle=0,awaited=0,extend=null;
 try{chosen=localStorage.getItem('murr-currency')||''}catch{}
 let me=null,branch='all',sort=0,expanded=false,mode='',itemId='',duo=['cp','cm'],pay='sbp',working=false,pending='',fbusy=false,toastTimer,ref=null;
 let cart=[];
@@ -671,12 +730,31 @@ function comparison(){
 }
 function rows(edit){return cart.map(it=>{const p=get(it.id);return \`<div class="row">\${logo(p.brand)}<div class="sp"><b>\${p.name}</b><small>\${p.min>1?it.qty+' × '+fmt(p.price):'1 месяц'}</small>\${edit&&p.min>1?\`<div class="qty"><button \${param('minus',p.id)} \${it.qty<=p.min?'disabled':''} aria-label="Убрать место">−</button><span>\${it.qty}</span><button aria-label="Добавить место" \${param('plus',p.id)} \${it.qty>=p.max?'disabled':''}>+</button></div>\`:''}</div><strong>\${fmt(p.price,it.qty)}</strong>\${edit?\`<button class="round" \${param('remove',p.id)} aria-label="Удалить \${p.name}">\${ic('trash')}</button>\`:''}</div>\`}).join('')+\`<div class="total">За месяц<b>\${show(shownSum(cart),cur())}</b></div>\`}
 function bag(){
- panel('cart','Корзина',cart.length?rows(true)+\`<p class="note">Тестовый заказ. Деньги не спишутся, подписка не активируется.</p><button class="btn accent full" data-a="checkout">К оформлению</button><button class="btn full" data-a="close">Продолжить выбор</button><h3>Купить на сайте Claude</h3>\${[...new Set(cart.map(i=>get(i.id).brand))].map(k=>link(companies[k].site,companies[k].label,'btn outline full')).join('')}\`:empty('bag','Корзина пока пуста','Добавьте подписку, чтобы рассчитать сумму за месяц.'),'side');
+ panel('cart','Корзина',cart.length?rows(true)+\`<p class="note">Заказ оплачивается с баланса аккаунта.</p><button class="btn accent full" data-a="checkout">К оформлению</button><button class="btn full" data-a="close">Продолжить выбор</button><h3>Купить на сайте Claude</h3>\${[...new Set(cart.map(i=>get(i.id).brand))].map(k=>link(companies[k].site,companies[k].label,'btn outline full')).join('')}\`:empty('bag','Корзина пока пуста','Добавьте подписку, чтобы рассчитать сумму за месяц.'),'side');
+}
+const usdt=n=>n.toLocaleString('ru-RU',{minimumFractionDigits:n%1?2:0,maximumFractionDigits:2})+' USDT';
+const cents=n=>Math.round(n*100);
+const legal=\`<p class="hint">Оформляя заказ, вы принимаете <a class="plainlink" href="/terms" target="_blank" rel="noopener">Пользовательское соглашение</a> и <a class="plainlink" href="/privacy" target="_blank" rel="noopener">Политику конфиденциальности</a>.</p>\`;
+// What the order takes from the balance and what is there now. Short of money, the buyer is sent to support.
+function funds(total){
+ const lack=cents(total)-cents(me.balance);
+ return \`<div class="funds"><div class="pair"><span>К списанию с баланса</span><b>\${usdt(total)}</b></div><div class="pair"><span>На балансе</span><b>\${usdt(me.balance)}</b></div></div>\${lack>0?\`<div class="note">Не хватает \${usdt(lack/100)}. Баланс пополняет оператор: напишите в поддержку.</div><button class="btn accent full" data-a="support">Написать в поддержку</button>\`:''}\`
 }
 function checkout(){
  if(!me)return noauth();
  if(!cart.length)return bag();
- panel('checkout','Оформление',rows(false)+\`<h3>Способ оплаты</h3>\${['sbp','card'].map(k=>\`<label class="choice">\${ic(k==='sbp'?'qr':'card')}\${k==='sbp'?'СБП':'Банковская карта'}<input type="radio" name="pay" value="\${k}" \${k===pay?'checked':''}></label>\`).join('')}<div class="note">Тестовый режим. Данные карты и перевод денег не нужны. Заказ появится в кабинете без активации подписки.</div><button class="btn accent full" data-a="submit">Оформить без оплаты</button><p class="hint">Оформляя заказ, вы принимаете <a class="plainlink" href="/terms" target="_blank" rel="noopener">Пользовательское соглашение</a> и <a class="plainlink" href="/privacy" target="_blank" rel="noopener">Политику конфиденциальности</a>.</p><button class="btn full" data-a="cart">Вернуться в корзину</button>\`,'side')
+ if(!me.account&&!me.admin)return panel('checkout','Оформление',rows(false)+\`<div class="note">Чтобы купить подписку, нужен аккаунт. С его баланса оплачиваются заказ и продление.</div><button class="btn accent full" data-a="profile">Войти или создать аккаунт</button><button class="btn full" data-a="cart">Вернуться в корзину</button>\`,'side');
+ const total=sum(cart),enough=me.admin||cents(me.balance)>=cents(total);
+ panel('checkout','Оформление',rows(false)+(me.admin?\`<div class="note">Вы вошли как администратор. Пробная заявка создаётся без списания.</div>\`:funds(total))+(enough?\`<button class="btn accent full" data-a="submit">\${me.admin?'Создать пробную заявку':'Оплатить с баланса'}</button>\${legal}\`:'')+\`<button class="btn full" data-a="cart">Вернуться в корзину</button>\`,'side')
+}
+// Renewal: the same plans at today's prices, paid from the balance and linked to the order they continue.
+function renew(id){
+ const o=me.orders.find(x=>x.id===id);if(!o)return;
+ const items=o.items.filter(it=>get(it.id)).map(it=>({id:it.id,qty:it.qty}));
+ if(!items.length)return notify('Этот тариф больше недоступен.');
+ const total=sum(items),enough=cents(me.balance)>=cents(total);
+ extend={id,items};pending='';
+ panel('renew','Продление подписки',items.map(it=>{const p=get(it.id);return \`<div class="row">\${logo(p.brand)}<div class="sp"><b>\${p.name}</b><small>\${p.min>1?it.qty+' × '+fmt(p.price):'1 месяц'}</small></div><strong>\${fmt(p.price,it.qty)}</strong></div>\`}).join('')+funds(total)+(enough?\`<button class="btn accent full" data-a="renewgo">Продлить за \${usdt(total)}</button>\${legal}\`:'')+\`<button class="btn full" data-a="user">К заказам</button>\`,'side')
 }
 function noauth(){panel('err','Кабинет',empty('user','Нет связи с кабинетом','Проверьте соединение и повторите вход.','Обновить','retry'),'side')}
 const statusName={new:'Новая заявка',working:'В работе',issued:'Выдано',cancelled:'Отменено'};
@@ -692,19 +770,21 @@ function profile(){
  const acc=me.account;
  if(me.admin)return \`<p class="text">Вы вошли как администратор магазина. Аккаунт покупателя для этого не нужен.</p>\`;
  if(!acc)return \`<p class="text">Аккаунт сохраняет заказы, чеки и переписку с поддержкой и открывает их с любого устройства. Придумайте логин и пароль или войдите.</p><label class="fld"><span>Логин</span><input id="alogin" autocomplete="username" maxlength="32" autocapitalize="none" spellcheck="false" placeholder="Латиница и цифры, от 3 знаков"></label><label class="fld"><span>Пароль</span><input id="apass" type="password" autocomplete="current-password" maxlength="128" placeholder="От 8 знаков"></label><button class="btn accent full" data-a="signin">Войти</button><button class="btn outline full" data-a="signup">Создать аккаунт</button><p class="hint">Создавая аккаунт, вы принимаете <a class="plainlink" href="/terms" target="_blank" rel="noopener">Пользовательское соглашение</a> и <a class="plainlink" href="/privacy" target="_blank" rel="noopener">Политику конфиденциальности</a>.</p><p class="hint">Если забудете пароль, напишите в поддержку или на почту <a class="plainlink" href="mailto:support@murr.ac">support@murr.ac</a>, и мы выдадим новый.</p>\`;
- return \`<label class="fld"><span>Логин</span><input value="\${esc(acc.login)}" disabled></label><label class="fld"><span>Имя</span><input id="pname" maxlength="60" value="\${esc(acc.name)}" placeholder="Как к вам обращаться"></label><label class="fld"><span>Контакт для связи</span><input id="pcontact" maxlength="80" value="\${esc(acc.contact)}" placeholder="Telegram или почта"></label><button class="btn dark full" data-a="saveprofile">Сохранить профиль</button><h3>Смена пароля</h3><label class="fld"><span>Текущий пароль</span><input id="pold" type="password" autocomplete="current-password" maxlength="128"></label><label class="fld"><span>Новый пароль</span><input id="pnew" type="password" autocomplete="new-password" maxlength="128" placeholder="От 8 знаков"></label><button class="btn outline full" data-a="newpass">Изменить пароль</button><button class="btn full" data-a="signout">Выйти из аккаунта</button>\`
+ const kinds={topup:'Пополнение',order:'Оплата заказа',refund:'Возврат',adjust:'Корректировка'};
+ const wallet=\`<div class="funds"><div class="pair"><span>Баланс</span><b>\${usdt(me.balance)}</b></div>\${cur()==='USD'?'':\`<div class="pair"><span>По текущему курсу</span><span>≈ \${fmt(me.balance)}</span></div>\`}</div><button class="btn outline full" data-a="support">Пополнить через поддержку</button><details class="ledger"><summary>История баланса · \${me.ledger.length}</summary>\${me.ledger.map(l=>\`<div class="row"><div class="sp">\${kinds[l.kind]}\${l.note?' · '+esc(l.note):''}<small>\${when(l.created)}\${l.order?' · № '+l.order.slice(0,8).toUpperCase():''}</small></div><b class="\${l.amount>0?'plus':''}">\${l.amount>0?'+':'−'}\${usdt(Math.abs(l.amount))}</b></div>\`).join('')||'<p class="hint">Операций пока нет.</p>'}</details><h3>Профиль</h3>\`;
+ return wallet+\`<label class="fld"><span>Логин</span><input value="\${esc(acc.login)}" disabled></label><label class="fld"><span>Имя</span><input id="pname" maxlength="60" value="\${esc(acc.name)}" placeholder="Как к вам обращаться"></label><label class="fld"><span>Контакт для связи</span><input id="pcontact" maxlength="80" value="\${esc(acc.contact)}" placeholder="Telegram или почта"></label><button class="btn dark full" data-a="saveprofile">Сохранить профиль</button><h3>Смена пароля</h3><label class="fld"><span>Текущий пароль</span><input id="pold" type="password" autocomplete="current-password" maxlength="128"></label><label class="fld"><span>Новый пароль</span><input id="pnew" type="password" autocomplete="new-password" maxlength="128" placeholder="От 8 знаков"></label><button class="btn outline full" data-a="newpass">Изменить пароль</button><button class="btn full" data-a="signout">Выйти из аккаунта</button>\`
 }
 function account(view='user'){
  if(!me)return noauth();
  const acc=me.account,who=acc?acc.name||acc.login:me.admin?'Администратор':'Гость';
- const tab=\`\${me.admin?'<a class="btn outline manage-link" href="/admin">'+ic('manage')+'Управление магазином</a>':''}<div class="row" style="padding-top:2px">\${ic('user')}<div class="sp"><b>\${esc(who)}</b><small>\${acc?'Логин '+esc(acc.login):me.admin?'Владелец магазина':'Без аккаунта'}</small></div></div><div class="tabs"><button class="\${view==='user'?'active':''}" data-a="user">Заказы · \${me.orders.length}</button><button class="\${view==='saved'?'active':''}" data-a="saved">Избранное · \${me.favorites.filter(get).length}</button><button class="\${view==='profile'?'active':''}" data-a="profile">Профиль</button></div>\`;
- const entries=view==='profile'?profile():view==='saved'?me.favorites.map(id=>get(id)).filter(Boolean).map(p=>\`<div class="row">\${logo(p.brand)}<button class="sp" style="text-align:left" \${param('detail',p.id)}><b>\${p.name}</b><small>\${fmt(p.price)} в месяц</small></button>\${like(p.id)}</div>\`).join('')||empty('heart','Список пока пуст','Сохраняйте тарифы сердечком на карточке.'):(!acc&&!me.admin&&me.orders.length?\`<div class="note">Заказы привязаны к этому браузеру. <button class="plainlink" data-a="profile">Создайте аккаунт</button>, чтобы видеть их с любого устройства.</div>\`:'')+me.orders.map(o=>\`<article class="order"><div class="pair"><b>№ \${num(o)}</b><span class="pill \${o.status}">\${statusName[o.status]}</span></div><small>\${new Date(o.created).toLocaleDateString('ru-RU')} · \${o.method==='card'?'Карта':'СБП'} · Без списания</small>\${o.items.map(it=>\`<div class="row">\${logo(get(it.id)?.brand)}<div class="sp">\${esc(it.name)}\${it.qty>1?' × '+it.qty:''}</div><b>\${paid(o,it)}</b></div>\`).join('')}\${steps(o)}\${o.message?\`<div class="delivery"><strong>Сообщение магазина</strong><p>\${esc(o.message)}</p></div>\`:''}<div class="pair"><b>\${show(o.shown??o.total,o.currency||'USD')}</b><span class="order-actions"><button class="btn outline" \${param('receipt',o.id)}>Чек</button>\${(o.status==='new'||o.status==='working')?\`<button class="btn outline" \${param('cancel',o.id)}>Отменить</button>\`:o.items.some(z=>get(z.id))?\`<button class="btn outline" \${param('repeat',o.id)}>В корзину</button>\`:''}</span></div></article>\`).join('')||empty('receipt','Заказов пока нет','Здесь появятся тестовые заказы из корзины Murr.');
+ const tab=\`\${me.admin?'<a class="btn outline manage-link" href="/admin">'+ic('manage')+'Управление магазином</a>':''}<div class="row" style="padding-top:2px">\${ic('user')}<div class="sp"><b>\${esc(who)}</b><small>\${acc?'Логин '+esc(acc.login):me.admin?'Владелец магазина':'Без аккаунта'}</small></div>\${acc?\`<button class="wallet" data-a="profile" aria-label="Баланс">\${usdt(me.balance)}</button>\`:''}</div><div class="tabs"><button class="\${view==='user'?'active':''}" data-a="user">Заказы · \${me.orders.length}</button><button class="\${view==='saved'?'active':''}" data-a="saved">Избранное · \${me.favorites.filter(get).length}</button><button class="\${view==='profile'?'active':''}" data-a="profile">Профиль</button></div>\`;
+ const entries=view==='profile'?profile():view==='saved'?me.favorites.map(id=>get(id)).filter(Boolean).map(p=>\`<div class="row">\${logo(p.brand)}<button class="sp" style="text-align:left" \${param('detail',p.id)}><b>\${p.name}</b><small>\${fmt(p.price)} в месяц</small></button>\${like(p.id)}</div>\`).join('')||empty('heart','Список пока пуст','Сохраняйте тарифы сердечком на карточке.'):(!acc&&!me.admin&&me.orders.length?\`<div class="note">Заказы привязаны к этому браузеру. <button class="plainlink" data-a="profile">Создайте аккаунт</button>, чтобы видеть их с любого устройства.</div>\`:'')+me.orders.map(o=>\`<article class="order"><div class="pair"><b>№ \${num(o)}</b><span class="pill \${o.status}">\${statusName[o.status]}</span></div><small>\${new Date(o.created).toLocaleDateString('ru-RU')} · \${o.paid?'Оплачено с баланса':'Без списания'}\${o.renews?' · Продление':''}</small>\${o.items.map(it=>\`<div class="row">\${logo(get(it.id)?.brand)}<div class="sp">\${esc(it.name)}\${it.qty>1?' × '+it.qty:''}</div><b>\${paid(o,it)}</b></div>\`).join('')}\${steps(o)}\${o.message?\`<div class="delivery"><strong>Сообщение магазина</strong><p>\${esc(o.message)}</p></div>\`:''}<div class="pair"><b>\${show(o.shown??o.total,o.currency||'USD')}</b><span class="order-actions"><button class="btn outline" \${param('receipt',o.id)}>Чек</button>\${(o.status==='new'||o.status==='working')?\`<button class="btn outline" \${param('cancel',o.id)}>Отменить</button>\`:o.items.some(z=>get(z.id))?(o.status==='issued'&&me.account?\`<button class="btn outline" \${param('renew',o.id)}>Продлить</button>\`:\`<button class="btn outline" \${param('repeat',o.id)}>В корзину</button>\`):''}</span></div></article>\`).join('')||empty('receipt','Заказов пока нет','Здесь появятся тестовые заказы из корзины Murr.');
  panel(view,'Личный кабинет',tab+entries,'side')
 }
 function receipt(id){
  const o=me.orders.find(x=>x.id===id);if(!o)return;
  const c=o.currency||'USD';
- panel('receipt','Чек № '+num(o),\`<div class="receipt"><div class="pair"><b class="shop">Murr</b><span class="pill \${o.status}">\${statusName[o.status]}</span></div><dl><div><dt>Дата заказа</dt><dd>\${when(o.created)}</dd></div><div><dt>Покупатель</dt><dd>\${esc(me.account?me.account.login:me.email)}</dd></div><div><dt>Способ оплаты</dt><dd>\${o.method==='card'?'Банковская карта':'СБП'}</dd></div></dl>\${o.items.map(it=>\`<div class="row"><div class="sp"><b>\${esc(it.name)}</b><small>\${it.qty} × \${show(it.shown??it.price,c)}</small></div><b>\${paid(o,it)}</b></div>\`).join('')}<div class="total">Итого<b>\${show(o.shown??o.total,c)}</b></div><div class="pair sub"><span>В расчётной валюте</span><span>\${o.total.toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})} USDT</span></div><h3>Выдача</h3>\${steps(o)}\${o.message?\`<div class="delivery"><strong>Сообщение магазина</strong><p>\${esc(o.message)}</p></div>\`:''}<div class="pair sub"><span>Вопросы по заказу</span><a class="plainlink" href="mailto:support@murr.ac">support@murr.ac</a></div><p class="note">Тестовый заказ. Деньги не списывались, подписка не активировалась.</p></div><button class="btn dark full noprint" data-a="print">Распечатать или сохранить в PDF</button><button class="btn full noprint" data-a="user">К заказам</button>\`,'side')
+ panel('receipt','Чек № '+num(o),\`<div class="receipt"><div class="pair"><b class="shop">Murr</b><span class="pill \${o.status}">\${statusName[o.status]}</span></div><dl><div><dt>Дата заказа</dt><dd>\${when(o.created)}</dd></div><div><dt>Покупатель</dt><dd>\${esc(me.account?me.account.login:me.email)}</dd></div><div><dt>Способ оплаты</dt><dd>\${o.paid?'С баланса аккаунта':'Без оплаты'}</dd></div></dl>\${o.items.map(it=>\`<div class="row"><div class="sp"><b>\${esc(it.name)}</b><small>\${it.qty} × \${show(it.shown??it.price,c)}</small></div><b>\${paid(o,it)}</b></div>\`).join('')}<div class="total">Итого<b>\${show(o.shown??o.total,c)}</b></div><div class="pair sub"><span>В расчётной валюте</span><span>\${o.total.toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})} USDT</span></div><h3>Выдача</h3>\${steps(o)}\${o.message?\`<div class="delivery"><strong>Сообщение магазина</strong><p>\${esc(o.message)}</p></div>\`:''}<div class="pair sub"><span>Вопросы по заказу</span><a class="plainlink" href="mailto:support@murr.ac">support@murr.ac</a></div>\${o.paid?\`<p class="note">Оплачено с баланса: \${usdt(o.paid)}.</p>\`:'<p class="note">Пробная заявка. Деньги не списывались.</p>'}</div><button class="btn dark full noprint" data-a="print">Распечатать или сохранить в PDF</button><button class="btn full noprint" data-a="user">К заказам</button>\`,'side')
 }
 const thread=()=>chat.messages.map(m=>\`<div class="msg \${m.author==='user'?'mine':'theirs'}\${m.corrected?' old':''}">\${m.bot?'<span class="bot">Автоматический помощник'+(m.corrected?' · уточнено оператором ниже':'')+'</span>':''}<p>\${esc(m.body)}</p><time>\${when(m.created)}</time></div>\`).join('')||\`<p class="hint">Напишите нам. Ответ появится в этом окне.</p>\`;
 function redraw(){const list=$('#chat');if(list){list.innerHTML=thread();list.scrollTop=list.scrollHeight}}
@@ -765,18 +845,27 @@ async function run(btn){
  case 'cart':await initial;bag();break;
  case 'remove':cart=cart.filter(it=>it.id!==id);change();break;
  case 'plus':case 'minus':{let it=cart.find(x=>x.id===id);it.qty=Math.min(get(id).max,Math.max(get(id).min,it.qty+(a==='plus'?1:-1)));change();break}
- case 'checkout':checkout();break;
+ case 'checkout':await api('me');checkout();break;
  case 'submit':{
   if(!cart.length||!me)return;
   if(!pending)pending=crypto.randomUUID();
   actionsBusy(true);
-  try{await api('orders',{requestId:pending,items:cart,method:pay,total:sum(cart),currency:cur(),shown:shownSum(cart)});cart=[];pending='';refresh();panel('success','Заказ сохранён',\`<div class="empty">\${ic('tick')}<h3>Пробный заказ в кабинете</h3><span>Оплаты и активации подписки не было.</span><button class="btn accent" data-a="user">Мои заказы</button><button class="btn" data-a="back">Вернуться в каталог</button></div>\`)}
-  catch(e){if(e.status===409){pending='';await api('me');refresh();bag();notify('Условия заказа изменились. Проверьте сумму в корзине.')}else throw e}
+  try{await api('orders',{requestId:pending,items:cart,method:pay,total:sum(cart),currency:cur(),shown:shownSum(cart)});cart=[];pending='';refresh();panel('success','Заказ сохранён',\`<div class="empty">\${ic('tick')}<h3>Заказ оформлен</h3><span>\${me.admin?'Пробная заявка создана без списания.':'Стоимость списана с баланса. Статус заказа виден в кабинете.'}</span><button class="btn accent" data-a="user">Мои заказы</button><button class="btn" data-a="back">Вернуться в каталог</button></div>\`)}
+  catch(e){if(e.status===402){pending='';await api('me');checkout();notify(e.message)}else if(e.status===409){pending='';await api('me');refresh();bag();notify('Условия заказа изменились. Проверьте сумму в корзине.')}else throw e}
   finally{actionsBusy(false)}break
  }
  case 'cancel':actionsBusy(true);try{await api('cancel',{id});account()}finally{actionsBusy(false)}break;
  case 'repeat':{const o=me.orders.find(o=>o.id===id);for(const q of o.items){if(get(q.id)&&!cart.find(i=>i.id===q.id))cart.push({id:q.id,qty:q.qty})}change();break}
 
+ case 'renew':await api('me');renew(id);break;
+ case 'renewgo':{
+  if(!extend)return;
+  if(!pending)pending=crypto.randomUUID();
+  actionsBusy(true);
+  try{await api('orders',{requestId:pending,items:extend.items,method:'sbp',total:sum(extend.items),currency:cur(),shown:shownSum(extend.items),renews:extend.id});pending='';extend=null;account('user');flash('Продление оформлено. Стоимость списана с баланса.')}
+  catch(e){if(e.status===402||e.status===409){pending='';await api('me');renew(extend.id);notify(e.status===402?e.message:'Цена изменилась. Проверьте сумму и повторите.')}else throw e}
+  finally{actionsBusy(false)}break
+ }
  case 'receipt':receipt(id);break;
  case 'print':window.print();break;
  case 'support':await initial;if(!me)return noauth();await support();break;
@@ -930,6 +1019,12 @@ aside{background:#f0eee7;border-right:1px solid #e0ddd3;position:sticky;top:0;he
 .tg-actions .btn,.tg-pick .btn{min-height:40px;padding:9px 16px;font-size:.9rem}
 .tg-pick{display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:0 24px 8px}
 .tg-error{margin:0 24px 20px}
+#drawer .field input{width:100%;border:1px solid #d4d0c6;background:#fff}
+.wallet-sum{border:0!important;padding:0!important}
+.wallet-title{font:560 1.05rem/1.3 -apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif;margin:22px 0 6px}
+#drawer .line-item{padding:10px 0;border-top:1px solid var(--thin)}
+#drawer .line-item>div{flex:1;min-width:0}
+.sheet.people .acts{display:flex;gap:6px;flex-wrap:wrap}
 `],
   "/admin.js":["text/javascript", `'use strict';
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
@@ -1068,7 +1163,12 @@ async function loadThreads(){
   if(drawer.open&&$('#talk')&&talk){const fresh=await ask('admin/support?thread='+encodeURIComponent(talk.thread));if(fresh.messages.length!==talk.messages.length&&$('#talk')){talk=fresh;$('#talk').innerHTML=talkBody();$('#talk').scrollTop=$('#talk').scrollHeight}}
  }catch(e){if(view==='support'&&!drawer.open&&ready)toast(e.message)}
 }
-let aiInfo=null,tgInfo=null;
+let aiInfo=null,tgInfo=null,wallet=null;
+const kinds={topup:'Пополнение',order:'Оплата заказа',refund:'Возврат',adjust:'Корректировка'};
+function walletBox(stay){
+ const w=wallet;
+ pop('Баланс · '+escapeHTML(w.login),\`<div class="info"><div class="total wallet-sum"><span>На балансе</span><b>\${money(w.balance)}</b></div></div><label class="field"><span>Сумма, USDT</span><input id="wamount" inputmode="decimal" autocomplete="off" placeholder="Например, 20"></label><label class="field"><span>Комментарий</span><input id="wnote" maxlength="200" autocomplete="off" placeholder="Например, СБП, 1 800 ₽"></label><div class="modal-foot">\${button('wadd','Начислить','btn accent')}\${button('wtake','Списать','btn outline')}</div><p class="hint">Начисляйте после того, как получили оплату. Списание нужно, чтобы исправить ошибку.</p><h3 class="wallet-title">История</h3>\${w.history.map(h=>\`<div class="line-item"><div><b>\${kinds[h.kind]}\${h.note?' · '+escapeHTML(h.note):''}</b><small>\${stamp(h.created)}\${h.order?' · № '+h.order.substring(0,8).toUpperCase():''}</small></div><strong>\${h.amount>0?'+':'−'}\${money(Math.abs(h.amount))}</strong></div>\`).join('')||'<p class="hint">Операций пока нет.</p>'}\`,stay)
+}
 function tgBox(){
  const el=$('#tgbox');if(!el)return;const t=tgInfo;
  if(!t){el.innerHTML=\`<div class="box-title"><div><h2>Беседа в Telegram</h2><p class="box-sub">Загружаем настройки…</p></div></div>\`;return}
@@ -1097,7 +1197,7 @@ function openThread(stay){
 }
 async function loadUsers(){try{buyers=(await ask('admin/users')).users;if(view==='users'&&!drawer.open)people()}catch(e){if(ready)toast(e.message)}}
 function people(){
- root.innerHTML=\`<div class="box"><div class="box-title"><div><h2>Покупатели</h2><p class="box-sub">Аккаунты, созданные на витрине. Гости без аккаунта сюда не попадают.</p></div></div>\${buyers.length?\`<table class="sheet people"><thead><tr><th>Логин</th><th>Имя</th><th>Контакт</th><th>Заказы</th><th>Создан</th><th></th></tr></thead><tbody>\${buyers.map(u=>\`<tr><td><b>\${escapeHTML(u.login)}</b></td><td>\${escapeHTML(u.name||'Не указано')}</td><td>\${escapeHTML(u.contact||'Не указан')}</td><td>\${u.orders}</td><td>\${stamp(u.created)}</td><td>\${button('newpass','Новый пароль','btn outline','data-id="'+escapeHTML(u.login)+'"')}</td></tr>\`).join('')}</tbody></table>\`:\`<div class="blank">\${letter}<h2>Аккаунтов пока нет</h2><p>Покупатель создаёт аккаунт сам, в профиле на витрине.</p></div>\`}</div><p class="footnote">Пароли хранятся в виде хеша, увидеть их нельзя. Если покупатель забыл пароль, выдайте новый и передайте его лично.</p>\`
+ root.innerHTML=\`<div class="box"><div class="box-title"><div><h2>Покупатели</h2><p class="box-sub">Аккаунты, созданные на витрине. Гости без аккаунта сюда не попадают.</p></div></div>\${buyers.length?\`<table class="sheet people"><thead><tr><th>Логин</th><th>Имя</th><th>Контакт</th><th>Баланс</th><th>Заказы</th><th>Создан</th><th></th></tr></thead><tbody>\${buyers.map(u=>\`<tr><td><b>\${escapeHTML(u.login)}</b></td><td>\${escapeHTML(u.name||'Не указано')}</td><td>\${escapeHTML(u.contact||'Не указан')}</td><td class="money">\${money(u.balance)}</td><td>\${u.orders}</td><td>\${stamp(u.created)}</td><td class="acts">\${button('wallet','Баланс','btn dark','data-id="'+escapeHTML(u.login)+'"')}\${button('newpass','Новый пароль','btn outline','data-id="'+escapeHTML(u.login)+'"')}</td></tr>\`).join('')}</tbody></table>\`:\`<div class="blank">\${letter}<h2>Аккаунтов пока нет</h2><p>Покупатель создаёт аккаунт сам, в профиле на витрине.</p></div>\`}</div><p class="footnote">Пароли хранятся в виде хеша, увидеть их нельзя. Если покупатель забыл пароль, выдайте новый и передайте его лично.</p>\`
 }
 const parseUSD=t=>/^\\d{1,5}([.,]\\d{1,2})?$/.test(t.trim())?Number(t.trim().replace(',','.')):NaN;
 function dirty(row){
@@ -1141,7 +1241,7 @@ function pop(title,body,stay=false){
 }
 const deliveryText='Тестовая выдача оформлена. Списания и активации подписки не было.';
 const timeline=o=>\`<details class="activity"><summary>История статусов · \${o.history.length}</summary>\${o.history.map(h=>\`<div class="step \${h.status}">\${label[h.status]}<small>\${stamp(h.at)}</small></div>\`).join('')}</details>\`;
-const lines=o=>\`<div class="info"><div class="p-head">\${ic('user')}<span>\${escapeHTML(o.customer||'Не указан')}\${o.contact?' · '+escapeHTML(o.contact):''}</span>\${o.customer?actionBtn('copy',o.id,'Скопировать имя','copy'):''}</div>\${o.items.map(i=>\`<div class="line-item">\${logo()}<div><b>\${escapeHTML(i.name)}</b><small>\${i.qty>1?i.qty+' × '+money(i.price):'1 месяц'}</small></div><strong>\${money(i.price*i.qty)}</strong></div>\`).join('')}<div class="total"><small>\${o.method==='sbp'?'СБП':'Карта'} · Без списания\${o.currency!=='USD'?' · покупатель видел '+buyer(o):''}</small><b>\${money(o.total)}</b></div></div>\`;
+const lines=o=>\`<div class="info"><div class="p-head">\${ic('user')}<span>\${escapeHTML(o.customer||'Не указан')}\${o.contact?' · '+escapeHTML(o.contact):''}</span>\${o.customer?actionBtn('copy',o.id,'Скопировать имя','copy'):''}</div>\${o.items.map(i=>\`<div class="line-item">\${logo()}<div><b>\${escapeHTML(i.name)}</b><small>\${i.qty>1?i.qty+' × '+money(i.price):'1 месяц'}</small></div><strong>\${money(i.price*i.qty)}</strong></div>\`).join('')}<div class="total"><small>\${o.paid?'Оплачено с баланса':'Без списания'}\${o.renews?' · продление № '+o.renews.substring(0,8).toUpperCase():''}\${o.currency!=='USD'?' · покупатель видел '+buyer(o):''}</small><b>\${money(o.total)}</b></div></div>\`;
 function openOrder(id){
  const o=ticket(id);if(!o)return;
  orderId=id;ack='';const active=['new','working'].includes(o.status);
@@ -1191,7 +1291,7 @@ async function sendOrder(){
 
 function download(){
  const safe=v=>{let s=String(v??'');if(/^\\s*[=+\\-@]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"'};
- const table=[['Номер','Дата UTC','Клиент','Контакт','Тариф','Сумма USDT','Валюта покупателя','Сумма покупателя','Статус','Тип'],...filtered().map(o=>[o.id,o.created,o.customer,o.contact,fmtItems(o),o.total.toFixed(2),o.currency,o.shown.toFixed(2),label[o.status],'Демо'])];
+ const table=[['Номер','Дата UTC','Клиент','Контакт','Тариф','Сумма USDT','Валюта покупателя','Сумма покупателя','Статус','Тип'],...filtered().map(o=>[o.id,o.created,o.customer,o.contact,fmtItems(o),o.total.toFixed(2),o.currency,o.shown.toFixed(2),label[o.status],o.paid?'Оплачено с баланса':'Без оплаты'])];
  const file=URL.createObjectURL(new Blob(['\\uFEFF'+table.map(row=>row.map(safe).join(';')).join('\\r\\n')],{type:'text/csv;charset=utf-8'}));
  const a=document.createElement('a');a.href=file;a.download='murr-orders-'+new Date().toISOString().slice(0,10)+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(file),2500)
 }
@@ -1201,6 +1301,14 @@ async function run(b){
  if(drawer.open&&$('#problem'))$('#problem').hidden=true;
  switch(op){
  case 'create':createOrder();break;
+ case 'wallet':wallet=await ask('admin/balance?login='+encodeURIComponent(id));walletBox();break;
+ case 'wadd':case 'wtake':{
+  const raw=$('#wamount').value.trim().replace(',','.'),value=Number(raw);
+  if(!/^\\d{1,6}(\\.\\d{1,2})?$/.test(raw)||!value){$('#wamount').focus();throw Error('Укажите сумму в USDT, например 20 или 19,99.')}
+  b.disabled=true;
+  try{wallet=await ask('admin/balance',{login:wallet.login,amount:op==='wadd'?value:-value,note:$('#wnote').value.trim()});walletBox(true);loadUsers();toast(op==='wadd'?'Начислено '+money(value):'Списано '+money(value))}
+  finally{b.disabled=false}break
+ }
  case 'remove':{
   const area=$('#confirm');ack='';area.hidden=false;
   area.innerHTML=\`<div class="note"><strong>Удалить заявку?</strong><p>Она исчезнет из админки и из кабинета покупателя. Вернуть её будет нельзя.</p></div><div class="modal-foot">\${button('hide','Назад','btn outline')}\${button('removego','Удалить заявку','btn bad')}</div>\`;

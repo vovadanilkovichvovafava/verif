@@ -1,4 +1,4 @@
-// Public storefront features: regional currency, buyer accounts and profile, receipts data, support chat, owner tools.
+// Public storefront features: regional currency, buyer accounts and profile, balance, receipts data, support chat, owner tools.
 // SQLite by default. TEST_DATABASE_URL runs the same checks against an empty PostgreSQL database.
 import {spawn} from 'node:child_process';
 import assert from 'node:assert/strict';
@@ -43,19 +43,12 @@ try{
  // Region decides the currency a buyer sees. Prices stay in USDT underneath.
  const first=await ru('/api/me');
  assert.equal(first.fx.currency,'RUB');assert.deepEqual(first.fx.rates,{USD:1,EUR:0.9,RUB:90.5});assert.equal(first.account,null);
+ assert.equal(first.balance,0);assert.deepEqual(first.ledger,[]);
  assert.equal((await de('/api/me')).fx.currency,'EUR');
  assert.equal((await us('/api/me')).fx.currency,'USD');
  assert.equal((await browser()('/api/me')).fx.currency,'USD');
-
- await ru('/api/orders',409,order([{id:'cp',qty:1}],20,{currency:'RUB',shown:1800}));
- await ru('/api/orders',409,order([{id:'cp',qty:1}],20,{currency:'GBP',shown:20}));
- const rub=(await ru('/api/orders',200,order([{id:'cp',qty:1}],20,{currency:'RUB',shown:1810}))).orders[0];
- assert.equal(rub.currency,'RUB');assert.equal(rub.shown,1810);assert.equal(rub.total,20);assert.equal(rub.items[0].shown,1810);
- assert.deepEqual(rub.history.map(step=>step.status),['new']);
- const eur=(await de('/api/orders',200,order([{id:'ts',qty:3}],75,{currency:'EUR',shown:67.5}))).orders[0];
- assert.equal(eur.currency,'EUR');assert.equal(eur.shown,67.5);assert.equal(eur.items[0].shown,22.5);
- const usd=(await us('/api/orders',200,order([{id:'cm',qty:1}],100))).orders[0];
- assert.equal(usd.currency,'USD');assert.equal(usd.shown,100);
+ // An order needs an account: a guest is asked to sign in.
+ assert.match((await ru('/api/orders',403,order([{id:'cp',qty:1}],20))).error,/войдите в аккаунт/);
 
  // Support chat: a guest writes, the owner answers, the guest sees an unread reply.
  await ru('/api/support',400,{body:'   '});
@@ -79,7 +72,7 @@ try{
  assert.equal((await ru('/api/me')).unread,0);
  assert.equal((await de('/api/support')).messages.length,0);
 
- // An account: the guest's orders and chat move into it, and it opens from another browser.
+ // An account: the guest's chat moves into it, and it opens from another browser.
  await ru('/api/account/register',400,{login:'ab',password:'long-enough-1'});
  await ru('/api/account/register',400,{login:'tester_1',password:'short'});
  await ru('/api/account/register',409,{login:'Admin',password:'long-enough-1'});
@@ -87,42 +80,105 @@ try{
  await de('/api/account/register',409,{login:'tester_1',password:'another-pass-1'});
  let mine=await ru('/api/me');
  assert.deepEqual(mine.account,{login:'tester_1',name:'',contact:''});assert.equal(mine.email,'tester_1');
- assert.deepEqual(mine.orders.map(item=>item.id),[rub.id]);
+ assert.equal(mine.balance,0);assert.equal(mine.orders.length,0);
  assert.equal((await ru('/api/support')).messages.length,2);
+ const moved=(await owner('/api/admin/support')).threads[0];
+ assert.equal(moved.label,'tester_1');assert.match(moved.thread,/^user-[a-f0-9]{32}$/);
+
+ // Balance: only the owner credits it, in USDT. A deduction cannot take it below zero.
+ assert.match((await ru('/api/orders',402,order([{id:'cp',qty:1}],20))).error,/не хватает средств/);
+ await ru('/api/admin/balance',401,{login:'tester_1',amount:100});
+ assert.equal((await owner('/api/admin/balance?login=tester_1')).balance,0);
+ await owner('/api/admin/balance',404,{login:'nobody_here',amount:10});
+ for(const amount of [0,'10',0.001,1e9])await owner('/api/admin/balance',400,{login:'tester_1',amount});
+ let wallet=await owner('/api/admin/balance',200,{login:'tester_1',amount:150,note:'СБП, 13 575 ₽'});
+ assert.equal(wallet.balance,150);assert.deepEqual(wallet.history.map(item=>[item.amount,item.kind,item.note]),[[150,'topup','СБП, 13 575 ₽']]);
+ await owner('/api/admin/balance',422,{login:'tester_1',amount:-500});
+ wallet=await owner('/api/admin/balance',200,{login:'tester_1',amount:-10,note:'Ошибка при начислении'});
+ assert.equal(wallet.balance,140);assert.equal(wallet.history[0].kind,'adjust');
+ mine=await ru('/api/me');
+ assert.equal(mine.balance,140);assert.deepEqual(mine.ledger.map(item=>item.amount),[-10,150]);
+
+ // An order is paid from the balance at once. The buyer still sees the amount in their own currency.
+ await ru('/api/orders',409,order([{id:'cp',qty:1}],20,{currency:'RUB',shown:1800}));
+ await ru('/api/orders',409,order([{id:'cp',qty:1}],20,{currency:'GBP',shown:20}));
+ const request=order([{id:'cp',qty:1}],20,{currency:'RUB',shown:1810});
+ mine=await ru('/api/orders',200,request);
+ const rub=mine.orders[0];
+ assert.equal(rub.currency,'RUB');assert.equal(rub.shown,1810);assert.equal(rub.total,20);assert.equal(rub.items[0].shown,1810);
+ assert.equal(rub.paid,20);assert.equal(rub.renews,'');assert.deepEqual(rub.history.map(step=>step.status),['new']);
+ assert.equal(mine.balance,120);assert.deepEqual(mine.ledger[0],{amount:-20,kind:'order',order:rub.id,note:'',created:rub.created});
+ // The same request sent twice is one order and one charge.
+ mine=await ru('/api/orders',200,request);
+ assert.equal(mine.orders.length,1);assert.equal(mine.balance,120);
+
+ await de('/api/account/register',200,{login:'buyer_de',password:'long-enough-2'});
+ await us('/api/account/register',200,{login:'buyer_us',password:'long-enough-3'});
+ await owner('/api/admin/balance',200,{login:'buyer_de',amount:100});
+ await owner('/api/admin/balance',200,{login:'buyer_us',amount:100});
+ mine=await de('/api/orders',200,order([{id:'ts',qty:3}],75,{currency:'EUR',shown:67.5}));
+ const eur=mine.orders[0];
+ assert.equal(eur.currency,'EUR');assert.equal(eur.shown,67.5);assert.equal(eur.items[0].shown,22.5);assert.equal(mine.balance,25);
+ mine=await us('/api/orders',200,order([{id:'cm',qty:1}],100));
+ const usd=mine.orders[0];
+ assert.equal(usd.currency,'USD');assert.equal(usd.shown,100);assert.equal(mine.balance,0);
+ await us('/api/orders',402,order([{id:'cp',qty:1}],20));
  const desk=await owner('/api/admin');
  assert.equal(desk.orders.find(item=>item.id===rub.id).customer,'tester_1');
  assert.equal(desk.orders.find(item=>item.id===rub.id).currency,'RUB');assert.equal(desk.orders.find(item=>item.id===rub.id).shown,1810);
- assert.match(desk.orders.find(item=>item.id===eur.id).customer,/^Гость /);
- const moved=(await owner('/api/admin/support')).threads[0];
- assert.equal(moved.label,'tester_1');assert.match(moved.thread,/^user-[a-f0-9]{32}$/);
+ assert.equal(desk.orders.find(item=>item.id===rub.id).paid,20);
+ assert.equal(desk.orders.find(item=>item.id===eur.id).customer,'buyer_de');
 
  await ru('/api/account/profile',400,{name:'<b>Иван</b>',contact:''});
  assert.deepEqual(await ru('/api/account/profile',200,{name:' Иван ',contact:'@ivan_tg'}),{name:'Иван',contact:'@ivan_tg'});
  assert.equal((await ru('/api/me')).account.contact,'@ivan_tg');
  assert.equal((await owner('/api/admin')).orders.find(item=>item.id===rub.id).contact,'@ivan_tg');
  assert.equal((await owner('/api/admin/support?thread='+moved.thread)).buyer.contact,'@ivan_tg');
- await de('/api/account/profile',401,{name:'',contact:''});
+ await browser()('/api/account/profile',401,{name:'',contact:''});
 
- // The owner removes an order for good. It leaves the buyer's cabinet too. Nobody else may do it.
+ // The owner removes an order for good. It leaves the buyer's cabinet, and a paid order that was never issued gives the money back.
  await de('/api/admin/delete',401,{ids:[eur.id]});
  await owner('/api/admin/delete',400,{ids:[]});
  await owner('/api/admin/delete',400,{ids:['not-an-id']});
  const cleared=await owner('/api/admin/delete',200,{ids:[eur.id,randomUUID()]});
  assert.equal(cleared.removed,1);assert(!cleared.orders.some(item=>item.id===eur.id));assert.equal(cleared.orders.length,2);
- assert.equal((await de('/api/me')).orders.length,0);
+ mine=await de('/api/me');
+ assert.equal(mine.orders.length,0);assert.equal(mine.balance,100);assert.deepEqual(mine.ledger[0].kind,'refund');assert.equal(mine.ledger[0].note,'Заявка удалена');
  assert.equal((await owner('/api/admin/delete',200,{ids:[eur.id]})).removed,0);
 
- // The owner moves the order along. The buyer sees every step for the receipt.
+ // A cancelled order returns its money once, whether the buyer cancels or the owner does.
+ mine=await us('/api/cancel',200,{id:usd.id});
+ assert.equal(mine.orders[0].status,'cancelled');assert.equal(mine.balance,100);
+ assert.equal((await us('/api/cancel',200,{id:usd.id})).balance,100);
+ const refused=(await de('/api/orders',200,order([{id:'cp',qty:1}],20,{currency:'EUR',shown:18}))).orders[0];
+ assert.equal((await de('/api/me')).balance,80);
+ await owner('/api/admin/order',200,{id:refused.id,status:'cancelled',updated:refused.updated,note:'',message:''});
+ mine=await de('/api/me');
+ assert.equal(mine.balance,100);assert.deepEqual(mine.ledger.slice(0,2).map(item=>[item.amount,item.kind]),[[20,'refund'],[-20,'order']]);
+
+ // The owner moves the order along. The buyer sees every step for the receipt. An issued order keeps its payment.
  const work=(await owner('/api/admin/order',200,{id:rub.id,status:'working',updated:rub.updated,note:'',message:''})).orders.find(item=>item.id===rub.id);
  await owner('/api/admin/order',200,{id:rub.id,status:'issued',updated:work.updated,note:'',message:'Готово'});
- const done=(await ru('/api/me')).orders[0];
+ mine=await ru('/api/me');
+ const done=mine.orders[0];
  assert.deepEqual(done.history.map(step=>step.status),['new','working','issued']);assert.equal(done.message,'Готово');assert(!('note' in done));
+ assert.equal(mine.balance,120);
+
+ // Renewal: a new order for the same plan, paid from the balance and linked to the one it renews.
+ mine=await ru('/api/orders',200,order([{id:'cp',qty:1}],20,{currency:'RUB',shown:1810,renews:rub.id}));
+ const renewal=mine.orders[0];
+ assert.equal(renewal.renews,rub.id);assert.equal(renewal.paid,20);assert.equal(mine.balance,100);assert.equal(mine.ledger[0].note,'Продление');
+ assert.equal((await owner('/api/admin')).orders.find(item=>item.id===renewal.id).renews,rub.id);
+ // Somebody else's order cannot be renewed.
+ await de('/api/orders',409,order([{id:'cp',qty:1}],20,{currency:'EUR',shown:18,renews:rub.id}));
+ await ru('/api/orders',400,order([{id:'cp',qty:1}],20,{renews:'not-an-id'}));
 
  const phone=browser('RU');
  await phone('/api/account/login',401,{login:'tester_1',password:'wrong-password'});
  await phone('/api/account/login',401,{login:'nobody_here',password:'long-enough-1'});
  await phone('/api/account/login',200,{login:'TESTER_1',password:'long-enough-1'});
- assert.deepEqual((await phone('/api/me')).orders.map(item=>item.id),[rub.id]);
+ mine=await phone('/api/me');
+ assert.deepEqual(mine.orders.map(item=>item.id),[renewal.id,rub.id]);assert.equal(mine.balance,100);
  await ru('/api/account/password',401,{current:'wrong-password',next:'changed-pass-2'});
  await ru('/api/account/password',400,{current:'long-enough-1',next:'short'});
  await ru('/api/account/password',200,{current:'long-enough-1',next:'changed-pass-2'});
@@ -130,7 +186,7 @@ try{
  assert.equal((await ru('/api/me')).account.login,'tester_1');
  await ru('/api/account/logout',200,{});
  mine=await ru('/api/me');
- assert.equal(mine.account,null);assert.equal(mine.orders.length,0);assert.equal(mine.email,'Гость');
+ assert.equal(mine.account,null);assert.equal(mine.orders.length,0);assert.equal(mine.email,'Гость');assert.equal(mine.balance,0);
 
  // Ten wrong passwords close the login for the address that guessed. Its owner signs in from elsewhere.
  const thief=browser('US');
@@ -139,17 +195,21 @@ try{
  await ru('/api/account/login',200,{login:'tester_1',password:'changed-pass-2'});
  await ru('/api/account/logout',200,{});
 
- // A buyer may hold ten open orders. Cancelling one makes room again.
+ // A buyer may hold ten open orders. Cancelling one makes room again and returns its money.
  const hoarder=browser('US');
+ await hoarder('/api/account/register',200,{login:'hoarder_1',password:'long-enough-4'});
+ await owner('/api/admin/balance',200,{login:'hoarder_1',amount:300});
  let held;
  for(let i=0;i<10;i++)held=(await hoarder('/api/orders',200,order([{id:'cp',qty:1}],20))).orders[0];
  assert.match((await hoarder('/api/orders',429,order([{id:'cp',qty:1}],20))).error,/10 открытых заявок/);
- await hoarder('/api/cancel',200,{id:held.id});
- assert.equal((await hoarder('/api/orders',200,order([{id:'cp',qty:1}],20))).orders.length,11);
+ assert.equal((await hoarder('/api/cancel',200,{id:held.id})).balance,120);
+ mine=await hoarder('/api/orders',200,order([{id:'cp',qty:1}],20));
+ assert.equal(mine.orders.length,11);assert.equal(mine.balance,100);
 
  // A forgotten password: the owner issues a new one, old sessions end.
  const list=(await owner('/api/admin/users')).users;
- assert.equal(list.length,1);assert.equal(list[0].login,'tester_1');assert.equal(list[0].orders,1);assert.equal(list[0].contact,'@ivan_tg');
+ const listed=list.find(item=>item.login==='tester_1');
+ assert.equal(list.length,4);assert.equal(listed.orders,2);assert.equal(listed.contact,'@ivan_tg');assert.equal(listed.balance,100);
  await ru('/api/admin/users',401);
  await owner('/api/admin/users',404,{login:'nobody_here'});
  const issued=await owner('/api/admin/users',200,{login:'tester_1'});
@@ -166,10 +226,12 @@ try{
  assert.deepEqual(fx.rates,{USD:1,EUR:0.99,RUB:99.55});
  assert.deepEqual((await de('/api/me')).fx.rates,{USD:1,EUR:0.99,RUB:99.55});
  await de('/api/orders',409,order([{id:'cp',qty:1}],20,{currency:'EUR',shown:18}));
- assert.equal((await de('/api/orders',200,order([{id:'cp',qty:1}],20,{currency:'EUR',shown:19.8}))).orders[0].shown,19.8);
+ mine=await de('/api/orders',200,order([{id:'cp',qty:1}],20,{currency:'EUR',shown:19.8}));
+ // The markup changes what the buyer sees, not what the balance is charged.
+ assert.equal(mine.orders[0].shown,19.8);assert.equal(mine.orders[0].paid,20);assert.equal(mine.balance,80);
  await ru('/api/admin/fx',401);
 
- // Accounts, chat, settings and the markup survive a restart.
+ // Accounts, balances, chat, settings and the markup survive a restart.
  await stop();
  // A password hash from the first release still signs in and is then stored with the current cost.
  if(!env.DATABASE_URL){
@@ -189,8 +251,9 @@ try{
   await veteran('/api/account/logout',200,{});
   await browser('US')('/api/account/login',200,{login:'old_timer',password:'first-release-1'});
  }
- assert.equal((await ru('/api/me')).account.login,'tester_1');
+ mine=await ru('/api/me');
+ assert.equal(mine.account.login,'tester_1');assert.equal(mine.balance,100);assert.equal(mine.ledger.length,4);
  assert.equal((await ru('/api/support')).messages.length,2);
  assert.equal((await de('/api/me')).fx.rates.RUB,99.55);
- console.log('PASS regional currency, priced orders, support chat, accounts, profile, receipts history, login lockout per address, open order cap, password reset, markup on '+(env.DATABASE_URL?'PostgreSQL':'SQLite, with hash upgrade'));
+ console.log('PASS regional currency, accounts, profile, balance, paid orders, refunds, renewal, support chat, login lockout per address, open order cap, password reset, markup on '+(env.DATABASE_URL?'PostgreSQL':'SQLite, with hash upgrade'));
 }finally{await stop();rmSync(dir,{recursive:true,force:true})}
