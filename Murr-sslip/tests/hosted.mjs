@@ -71,6 +71,12 @@ try{
  const landing=await call('/',200);
  assert.match(landing.txt,/Подписки Claude/);
  assert.match(landing.txt,/href="mailto:support@murr\.ac"/);
+ // The user agreement and the privacy policy open for anyone and are linked from the landing page.
+ assert.match(landing.txt,/href="\/terms"/);assert.match(landing.txt,/href="\/privacy"/);
+ const offer=(await call('/terms',200)).txt;
+ for(const part of ['Пользовательское соглашение (публичная оферта)','1.3. Пользователь — любое физическое лицо, акцептовавшее (принявшее) настоящую Оферту.','сайт Murr по адресу https://murr.ac','AggrePay','в течение 1 (одного) часа','support@murr.ac'])assert(offer.includes(part),'нет в оферте: '+part);
+ const policy=(await call('/privacy',200)).txt;
+ for(const part of ['Политика конфиденциальности','Оператор — владелец сервиса Murr','152-ФЗ','support@murr.ac'])assert(policy.includes(part),'нет в политике: '+part);
  const pass=landing.headers['set-cookie'][0];
  assert.match(pass,/^__Host-murr-guest=[a-f0-9]{64}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=31536000; Secure$/);
  const guest={cookie:pass.split(';')[0]};
