@@ -64,7 +64,7 @@ export function createNotifier({DB,token='',chat='',base,site,zone='Europe/Mosco
   const order=o=>notify((o.renews?'🔁 Продление, заявка № ':'🛒 Новая заявка № ')+short(o.id)+(o.renews?'\nПродлевает заявку № '+short(o.renews):'')+'\nПокупатель: '+clip(o.customer,60)+'\n'+
     o.items.map(item=>clip(item.name,60)+' × '+item.qty).join('\n')+'\nСумма: '+number(o.total)+' USDT'+
     (o.currency&&o.currency!=='USD'?' · покупатель видит '+amount(o.shown,o.currency):'')+'\nОплата: '+(o.paid?'с баланса, '+number(o.paid)+' USDT':'не оплачена')+'\n'+where('orders'),keys(o.id,'w','d','x'));
-  const asked=(label,body)=>notify('💬 Обращение · '+clip(label,60)+'\n'+clip(body,1000)+'\n'+where('support'));
+  const asked=(label,body,direct=false)=>notify((direct?'✉️ Сообщение из кабинета · ':'💬 Обращение · ')+clip(label,60)+'\n'+clip(body,1000)+'\n'+where('support'));
   // The tag at the end ties a reply in the chat to the message it corrects.
   const answered=(label,body,handover,seq)=>notify((handover?'🙋 Помощник передал вопрос оператору · ':'🤖 Автоответ · ')+clip(label,60)+'\n'+clip(body,1000)+
     '\n\nЧтобы уточнить, ответьте на это сообщение: покупатель получит ваш текст отдельным сообщением. #m'+seq,votes(seq));

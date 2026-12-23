@@ -174,7 +174,7 @@ const note=(event,req,detail='')=>{
  if(spend('log:'+event+':'+who,3))console.log('[security] '+event+' ip='+who+(detail?' '+detail:''));
 };
 // Requests that add rows: an order, a chat message, an account.
-const creating=new Set(['/api/orders','/api/support','/api/account/register']);
+const creating=new Set(['/api/orders','/api/support','/api/messages','/api/account/register']);
 // A signed-in buyer has a budget of their own. Guests share one per address, and guest rows also have a site-wide cap,
 // so a flood from many addresses cannot fill the database and cannot stop buyers with accounts.
 function mayWrite(req,path,user){

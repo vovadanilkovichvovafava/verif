@@ -1,5 +1,5 @@
 // Customer accounts, the support chat and currency rates for the public storefront.
-// Everything here answers JSON under /api/account, /api/support and the owner-only /api/admin/{support,fx,users}.
+// Everything here answers JSON under /api/account, /api/support, /api/messages and the owner-only /api/admin/{support,fx,users}.
 import {randomBytes,timingSafeEqual,scrypt,createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 
@@ -23,7 +23,7 @@ const RESERVED=new Set(['admin','administrator','murr','support','root','owner',
 const MONTH=30*24*3600*1000,TEN=600000,HOUR=3600000,DAY=24*HOUR;
 const sane={EUR:[0.3,3],RUB:[20,1000]};
 const paths=new Set(['/api/account/register','/api/account/login','/api/account/logout','/api/account/profile',
-  '/api/account/password','/api/support','/api/admin/support','/api/admin/fx','/api/admin/users','/api/admin/assistant','/api/admin/telegram','/api/admin/balance']);
+  '/api/account/password','/api/support','/api/messages','/api/admin/support','/api/admin/fx','/api/admin/users','/api/admin/assistant','/api/admin/telegram','/api/admin/balance']);
 
 const ok=(body,cookies=[])=>({status:200,body,cookies});
 const fail=(status,error)=>({status,body:{error},cookies:[]});
@@ -236,6 +236,29 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
       seen:Number(row.seen)===1,...(team?{rating:Number(row.rating)}:{})}));
   };
 
+  // Reading marks the shop's messages as seen only for the site's own page, never for a link followed from elsewhere.
+  const opens=ctx=>{
+    const from=ctx.req.headers['sec-fetch-site'];
+    return !ctx.read||(ctx.url.searchParams.get('open')==='1'&&(!from||from==='same-origin'));
+  };
+  const waiting=list=>list.filter(item=>item.author==='staff'&&!item.seen).length;
+  // A buyer's second conversation: the shop's own messages about orders and verification. It needs an account.
+  // It is a thread of its own, so the automatic assistant neither reads nor answers it.
+  async function direct(ctx,body){
+    if(!ctx.user)return fail(403,'Войдите в аккаунт, чтобы открыть сообщения.');
+    const id='direct-'+ctx.user.id;
+    if(!ctx.read){
+      const message=text(body.body,1000,true);
+      if(!message)return fail(400,'Напишите сообщение до 1000 знаков.');
+      const [recent]=await run(q("SELECT COUNT(*) AS n FROM murr_messages WHERE thread=? AND author='user' AND created>?",id,new Date(Date.now()-DAY).toISOString()));
+      if(Number(recent.results[0].n)>=200)return fail(429,'Слишком много сообщений за сутки. Напишите нам позже.');
+      await run(q("INSERT INTO murr_messages (thread,author,label,body,created) VALUES (?,'user',?,?,?)",id,ctx.user.login,message,new Date().toISOString()));
+      notifier?.asked(ctx.user.login,message,true);
+    }
+    const messages=await thread(id,opens(ctx)?'staff':'');
+    return ok({messages,unread:waiting(messages)});
+  }
+
   async function support(ctx,body){
     const id=ctx.uid;
     // The assistant answers buyers. The owner testing the chat from the storefront gets no automatic reply.
@@ -259,36 +282,50 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
       notifier?.asked(label,message);
       if(helper)assistant.wake(id,label);
     }
-    // Reading marks the shop's replies as seen only for the site's own page, never for a link followed from elsewhere.
-    const from=ctx.req.headers['sec-fetch-site'];
-    const opened=!ctx.read||(ctx.url.searchParams.get('open')==='1'&&(!from||from==='same-origin'));
-    const messages=await thread(id,opened?'staff':'');
-    return ok({messages,unread:messages.filter(item=>item.author==='staff'&&!item.seen).length,assistant:helper});
+    const messages=await thread(id,opens(ctx)?'staff':'');
+    // The site polls this address, so it also learns here about new messages in the other conversation.
+    let inbox=0;
+    if(ctx.user){
+      const [fresh]=await run(q("SELECT COUNT(*) AS n FROM murr_messages WHERE thread=? AND author='staff' AND seen=0",'direct-'+ctx.user.id));
+      inbox=Number(fresh.results[0].n);
+    }
+    return ok({messages,unread:waiting(messages),inbox,assistant:helper});
   }
 
   async function desk(ctx,body){
     if(!ctx.owner)return fail(401,'Войдите в Murr ещё раз.');
-    const id=ctx.read?ctx.url.searchParams.get('thread'):body.thread;
+    let id=ctx.read?ctx.url.searchParams.get('thread'):body.thread;
+    // The owner opens the conversation with a buyer by login, before anyone has written in it.
+    const wanted=ctx.read?ctx.url.searchParams.get('login'):null;
+    if(wanted!==null){
+      const [found]=await run(q('SELECT id FROM murr_users WHERE login=?',loginOf(wanted)));
+      if(!found.results[0])return fail(404,'Покупатель не найден.');
+      id='direct-'+found.results[0].id;
+    }
     if(id===null||id===undefined){
       const [list]=await run(q('SELECT m.thread,m.body,m.created,m.author,m.label AS tag,'+
         "(SELECT COUNT(*) FROM murr_messages u WHERE u.thread=m.thread AND u.author='user' AND u.seen=0) AS unread,"+
-        "(SELECT l.label FROM murr_messages l WHERE l.thread=m.thread AND l.author='user' ORDER BY l.seq DESC LIMIT 1) AS label "+
+        "(SELECT l.label FROM murr_messages l WHERE l.thread=m.thread AND l.author='user' ORDER BY l.seq DESC LIMIT 1) AS label,"+
+        "(SELECT b.login FROM murr_users b WHERE m.thread LIKE 'direct-%' AND b.id=substr(m.thread,8)) AS buyer "+
         'FROM murr_messages m WHERE m.seq IN (SELECT MAX(seq) FROM murr_messages GROUP BY thread) ORDER BY m.seq DESC LIMIT 200'));
       return ok({threads:list.results.map(row=>({thread:row.thread,last:row.body,created:row.created,author:row.author,bot:row.author==='staff'&&String(row.tag).startsWith('bot'),
-        unread:Number(row.unread),label:row.label||'Покупатель'}))});
+        unread:Number(row.unread),label:row.buyer||row.label||'Покупатель'}))});
     }
-    if(typeof id!=='string'||!/^(guest|user)-[a-f0-9]{32}$|^murr-owner$/.test(id))return fail(400,'Переписка не найдена.');
+    if(typeof id!=='string'||!/^(guest|user|direct)-[a-f0-9]{32}$|^murr-owner$/.test(id))return fail(400,'Переписка не найдена.');
     if(!ctx.read){
       const message=text(body.body,1000,true);
       if(!message)return fail(400,'Напишите ответ до 1000 знаков.');
-      const [made]=await run(q("INSERT INTO murr_messages (thread,author,body,created) SELECT ?,'staff',?,? WHERE EXISTS (SELECT 1 FROM murr_messages WHERE thread=?)",
-        id,message,new Date().toISOString(),id));
+      // In support the shop only answers. In a buyer's messages it may write first.
+      const first=id.startsWith('direct-');
+      const [made]=await run(q("INSERT INTO murr_messages (thread,author,body,created) SELECT ?,'staff',?,? WHERE EXISTS "+
+        (first?'(SELECT 1 FROM murr_users WHERE id=?)':'(SELECT 1 FROM murr_messages WHERE thread=?)'),
+        id,message,new Date().toISOString(),first?id.slice(7):id));
       if(made.meta.changes!==1)return fail(404,'Переписка не найдена.');
     }
     const messages=await thread(id,'user',true);
     let buyer=null;
-    if(id.startsWith('user-')){
-      const [found]=await run(q('SELECT login,name,contact FROM murr_users WHERE id=?',id.slice(5)));
+    if(/^(user|direct)-/.test(id)){
+      const [found]=await run(q('SELECT login,name,contact FROM murr_users WHERE id=?',id.slice(id.indexOf('-')+1)));
       buyer=found.results[0]||null;
     }
     return ok({thread:id,messages,buyer:buyer?{login:buyer.login,name:buyer.name,contact:buyer.contact}:null});
@@ -438,6 +475,7 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
     }
     try{
       if(path==='/api/support')return await support(ctx,body);
+      if(path==='/api/messages')return await direct(ctx,body);
       if(path==='/api/admin/support')return await desk(ctx,body);
       if(path==='/api/admin/fx')return await rates(ctx,body);
       if(path==='/api/admin/users')return await users(ctx,body);

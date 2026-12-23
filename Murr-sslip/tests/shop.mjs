@@ -136,6 +136,31 @@ try{
  assert.equal((await owner('/api/admin/support?thread='+moved.thread)).buyer.contact,'@ivan_tg');
  await browser()('/api/account/profile',401,{name:'',contact:''});
 
+ // Messages: the shop writes first, by login. The conversation is separate from support and closed to guests and to other buyers.
+ await browser()('/api/messages',403);
+ await browser()('/api/messages',403,{body:'Я гость'});
+ await ru('/api/admin/support?login=buyer_de',401);
+ await owner('/api/admin/support?login=nobody_here',404);
+ await owner('/api/admin/support',404,{thread:'direct-'+'0'.repeat(32),body:'Нет такого покупателя'});
+ let letters=await owner('/api/admin/support?login=TESTER_1');
+ assert.match(letters.thread,/^direct-[a-f0-9]{32}$/);assert.deepEqual(letters.messages,[]);assert.equal(letters.buyer.login,'tester_1');
+ letters=await owner('/api/admin/support',200,{thread:letters.thread,body:'Для выдачи нужна верификация.\nНапишите, когда удобно.'});
+ assert.equal(letters.messages.length,1);
+ assert.deepEqual((await owner('/api/admin/support')).threads.filter(item=>item.thread===letters.thread).map(item=>[item.label,item.author,item.unread]),[['tester_1','staff',0]]);
+ mine=await ru('/api/me');
+ assert.equal(mine.inbox,1);assert.equal(mine.unread,0);
+ let support=await ru('/api/support');
+ assert.equal(support.inbox,1);assert.equal(support.messages.length,2);
+ assert.equal((await ru('/api/messages')).unread,1);
+ assert.equal((await ru('/api/messages?open=1',200,undefined,false,{'sec-fetch-site':'cross-site'})).unread,1);
+ assert.equal((await ru('/api/messages?open=1')).unread,0);
+ assert.equal((await ru('/api/me')).inbox,0);
+ await ru('/api/messages',400,{body:' '});
+ assert.deepEqual((await ru('/api/messages',200,{body:'Готов сегодня вечером'})).messages.map(item=>item.author),['staff','user']);
+ assert.equal((await owner('/api/admin/support')).threads.find(item=>item.thread===letters.thread).unread,1);
+ assert.equal((await owner('/api/admin/support?thread='+letters.thread)).messages[1].body,'Готов сегодня вечером');
+ assert.equal((await de('/api/messages')).messages.length,0);assert.equal((await de('/api/me')).inbox,0);
+
  // The owner removes an order for good. It leaves the buyer's cabinet, and a paid order that was never issued gives the money back.
  await de('/api/admin/delete',401,{ids:[eur.id]});
  await owner('/api/admin/delete',400,{ids:[]});
@@ -253,7 +278,7 @@ try{
  }
  mine=await ru('/api/me');
  assert.equal(mine.account.login,'tester_1');assert.equal(mine.balance,100);assert.equal(mine.ledger.length,4);
- assert.equal((await ru('/api/support')).messages.length,2);
+ assert.equal((await ru('/api/support')).messages.length,2);assert.equal((await ru('/api/messages')).messages.length,2);
  assert.equal((await de('/api/me')).fx.rates.RUB,99.55);
- console.log('PASS regional currency, accounts, profile, balance, paid orders, refunds, renewal, support chat, login lockout per address, open order cap, password reset, markup on '+(env.DATABASE_URL?'PostgreSQL':'SQLite, with hash upgrade'));
+ console.log('PASS regional currency, accounts, profile, balance, paid orders, refunds, renewal, support chat, private messages, login lockout per address, open order cap, password reset, markup on '+(env.DATABASE_URL?'PostgreSQL':'SQLite, with hash upgrade'));
 }finally{await stop();rmSync(dir,{recursive:true,force:true})}

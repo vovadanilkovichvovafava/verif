@@ -138,6 +138,8 @@ try{
  assert(again.text.includes('Продлевает заявку № '+placed.id.slice(0,8).toUpperCase()));
 
  // A support message and the assistant's reply both arrive. The reply can be rated and corrected from the chat.
+ await buyer('/api/messages',200,{body:'Готов к верификации'});
+ assert.match((await message('✉️ Сообщение из кабинета · tg_buyer')).text,/Готов к верификации\nhttp:\/\/127\.0\.0\.1:14776\/admin#support$/);
  await buyer('/api/support',200,{body:'Сколько стоит Claude Pro?'});
  assert.match((await message('💬 Обращение · tg_buyer')).text,/Сколько стоит Claude Pro\?\nhttp:\/\/127\.0\.0\.1:14776\/admin#support$/);
  const auto=await message('🤖 Автоответ · tg_buyer');

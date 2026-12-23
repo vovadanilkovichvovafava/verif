@@ -309,13 +309,15 @@ async function cabinet(request, env) {
     // private notes or other buyers' details in the customer query.
     const fields = "id,items,total_cents,created,method," + current + " AS progress,message," + version +
       " AS updated,currency,shown_cents,paid_cents,renews," + timeline + " AS history";
-    const extra = { account: -1, unread: -1, saved: -1, balance: -1, ledger: -1 };
+    const extra = { account: -1, inbox: -1, unread: -1, saved: -1, balance: -1, ledger: -1 };
     if (!manage) {
       if (uid.startsWith("user-")) {
         extra.account = statements.length;
         statements.push(sql("SELECT login,name,contact FROM murr_users WHERE id=?", uid.slice(5)));
       }
       if (buyerId) {
+        extra.inbox = statements.length;
+        statements.push(sql("SELECT COUNT(*) AS n FROM murr_messages WHERE thread=? AND author='staff' AND seen=0", "direct-" + buyerId));
         extra.balance = statements.length;
         statements.push(sql("SELECT " + balanceOf + " AS cents", buyerId));
         extra.ledger = statements.length;
@@ -386,6 +388,7 @@ async function cabinet(request, env) {
       const profile = extra.account < 0 ? null : batch[extra.account].results[0];
       result.account = profile ? { login: profile.login, name: profile.name, contact: profile.contact } : null;
       result.unread = Number(batch[extra.unread].results[0]?.n || 0);
+      result.inbox = extra.inbox < 0 ? 0 : Number(batch[extra.inbox].results[0].n);
       result.balance = extra.balance < 0 ? 0 : Number(batch[extra.balance].results[0].cents) / 100;
       result.ledger = extra.ledger < 0 ? [] : batch[extra.ledger].results.map(row => ({
         amount: Number(row.amount_cents) / 100, kind: row.kind, order: row.order_id, note: row.note, created: row.created }));
@@ -410,7 +413,7 @@ const files = {
 <label class="cur" hidden><select id="currency" aria-label="Валюта цен"></select></label>
 <button class="round fav-header" data-a="saved" aria-label="Избранное"><i data-i="heart"></i><b id="nfav" hidden></b></button>
 <button class="round cart-header" data-a="cart" aria-label="Корзина"><i data-i="bag"></i><b id="nbag" hidden></b></button>
-<button class="user" data-a="user" aria-label="Личный кабинет"><i data-i="user"></i><span>Кабинет</span></button>
+<button class="user" data-a="user" aria-label="Личный кабинет"><i data-i="user"></i><span>Кабинет</span><b id="nmail" hidden></b></button>
 <button class="round mobile" data-a="menu" aria-label="Меню"><i data-i="menu"></i></button>
 </section>
 </div></header>
@@ -556,6 +559,8 @@ dialog{width:min(524px,calc(100% - 24px));max-width:none;max-height:92dvh;backgr
 .funds{border:1px solid var(--line);border-radius:14px;padding:12px 15px;margin:16px 0 12px;background:#fffefa}
 .funds .pair{padding:4px 0}
 .funds .pair span{color:var(--muted)}
+.user{position:relative}.user b{position:absolute;top:-4px;right:-2px;min-width:19px;padding:0 4px;font-size:12px;line-height:19px;font-weight:550;text-align:center;color:#fff;background:var(--accent);border-radius:40px}
+.tabs{flex-wrap:wrap}
 .wallet{margin-left:auto;padding:7px 13px;border-radius:999px;background:var(--soft);font-weight:560;font-size:.92rem;white-space:nowrap}
 .wallet:hover{background:#e2ded4}
 .ledger{margin:14px 0 6px}
@@ -643,7 +648,7 @@ const mark=p=>p?.image?\`<img class="mark pic" src="\${esc(p.image)}" alt="">\`:
 const term=p=>p.period==='once'?'Разовая покупка':'1 месяц';
 const waves=b=>\`<svg class="waves" viewBox="0 0 240 127" fill="none" stroke="currentColor" stroke-width=".92" aria-hidden="true">\${Array.from({length:25},(_,i)=>\`<path d="\${b==='cp'||b==='ts'?\`M\${10+i*5} -4Q\${13+i*5} \${48+i} \${95+i*2} \${40-i*.8}T250 \${124-i*4}\`:b==='cm'||b==='tp'?\`M\${18+i*6} -4C\${72+i*3} \${87-i*.9} \${163+i*1.6} \${0-i*2.8} 250 \${121-i*3.1}\`:\`M\${40+i*3} -5C\${114+i*5.2} \${87-i*2} \${120+i*4} \${-42+i*.75} 253 \${111-i*4.4}\`}"/>\`).join('')}</svg>\`;
 const d=$('#modal'), box=$('#panel'), show=(v,c)=>c==='RUB'?v.toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽':(c==='EUR'?'€':'$')+v.toLocaleString('ru-RU',{minimumFractionDigits:v%1?2:0,maximumFractionDigits:2}), cur=()=>chosen&&fx.rates[chosen]?chosen:fx.currency, unit=(n,c=cur())=>{const cents=Math.round(n*100);return (c==='RUB'?Math.round(cents*fx.rates.RUB/100)*100:c==='EUR'?Math.round(cents*fx.rates.EUR):cents)/100}, fmt=(n,q=1)=>show(Math.round(unit(n)*100)*q/100,cur()), shownSum=arr=>arr.reduce((s,j)=>s+Math.round(unit(get(j.id).price)*100)*j.qty,0)/100, esc=s=>String(s).replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c])), get=id=>plans.find(p=>p.id===id), sum=arr=>arr.reduce((s,j)=>s+Math.round(get(j.id).price*100)*j.qty,0)/100;
-let fx={currency:'USD',rates:{USD:1}},chosen='',chat={messages:[],unread:0},idle=0,awaited=0,extend=null;
+let fx={currency:'USD',rates:{USD:1}},chosen='',chat={messages:[],unread:0},mail={messages:[]},after='',idle=0,awaited=0,extend=null;
 try{chosen=localStorage.getItem('murr-currency')||''}catch{}
 let me=null,branch='all',sort=0,expanded=false,mode='',itemId='',duo=[],pay='sbp',working=false,pending='',fbusy=false,toastTimer,ref=null;
 let cart=[];
@@ -651,11 +656,12 @@ const textsort=['По умолчанию','Сначала дешевле','Сн�
 async function api(url,data){const res=await fetch('/api/'+url,{method:data?(url==='favorites'?'PUT':'POST'):'GET',headers:data?{'Content-Type':'application/json'}:{},body:data?JSON.stringify(data):undefined,cache:'no-store'});if(res.status===401){location.replace('/login?next=shop');throw Error('Войдите в Murr ещё раз.')} let info;try{info=await res.json()}catch{throw Error('Кабинет временно недоступен. Обновите страницу.')}if(!res.ok)throw Object.assign(Error(info.error||'Повторите попытку.'),{status:res.status});
  const prev=JSON.stringify([plans,sections,fx.rates,cur()]);me=info;if(info.fx)fx=info.fx;sections=info.sections||[];
  if(info.plans){plans=info.plans.filter(p=>p.available!==false);cart=cart.filter(it=>get(it.id)).map(it=>({id:it.id,qty:Math.min(get(it.id).max,Math.max(get(it.id).min,it.qty))}));if(prev!==JSON.stringify([plans,sections,fx.rates,cur()]))catalog()}
- currencies();helpBadge(info.unread||0);
+ currencies();helpBadge(info.unread||0);mailBadge(info.inbox||0);
  $('#manage').hidden=!info.admin;$('#ownerout').hidden=!info.admin;return info}
 async function ask(url,data){const res=await fetch('/api/'+url,{method:data?'POST':'GET',headers:data?{'Content-Type':'application/json'}:{},body:data?JSON.stringify(data):undefined,cache:'no-store'});let info;try{info=await res.json()}catch{throw Error('Сервис временно недоступен. Обновите страницу.')}if(!res.ok)throw Object.assign(Error(info.error||'Повторите попытку.'),{status:res.status});return info}
 function currencies(){const el=$('#currency'),list=Object.keys(fx.rates);el.parentElement.hidden=list.length<2;el.innerHTML=list.map(c=>'<option value="'+c+'"'+(c===cur()?' selected':'')+'>'+({USD:'$ USD',EUR:'€ EUR',RUB:'₽ RUB'})[c]+'</option>').join('')}
 function helpBadge(n){const el=$('#nhelp');el.hidden=!n;el.textContent=n;$('#help').hidden=!me||me.admin}
+function mailBadge(n){if(me)me.inbox=n;const el=$('#nmail');el.hidden=!n;el.textContent=n;$('.user').setAttribute('aria-label','Личный кабинет'+(n?', новых сообщений: '+n:''))}
 function flash(text){const el=$('#msg');if(!d.open||!el)return notify(text);el.hidden=false;el.textContent=text;el.classList.add('fine');el.scrollIntoView({block:'nearest'})}
 const storageKey=()=>me?'murr-bag-'+me.email:null;
 function state(){
@@ -706,7 +712,7 @@ function comparison(){
 }
 function rows(edit){return cart.map(it=>{const p=get(it.id);return \`<div class="row">\${mark(p)}<div class="sp"><b>\${esc(p.name)}</b><small>\${p.max>1?it.qty+' × '+fmt(p.price):term(p)}</small>\${edit&&p.max>1?\`<div class="qty"><button \${param('minus',p.id)} \${it.qty<=p.min?'disabled':''} aria-label="Уменьшить количество">−</button><span>\${it.qty}</span><button aria-label="Увеличить количество" \${param('plus',p.id)} \${it.qty>=p.max?'disabled':''}>+</button></div>\`:''}</div><strong>\${fmt(p.price,it.qty)}</strong>\${edit?\`<button class="round" \${param('remove',p.id)} aria-label="Удалить \${esc(p.name)}">\${ic('trash')}</button>\`:''}</div>\`}).join('')+\`<div class="total">\${cart.every(it=>get(it.id).period==='month')?'За месяц':'Итого'}<b>\${show(shownSum(cart),cur())}</b></div>\`}
 function bag(){
- panel('cart','Корзина',cart.length?rows(true)+\`<p class="note">Заказ оплачивается с баланса аккаунта.</p><button class="btn accent full" data-a="checkout">К оформлению</button><button class="btn full" data-a="close">Продолжить выбор</button>\${[...new Set(cart.map(i=>get(i.id).brand))].filter(k=>companies[k]).map(k=>link(companies[k].site,'Тарифы на сайте '+companies[k].label,'btn outline full')).join('')}\`:empty('bag','Корзина пока пуста','Добавьте подписку, чтобы рассчитать сумму за месяц.'),'side');
+ panel('cart','Корзина',cart.length?rows(true)+\`<p class="note">\${me&&!me.account&&!me.admin?'Для покупки нужна регистрация. ':''}Заказ оплачивается с баланса аккаунта.</p><button class="btn accent full" data-a="checkout">К оформлению</button><button class="btn full" data-a="close">Продолжить выбор</button>\${[...new Set(cart.map(i=>get(i.id).brand))].filter(k=>companies[k]).map(k=>link(companies[k].site,'Тарифы на сайте '+companies[k].label,'btn outline full')).join('')}\`:empty('bag','Корзина пока пуста','Добавьте подписку, чтобы рассчитать сумму за месяц.'),'side');
 }
 const usdt=n=>n.toLocaleString('ru-RU',{minimumFractionDigits:n%1?2:0,maximumFractionDigits:2})+' USDT';
 const cents=n=>Math.round(n*100);
@@ -719,7 +725,7 @@ function funds(total){
 function checkout(){
  if(!me)return noauth();
  if(!cart.length)return bag();
- if(!me.account&&!me.admin)return panel('checkout','Оформление',rows(false)+\`<div class="note">Чтобы купить подписку, нужен аккаунт. С его баланса оплачиваются заказ и продление.</div><button class="btn accent full" data-a="profile">Войти или создать аккаунт</button><button class="btn full" data-a="cart">Вернуться в корзину</button>\`,'side');
+ if(!me.account&&!me.admin)return panel('checkout','Оформление',rows(false)+\`<div class="note">Купить без регистрации нельзя. Войдите или создайте аккаунт: с его баланса оплачиваются заказ и продление. Корзина сохранится.</div><button class="btn accent full" data-a="join">Войти или создать аккаунт</button><button class="btn full" data-a="cart">Вернуться в корзину</button>\`,'side');
  const total=sum(cart),enough=me.admin||cents(me.balance)>=cents(total);
  panel('checkout','Оформление',rows(false)+(me.admin?\`<div class="note">Вы вошли как администратор. Пробная заявка создаётся без списания.</div>\`:funds(total))+(enough?\`<button class="btn accent full" data-a="submit">\${me.admin?'Создать пробную заявку':'Оплатить с баланса'}</button>\${legal}\`:'')+\`<button class="btn full" data-a="cart">Вернуться в корзину</button>\`,'side')
 }
@@ -745,7 +751,7 @@ function steps(o){
 function profile(){
  const acc=me.account;
  if(me.admin)return \`<p class="text">Вы вошли как администратор магазина. Аккаунт покупателя для этого не нужен.</p>\`;
- if(!acc)return \`<p class="text">Аккаунт сохраняет заказы, чеки и переписку с поддержкой и открывает их с любого устройства. Придумайте логин и пароль или войдите.</p><label class="fld"><span>Логин</span><input id="alogin" autocomplete="username" maxlength="32" autocapitalize="none" spellcheck="false" placeholder="Латиница и цифры, от 3 знаков"></label><label class="fld"><span>Пароль</span><input id="apass" type="password" autocomplete="current-password" maxlength="128" placeholder="От 8 знаков"></label><button class="btn accent full" data-a="signin">Войти</button><button class="btn outline full" data-a="signup">Создать аккаунт</button><p class="hint">Создавая аккаунт, вы принимаете <a class="plainlink" href="/terms" target="_blank" rel="noopener">Пользовательское соглашение</a> и <a class="plainlink" href="/privacy" target="_blank" rel="noopener">Политику конфиденциальности</a>.</p><p class="hint">Если забудете пароль, напишите в поддержку или на почту <a class="plainlink" href="mailto:support@murr.ac">support@murr.ac</a>, и мы выдадим новый.</p>\`;
+ if(!acc)return \`<p class="text">Покупать можно только с аккаунтом. Он сохраняет заказы, чеки и переписку с магазином и открывает их с любого устройства. Придумайте логин и пароль или войдите.</p><label class="fld"><span>Логин</span><input id="alogin" autocomplete="username" maxlength="32" autocapitalize="none" spellcheck="false" placeholder="Латиница и цифры, от 3 знаков"></label><label class="fld"><span>Пароль</span><input id="apass" type="password" autocomplete="current-password" maxlength="128" placeholder="От 8 знаков"></label><button class="btn accent full" data-a="signin">Войти</button><button class="btn outline full" data-a="signup">Создать аккаунт</button><p class="hint">Создавая аккаунт, вы принимаете <a class="plainlink" href="/terms" target="_blank" rel="noopener">Пользовательское соглашение</a> и <a class="plainlink" href="/privacy" target="_blank" rel="noopener">Политику конфиденциальности</a>.</p><p class="hint">Если забудете пароль, напишите в поддержку или на почту <a class="plainlink" href="mailto:support@murr.ac">support@murr.ac</a>, и мы выдадим новый.</p>\`;
  const kinds={topup:'Пополнение',order:'Оплата заказа',refund:'Возврат',adjust:'Корректировка'};
  const wallet=\`<div class="funds"><div class="pair"><span>Баланс</span><b>\${usdt(me.balance)}</b></div>\${cur()==='USD'?'':\`<div class="pair"><span>По текущему курсу</span><span>≈ \${fmt(me.balance)}</span></div>\`}</div><button class="btn outline full" data-a="support">Пополнить через поддержку</button><details class="ledger"><summary>История баланса · \${me.ledger.length}</summary>\${me.ledger.map(l=>\`<div class="row"><div class="sp">\${kinds[l.kind]}\${l.note?' · '+esc(l.note):''}<small>\${when(l.created)}\${l.order?' · № '+l.order.slice(0,8).toUpperCase():''}</small></div><b class="\${l.amount>0?'plus':''}">\${l.amount>0?'+':'−'}\${usdt(Math.abs(l.amount))}</b></div>\`).join('')||'<p class="hint">Операций пока нет.</p>'}</details><h3>Профиль</h3>\`;
  return wallet+\`<label class="fld"><span>Логин</span><input value="\${esc(acc.login)}" disabled></label><label class="fld"><span>Имя</span><input id="pname" maxlength="60" value="\${esc(acc.name)}" placeholder="Как к вам обращаться"></label><label class="fld"><span>Контакт для связи</span><input id="pcontact" maxlength="80" value="\${esc(acc.contact)}" placeholder="Telegram или почта"></label><button class="btn dark full" data-a="saveprofile">Сохранить профиль</button><h3>Смена пароля</h3><label class="fld"><span>Текущий пароль</span><input id="pold" type="password" autocomplete="current-password" maxlength="128"></label><label class="fld"><span>Новый пароль</span><input id="pnew" type="password" autocomplete="new-password" maxlength="128" placeholder="От 8 знаков"></label><button class="btn outline full" data-a="newpass">Изменить пароль</button><button class="btn full" data-a="signout">Выйти из аккаунта</button>\`
@@ -753,8 +759,8 @@ function profile(){
 function account(view='user'){
  if(!me)return noauth();
  const acc=me.account,who=acc?acc.name||acc.login:me.admin?'Администратор':'Гость';
- const tab=\`\${me.admin?'<a class="btn outline manage-link" href="/admin">'+ic('manage')+'Управление магазином</a>':''}<div class="row" style="padding-top:2px">\${ic('user')}<div class="sp"><b>\${esc(who)}</b><small>\${acc?'Логин '+esc(acc.login):me.admin?'Владелец магазина':'Без аккаунта'}</small></div>\${acc?\`<button class="wallet" data-a="profile" aria-label="Баланс">\${usdt(me.balance)}</button>\`:''}</div><div class="tabs"><button class="\${view==='user'?'active':''}" data-a="user">Заказы · \${me.orders.length}</button><button class="\${view==='saved'?'active':''}" data-a="saved">Избранное · \${me.favorites.filter(get).length}</button><button class="\${view==='profile'?'active':''}" data-a="profile">Профиль</button></div>\`;
- const entries=view==='profile'?profile():view==='saved'?me.favorites.map(id=>get(id)).filter(Boolean).map(p=>\`<div class="row">\${mark(p)}<button class="sp" style="text-align:left" \${param('detail',p.id)}><b>\${esc(p.name)}</b><small>\${fmt(p.price)}\${p.period==='once'?'':' в месяц'}</small></button>\${like(p.id)}</div>\`).join('')||empty('heart','Список пока пуст','Сохраняйте товары сердечком на карточке.'):(!acc&&!me.admin&&me.orders.length?\`<div class="note">Заказы привязаны к этому браузеру. <button class="plainlink" data-a="profile">Создайте аккаунт</button>, чтобы видеть их с любого устройства.</div>\`:'')+me.orders.map(o=>\`<article class="order"><div class="pair"><b>№ \${num(o)}</b><span class="pill \${o.status}">\${statusName[o.status]}</span></div><small>\${new Date(o.created).toLocaleDateString('ru-RU')} · \${o.paid?'Оплачено с баланса':'Без списания'}\${o.renews?' · Продление':''}</small>\${o.items.map(it=>\`<div class="row">\${mark(get(it.id))}<div class="sp">\${esc(it.name)}\${it.qty>1?' × '+it.qty:''}</div><b>\${paid(o,it)}</b></div>\`).join('')}\${steps(o)}\${o.message?\`<div class="delivery"><strong>Сообщение магазина</strong><p>\${esc(o.message)}</p></div>\`:''}<div class="pair"><b>\${show(o.shown??o.total,o.currency||'USD')}</b><span class="order-actions"><button class="btn outline" \${param('receipt',o.id)}>Чек</button>\${(o.status==='new'||o.status==='working')?\`<button class="btn outline" \${param('cancel',o.id)}>Отменить</button>\`:o.items.some(z=>get(z.id))?(o.status==='issued'&&me.account&&o.items.some(z=>get(z.id)?.period==='month')?\`<button class="btn outline" \${param('renew',o.id)}>Продлить</button>\`:\`<button class="btn outline" \${param('repeat',o.id)}>В корзину</button>\`):''}</span></div></article>\`).join('')||empty('receipt','Заказов пока нет','Здесь появятся тестовые заказы из корзины Murr.');
+ const tab=\`\${me.admin?'<a class="btn outline manage-link" href="/admin">'+ic('manage')+'Управление магазином</a>':''}<div class="row" style="padding-top:2px">\${ic('user')}<div class="sp"><b>\${esc(who)}</b><small>\${acc?'Логин '+esc(acc.login):me.admin?'Владелец магазина':'Без аккаунта'}</small></div>\${acc?\`<button class="wallet" data-a="profile" aria-label="Баланс">\${usdt(me.balance)}</button>\`:''}</div><div class="tabs"><button class="\${view==='user'?'active':''}" data-a="user">Заказы · \${me.orders.length}</button>\${acc?\`<button class="\${view==='messages'?'active':''}" data-a="messages">Сообщения\${me.inbox?' · '+me.inbox:''}</button>\`:''}<button class="\${view==='saved'?'active':''}" data-a="saved">Избранное · \${me.favorites.filter(get).length}</button><button class="\${view==='profile'?'active':''}" data-a="profile">Профиль</button></div>\`;
+ const entries=view==='messages'?letters():view==='profile'?profile():view==='saved'?me.favorites.map(id=>get(id)).filter(Boolean).map(p=>\`<div class="row">\${mark(p)}<button class="sp" style="text-align:left" \${param('detail',p.id)}><b>\${esc(p.name)}</b><small>\${fmt(p.price)}\${p.period==='once'?'':' в месяц'}</small></button>\${like(p.id)}</div>\`).join('')||empty('heart','Список пока пуст','Сохраняйте товары сердечком на карточке.'):(!acc&&!me.admin&&me.orders.length?\`<div class="note">Заказы привязаны к этому браузеру. <button class="plainlink" data-a="profile">Создайте аккаунт</button>, чтобы видеть их с любого устройства.</div>\`:'')+me.orders.map(o=>\`<article class="order"><div class="pair"><b>№ \${num(o)}</b><span class="pill \${o.status}">\${statusName[o.status]}</span></div><small>\${new Date(o.created).toLocaleDateString('ru-RU')} · \${o.paid?'Оплачено с баланса':'Без списания'}\${o.renews?' · Продление':''}</small>\${o.items.map(it=>\`<div class="row">\${mark(get(it.id))}<div class="sp">\${esc(it.name)}\${it.qty>1?' × '+it.qty:''}</div><b>\${paid(o,it)}</b></div>\`).join('')}\${steps(o)}\${o.message?\`<div class="delivery"><strong>Сообщение магазина</strong><p>\${esc(o.message)}</p></div>\`:''}<div class="pair"><b>\${show(o.shown??o.total,o.currency||'USD')}</b><span class="order-actions"><button class="btn outline" \${param('receipt',o.id)}>Чек</button>\${(o.status==='new'||o.status==='working')?\`<button class="btn outline" \${param('cancel',o.id)}>Отменить</button>\`:o.items.some(z=>get(z.id))?(o.status==='issued'&&me.account&&o.items.some(z=>get(z.id)?.period==='month')?\`<button class="btn outline" \${param('renew',o.id)}>Продлить</button>\`:\`<button class="btn outline" \${param('repeat',o.id)}>В корзину</button>\`):''}</span></div></article>\`).join('')||empty('receipt','Заказов пока нет','Здесь появятся тестовые заказы из корзины Murr.');
  panel(view,'Личный кабинет',tab+entries,'side')
 }
 function receipt(id){
@@ -762,7 +768,11 @@ function receipt(id){
  const c=o.currency||'USD';
  panel('receipt','Чек № '+num(o),\`<div class="receipt"><div class="pair"><b class="shop">Murr</b><span class="pill \${o.status}">\${statusName[o.status]}</span></div><dl><div><dt>Дата заказа</dt><dd>\${when(o.created)}</dd></div><div><dt>Покупатель</dt><dd>\${esc(me.account?me.account.login:me.email)}</dd></div><div><dt>Способ оплаты</dt><dd>\${o.paid?'С баланса аккаунта':'Без оплаты'}</dd></div></dl>\${o.items.map(it=>\`<div class="row"><div class="sp"><b>\${esc(it.name)}</b><small>\${it.qty} × \${show(it.shown??it.price,c)}</small></div><b>\${paid(o,it)}</b></div>\`).join('')}<div class="total">Итого<b>\${show(o.shown??o.total,c)}</b></div><div class="pair sub"><span>В расчётной валюте</span><span>\${o.total.toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})} USDT</span></div><h3>Выдача</h3>\${steps(o)}\${o.message?\`<div class="delivery"><strong>Сообщение магазина</strong><p>\${esc(o.message)}</p></div>\`:''}<div class="pair sub"><span>Вопросы по заказу</span><a class="plainlink" href="mailto:support@murr.ac">support@murr.ac</a></div>\${o.paid?\`<p class="note">Оплачено с баланса: \${usdt(o.paid)}.</p>\`:'<p class="note">Пробная заявка. Деньги не списывались.</p>'}</div><button class="btn dark full noprint" data-a="print">Распечатать или сохранить в PDF</button><button class="btn full noprint" data-a="user">К заказам</button>\`,'side')
 }
-const thread=()=>chat.messages.map(m=>\`<div class="msg \${m.author==='user'?'mine':'theirs'}\${m.corrected?' old':''}">\${m.bot?'<span class="bot">Автоматический помощник'+(m.corrected?' · уточнено оператором ниже':'')+'</span>':''}<p>\${esc(m.body)}</p><time>\${when(m.created)}</time></div>\`).join('')||\`<p class="hint">Напишите нам. Ответ появится в этом окне.</p>\`;
+const thread=()=>talking().messages.map(m=>\`<div class="msg \${m.author==='user'?'mine':'theirs'}\${m.corrected?' old':''}">\${m.bot?'<span class="bot">Автоматический помощник'+(m.corrected?' · уточнено оператором ниже':'')+'</span>':''}<p>\${esc(m.body)}</p><time>\${when(m.created)}</time></div>\`).join('')||\`<p class="hint">\${mode==='messages'?'Сообщений пока нет. Когда по заказу понадобится верификация или уточнение, мы напишем сюда.':'Напишите нам. Ответ появится в этом окне.'}</p>\`;
+// Two conversations share the same view: support, and the shop's messages in the account.
+const talking=()=>mode==='messages'?mail:chat;
+const letters=()=>\`<div class="chat" id="chat"></div><label class="fld"><span>Сообщение магазину</span><textarea id="chatbox" rows="3" maxlength="1000" placeholder="Напишите ответ"></textarea></label><button class="btn accent full" data-a="sendmail">Отправить</button><p class="hint">Здесь магазин пишет вам по заказам и верификации. Отвечает человек, без автоматического помощника.</p>\`;
+async function messages(){mail=await ask('messages?open=1');mailBadge(0);account('messages');redraw()}
 function redraw(){const list=$('#chat');if(list){list.innerHTML=thread();list.scrollTop=list.scrollHeight}}
 async function support(){
  chat=await ask('support?open=1');helpBadge(0);
@@ -782,9 +792,10 @@ async function expectReply(){
 }
 setInterval(async()=>{
  if(document.hidden||!me||me.admin||working)return;
- const open=d.open&&mode==='support';
- if(!open&&++idle%4)return;
- try{const fresh=await ask('support'+(open?'?open=1':''));if(open){const mark=list=>JSON.stringify(list.map(m=>[m.id,m.body,m.corrected]));if(mark(fresh.messages)!==mark(chat.messages)){chat=fresh;redraw()}}else helpBadge(fresh.unread)}catch{}
+ const open=d.open&&mode==='support',reading=d.open&&mode==='messages';
+ if(!open&&!reading&&++idle%4)return;
+ if(reading){try{const fresh=await ask('messages?open=1');if(d.open&&mode==='messages'&&fresh.messages.at(-1)?.id!==mail.messages.at(-1)?.id){mail=fresh;redraw()}}catch{}return}
+ try{const fresh=await ask('support'+(open?'?open=1':''));if(open){const mark=list=>JSON.stringify(list.map(m=>[m.id,m.body,m.corrected]));if(mark(fresh.messages)!==mark(chat.messages)){chat=fresh;redraw()}}else helpBadge(fresh.unread);mailBadge(fresh.inbox)}catch{}
 },15000);
 function removeFilters(){branch='all';sort=0;expanded=false;$('#query').value='';$('#find').hidden=true;catalog()}
 function closeSort(){$('#sortmenu').hidden=true;$('#sortbtn').setAttribute('aria-expanded','false')}
@@ -795,9 +806,14 @@ async function run(btn){
  if(working)return;
  const change=()=>{pending='';refresh();bag()};
  switch(a){
- case 'menu':panel('menu','Меню','<div class="menu"><a href="#catalog">Каталог</a><a href="#how">Как купить</a><a href="#faq">Вопросы</a><button data-a="saved">Избранное</button><button data-a="compare">Сравнение</button><button data-a="user">Личный кабинет</button><button data-a="support">Поддержка</button></div>','side');break;
+ case 'menu':panel('menu','Меню','<div class="menu"><a href="#catalog">Каталог</a><a href="#how">Как купить</a><a href="#faq">Вопросы</a><button data-a="saved">Избранное</button><button data-a="compare">Сравнение</button><button data-a="user">Личный кабинет</button>'+(me?.account?'<button data-a="messages">Сообщения'+(me.inbox?' · '+me.inbox:'')+'</button>':'')+'<button data-a="support">Поддержка</button></div>','side');break;
  case 'reload':location.reload();break;
  case 'user':case 'saved':case 'profile':await initial;await api('me');account(a);break;
+ case 'messages':await initial;await api('me');if(me.account)await messages();else account('profile');break;
+ case 'sendmail':{
+  const body=$('#chatbox').value.trim();if(!body)break;
+  actionsBusy(true);try{mail=await ask('messages',{body});$('#chatbox').value='';redraw()}finally{actionsBusy(false);$('#chatbox')?.focus()}break
+ }
  case 'back':d.close();removeFilters();$('#catalog').scrollIntoView();break;
  case 'retry':try{await loadMe();account()}catch{notify('Не удалось подключиться. Попробуйте позже.')}break;
  case 'close':d.close();break;
@@ -826,7 +842,7 @@ async function run(btn){
   if(!cart.length||!me)return;
   if(!pending)pending=crypto.randomUUID();
   actionsBusy(true);
-  try{await api('orders',{requestId:pending,items:cart,method:pay,total:sum(cart),currency:cur(),shown:shownSum(cart)});cart=[];pending='';refresh();panel('success','Заказ сохранён',\`<div class="empty">\${ic('tick')}<h3>Заказ оформлен</h3><span>\${me.admin?'Пробная заявка создана без списания.':'Стоимость списана с баланса. Статус заказа виден в кабинете.'}</span><button class="btn accent" data-a="user">Мои заказы</button><button class="btn" data-a="back">Вернуться в каталог</button></div>\`)}
+  try{await api('orders',{requestId:pending,items:cart,method:pay,total:sum(cart),currency:cur(),shown:shownSum(cart)});cart=[];pending='';refresh();panel('success','Заказ сохранён',\`<div class="empty">\${ic('tick')}<h3>Заказ оформлен</h3><span>\${me.admin?'Пробная заявка создана без списания.':'Стоимость списана с баланса. Статус заказа виден в кабинете. Если понадобится верификация или уточнение, мы напишем в «Сообщения».'}</span><button class="btn accent" data-a="user">Мои заказы</button><button class="btn" data-a="back">Вернуться в каталог</button></div>\`)}
   catch(e){if(e.status===402){pending='';await api('me');checkout();notify(e.message)}else if(e.status===409){pending='';await api('me');refresh();bag();notify('Условия заказа изменились. Проверьте сумму в корзине.')}else throw e}
   finally{actionsBusy(false)}break
  }
@@ -846,11 +862,12 @@ async function run(btn){
  case 'print':window.print();break;
  case 'support':await initial;if(!me)return noauth();await support();break;
  case 'sendmsg':actionsBusy(true);try{await say()}finally{actionsBusy(false);$('#chatbox')?.focus()}break;
+ case 'join':after='checkout';account('profile');break;
  case 'signin':case 'signup':{
   const login=$('#alogin').value.trim(),password=$('#apass').value;
   if(!login||!password)return notify('Введите логин и пароль.');
   actionsBusy(true);
-  try{await ask('account/'+(a==='signin'?'login':'register'),{login,password});await api('me');refresh();account('user');flash(a==='signin'?'Вы вошли в аккаунт.':'Аккаунт создан. Заказы и переписка теперь сохранены в нём.')}finally{actionsBusy(false)}break
+  try{await ask('account/'+(a==='signin'?'login':'register'),{login,password});await api('me');refresh();if(after&&cart.length)checkout();else account('user');after='';flash(a==='signin'?'Вы вошли в аккаунт.':'Аккаунт создан. Заказы и переписка теперь сохранены в нём.')}finally{actionsBusy(false)}break
  }
  case 'signout':actionsBusy(true);try{await ask('account/logout',{});await api('me');refresh();account('profile')}finally{actionsBusy(false)}break;
  case 'saveprofile':{
@@ -862,7 +879,7 @@ async function run(btn){
   actionsBusy(true);try{await ask('account/password',{current,next});account('profile');flash('Пароль изменён. На других устройствах нужно войти заново.')}finally{actionsBusy(false)}break
  }
  case 'sources':panel(a,'О тарифах',\`<p class="text">Murr — независимая витрина Claude. Пробные заказы не требуют оплаты и не активируют подписку. Цены для демонстрации задаёт администратор магазина.</p>\${link(companies.claude.site,'Тарифы на сайте Anthropic','btn dark full')}\`);break;
- case 'privacy':panel(a,'Данные и конфиденциальность',\`<p class="text">Данные хранятся на сервере магазина. Без аккаунта кабинет привязан к этому браузеру через cookie. К кабинету относятся избранные тарифы, пробные заказы с составом, суммой, валютой, датой, статусом и способом оплаты, а также переписка с поддержкой. На сообщения в чате может отвечать автоматический помощник. Для этого текст переписки и сведения о ваших заказах передаются внешнему сервису обработки текста. Новые заявки и обращения сотрудники магазина получают в рабочем чате в мессенджере.</p><p class="text">Если вы создали аккаунт, магазин хранит логин, имя и контакт из профиля. Пароль хранится только в виде хеша. Валюта цен определяется по стране, из которой открыт сайт, и её можно сменить в шапке.</p><p class="text">Полные условия: <a class="plainlink" href="/terms" target="_blank" rel="noopener">Пользовательское соглашение</a> и <a class="plainlink" href="/privacy" target="_blank" rel="noopener">Политика конфиденциальности</a>.</p><p class="text">По вопросам о данных и заказах пишите на <a class="plainlink" href="mailto:support@murr.ac">support@murr.ac</a>.</p><p class="text">Содержимое корзины хранится в текущей вкладке. Удалять позиции и отменять пробные заказы можно в кабинете и корзине. Отменённые заказы остаются в истории.</p><p class="text">Магазин не запрашивает реквизиты карт и данные для входа в Claude. Ссылки на Anthropic открываются в отдельной вкладке.</p>\`);break;
+ case 'privacy':panel(a,'Данные и конфиденциальность',\`<p class="text">Данные хранятся на сервере магазина. Без аккаунта кабинет привязан к этому браузеру через cookie. К кабинету относятся избранные тарифы, пробные заказы с составом, суммой, валютой, датой, статусом и способом оплаты, а также переписка с поддержкой и сообщения магазина в кабинете. На сообщения в чате поддержки может отвечать автоматический помощник. Для этого текст переписки и сведения о ваших заказах передаются внешнему сервису обработки текста. Новые заявки, обращения и ваши сообщения сотрудники магазина получают в рабочем чате в мессенджере.</p><p class="text">Если вы создали аккаунт, магазин хранит логин, имя и контакт из профиля. Пароль хранится только в виде хеша. Валюта цен определяется по стране, из которой открыт сайт, и её можно сменить в шапке.</p><p class="text">Полные условия: <a class="plainlink" href="/terms" target="_blank" rel="noopener">Пользовательское соглашение</a> и <a class="plainlink" href="/privacy" target="_blank" rel="noopener">Политика конфиденциальности</a>.</p><p class="text">По вопросам о данных и заказах пишите на <a class="plainlink" href="mailto:support@murr.ac">support@murr.ac</a>.</p><p class="text">Содержимое корзины хранится в текущей вкладке. Удалять позиции и отменять пробные заказы можно в кабинете и корзине. Отменённые заказы остаются в истории.</p><p class="text">Магазин не запрашивает реквизиты карт и данные для входа в Claude. Ссылки на Anthropic открываются в отдельной вкладке.</p>\`);break;
  }
 }
 document.addEventListener('click',e=>{
@@ -875,8 +892,8 @@ document.addEventListener('click',e=>{
 $('#query').addEventListener('input',catalog);
 document.addEventListener('change',e=>{const t=e.target;if(t.id==='currency'){chosen=t.value;try{localStorage.setItem('murr-currency',chosen)}catch{}pending='';if(d.open)d.close();catalog();refresh();return}if(t.name==='pay'){pending='';pay=t.value}if(t.dataset.side!==undefined){duo[+t.dataset.side]=t.value;comparison();$('select[data-side="'+t.dataset.side+'"]').focus()}});
 d.addEventListener('cancel',e=>{if(working)e.preventDefault()});
-document.addEventListener('keydown',e=>{if(e.key!=='Enter'||e.isComposing)return;if(e.target.id==='apass'||e.target.id==='alogin'){e.preventDefault();$('[data-a=signin]').click()}if(e.target.id==='chatbox'&&!e.shiftKey){e.preventDefault();$('[data-a=sendmsg]').click()}});
-d.addEventListener('close',()=>{mode='';if(ref?.isConnected)ref.focus({preventScroll:true})});
+document.addEventListener('keydown',e=>{if(e.key!=='Enter'||e.isComposing)return;if(e.target.id==='apass'||e.target.id==='alogin'){e.preventDefault();$('[data-a=signin]').click()}if(e.target.id==='chatbox'&&!e.shiftKey){e.preventDefault();$('[data-a=sendmsg],[data-a=sendmail]').click()}});
+d.addEventListener('close',()=>{mode='';after='';if(ref?.isConnected)ref.focus({preventScroll:true})});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeSort();if(!d.open&&!$('#find').hidden)$('#find button').click()}if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'&&!d.open){e.preventDefault();$('#catalog').scrollIntoView();$('#find').hidden=false;$('#query').focus()}});
 if(matchMedia('(pointer:fine) and (prefers-reduced-motion:no-preference)').matches){
  const scene=$('.etch');
@@ -1001,6 +1018,8 @@ aside{background:#f0eee7;border-right:1px solid #e0ddd3;position:sticky;top:0;he
 #drawer .line-item{padding:10px 0;border-top:1px solid var(--thin)}
 #drawer .line-item>div{flex:1;min-width:0}
 .sheet.people .acts{display:flex;gap:6px;flex-wrap:wrap}
+@media(max-width:720px){.sheet.people tbody tr{display:block;cursor:default}.sheet.people tbody tr td,.sheet.people tbody tr td:first-child,.sheet.people tbody tr td:last-child{display:block;position:static;text-align:left;margin:0 0 5px}.sheet.people tbody tr td:last-child{display:flex;margin:12px 0 0}.sheet.people td:nth-child(3):before{content:"Контакт: "}.sheet.people td:nth-child(4):before{content:"Баланс: "}.sheet.people td:nth-child(5):before{content:"Заказы: "}.sheet.people td:nth-child(6):before{content:"Создан: "}.sheet.people td:nth-child(2):before{content:"Имя: "}.sheet.people td:before{color:var(--muted);font-weight:400}}
+@media(min-width:721px){.sheet.people th:nth-child(1){width:14%}.sheet.people th:nth-child(2){width:13%}.sheet.people th:nth-child(3){width:15%}.sheet.people th:nth-child(4){width:12%}.sheet.people th:nth-child(5){width:10%}.sheet.people th:nth-child(6){width:11%}.sheet.people th:nth-child(7){width:25%}.sheet.people td,.sheet.people th{padding-inline:10px}.sheet.people td:first-child,.sheet.people th:first-child{padding-left:23px}}
 .cat-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .cat-actions .btn{min-height:40px;padding:9px 16px;font-size:.9rem}
 .cat-actions [hidden]{display:none}
@@ -1257,19 +1276,20 @@ function aiBox(){
  el.innerHTML=\`<div class="box-title"><div><h2>Автоответчик</h2><p class="box-sub">\${a.configured?\`Модель \${escapeHTML(a.model)}. Ответов за сутки: \${a.today} из \${a.dailyLimit}. Оценки за 30 дней: 👍 \${a.liked} · 👎 \${a.disliked}.\`:'Ключ OpenRouter не задан. На обращения отвечаете только вы.'}</p></div>\${a.configured?\`<label class="switch"><input type="checkbox" id="aion" aria-label="Автоответчик" \${a.enabled?'checked':''}><span>\${a.enabled?'Включён':'Выключен'}</span></label>\`:''}</div>\${a.configured?\`<form id="aiform" class="ai-form"><label class="field"><span>Сведения для помощника</span><textarea id="ainotes" rows="5" maxlength="4000">\${escapeHTML(a.notes)}</textarea><small>Условия, сроки, способы оплаты и всё, что покупателю можно сообщать. На вопросы, которых здесь нет, помощник не отвечает сам и передаёт их вам.</small></label><div class="ai-foot"><button class="btn dark">Сохранить</button><span class="footnote">Помощник отвечает первым. Когда вы пишете в переписке, он полчаса в неё не вмешивается.</span></div></form>\`:\`<p class="footnote fx-note">Чтобы включить, задайте на платформе переменную OPENROUTER_API_KEY и перезапустите приложение.</p>\`}\`
 }
 async function loadAi(){try{aiInfo=await ask('admin/assistant');aiBox()}catch(e){const el=$('#aibox .box-sub');if(el)el.textContent=e.message}}
+const isDirect=t=>t.thread.startsWith('direct-');
 function desk(){
  if(!$('#threadbox')){root.innerHTML=\`<div class="box" id="aibox"></div><div class="box" id="tgbox"></div><div id="threadbox"></div>\`;aiBox();loadAi();tgBox();loadTg()}
- $('#threadbox').innerHTML=\`<div class="box"><div class="box-title"><div><h2>Обращения</h2><p class="box-sub">Сообщения из окна поддержки на витрине. Последние идут первыми.</p></div></div>\${threads.map(t=>\`<button class="log" data-op="thread" data-id="\${escapeHTML(t.thread)}"><span class="chip \${t.unread?'new':t.author==='staff'?'issued':'working'}"><i></i>\${t.unread?'Новое · '+t.unread:t.bot?'Автоответ':t.author==='staff'?'Отвечено':'Прочитано'}</span><div><b>\${escapeHTML(t.label)}</b><small>\${escapeHTML(t.last.slice(0,140))}</small></div><time>\${stamp(t.created)}</time></button>\`).join('')||\`<div class="blank">\${letter}<h2>Обращений пока нет</h2><p>Здесь появятся сообщения покупателей из окна поддержки.</p></div>\`}</div>\`
+ $('#threadbox').innerHTML=\`<div class="box"><div class="box-title"><div><h2>Переписка</h2><p class="box-sub">Окно поддержки на витрине и вкладка «Сообщения» в кабинетах покупателей. Последние идут первыми. Написать первым можно из раздела «Покупатели» или из заявки.</p></div></div>\${threads.map(t=>\`<button class="log" data-op="thread" data-id="\${escapeHTML(t.thread)}"><span class="chip \${t.unread?'new':t.author==='staff'?'issued':'working'}"><i></i>\${t.unread?'Новое · '+t.unread:t.bot?'Автоответ':t.author==='staff'?isDirect(t)?'Отправлено':'Отвечено':'Прочитано'}</span><div><b>\${escapeHTML(t.label)}</b><small>\${isDirect(t)?'Сообщения':'Поддержка'} · \${escapeHTML(t.last.slice(0,140))}</small></div><time>\${stamp(t.created)}</time></button>\`).join('')||\`<div class="blank">\${letter}<h2>Обращений пока нет</h2><p>Здесь появятся сообщения покупателей из окна поддержки.</p></div>\`}</div>\`
 }
 const talkBody=()=>talk.messages.map(m=>\`<div class="msg \${m.author==='staff'?'mine':'theirs'}">\${m.bot?'<span class="bot">Автоответ'+(m.rating>0?' · 👍':m.rating<0?' · 👎':'')+(m.corrected?' · уточнён':'')+'</span>':''}<p>\${escapeHTML(m.body)}</p><time>\${stamp(m.created)}</time></div>\`).join('');
 function openThread(stay){
  const b=talk.buyer,name=b?b.login:threads.find(t=>t.thread===talk.thread)?.label||'Покупатель';
- pop(escapeHTML(name),\`\${b?\`<div class="info"><div class="p-head">\${ic('user')}<span>\${escapeHTML(b.name||b.login)}\${b.contact?' · '+escapeHTML(b.contact):''}</span></div></div>\`:'<p class="hint">Гость без аккаунта. Ответ он увидит в том же браузере, с которого писал.</p>'}<div class="chat" id="talk">\${talkBody()}</div>\${field('Ответ','reply','',1000)}\${button('reply','Отправить','btn accent full')}\`,stay);
+ pop(escapeHTML(name),\`\${b?\`<div class="info"><div class="p-head">\${ic('user')}<span>\${escapeHTML(b.name||b.login)}\${b.contact?' · '+escapeHTML(b.contact):''}</span></div></div>\`:'<p class="hint">Гость без аккаунта. Ответ он увидит в том же браузере, с которого писал.</p>'}\${isDirect(talk)?'<p class="hint">Покупатель видит эту переписку в кабинете, во вкладке «Сообщения». Автоответчик в ней не участвует. Писем сайт не отправляет: новое сообщение отмечено счётчиком на кнопке «Кабинет».</p>':''}<div class="chat" id="talk">\${talkBody()||'<p class="hint">Сообщений пока нет. Напишите первым.</p>'}</div>\${field(isDirect(talk)?'Сообщение':'Ответ','reply','',1000)}\${button('reply','Отправить','btn accent full')}\`,stay);
  const el=$('#talk');el.scrollTop=el.scrollHeight
 }
 async function loadUsers(){try{buyers=(await ask('admin/users')).users;if(view==='users'&&!drawer.open)people()}catch(e){if(ready)toast(e.message)}}
 function people(){
- root.innerHTML=\`<div class="box"><div class="box-title"><div><h2>Покупатели</h2><p class="box-sub">Аккаунты, созданные на витрине. Гости без аккаунта сюда не попадают.</p></div></div>\${buyers.length?\`<table class="sheet people"><thead><tr><th>Логин</th><th>Имя</th><th>Контакт</th><th>Баланс</th><th>Заказы</th><th>Создан</th><th></th></tr></thead><tbody>\${buyers.map(u=>\`<tr><td><b>\${escapeHTML(u.login)}</b></td><td>\${escapeHTML(u.name||'Не указано')}</td><td>\${escapeHTML(u.contact||'Не указан')}</td><td class="money">\${money(u.balance)}</td><td>\${u.orders}</td><td>\${stamp(u.created)}</td><td class="acts">\${button('wallet','Баланс','btn dark','data-id="'+escapeHTML(u.login)+'"')}\${button('newpass','Новый пароль','btn outline','data-id="'+escapeHTML(u.login)+'"')}</td></tr>\`).join('')}</tbody></table>\`:\`<div class="blank">\${letter}<h2>Аккаунтов пока нет</h2><p>Покупатель создаёт аккаунт сам, в профиле на витрине.</p></div>\`}</div><p class="footnote">Пароли хранятся в виде хеша, увидеть их нельзя. Если покупатель забыл пароль, выдайте новый и передайте его лично.</p>\`
+ root.innerHTML=\`<div class="box"><div class="box-title"><div><h2>Покупатели</h2><p class="box-sub">Аккаунты, созданные на витрине. Гости без аккаунта сюда не попадают.</p></div></div>\${buyers.length?\`<table class="sheet people"><thead><tr><th>Логин</th><th>Имя</th><th>Контакт</th><th>Баланс</th><th>Заказы</th><th>Создан</th><th></th></tr></thead><tbody>\${buyers.map(u=>\`<tr><td><b>\${escapeHTML(u.login)}</b></td><td>\${escapeHTML(u.name||'Не указано')}</td><td>\${escapeHTML(u.contact||'Не указан')}</td><td class="money">\${money(u.balance)}</td><td>\${u.orders}</td><td>\${stamp(u.created)}</td><td class="acts">\${button('write','Написать','btn dark','data-id="'+escapeHTML(u.login)+'"')}\${button('wallet','Баланс','btn outline','data-id="'+escapeHTML(u.login)+'"')}\${button('newpass','Новый пароль','btn outline','data-id="'+escapeHTML(u.login)+'"')}</td></tr>\`).join('')}</tbody></table>\`:\`<div class="blank">\${letter}<h2>Аккаунтов пока нет</h2><p>Покупатель создаёт аккаунт сам, в профиле на витрине.</p></div>\`}</div><p class="footnote">Пароли хранятся в виде хеша, увидеть их нельзя. Если покупатель забыл пароль, выдайте новый и передайте его лично.</p>\`
 }
 const parseUSD=t=>/^\\d{1,5}([.,]\\d{1,2})?$/.test(t.trim())?Number(t.trim().replace(',','.')):NaN;
 function dirty(row){
@@ -1323,7 +1343,7 @@ function openOrder(id){
  \${timeline(o)}
  <div class="modal-foot">\${o.status==='new'?button('start','Взять в работу','btn dark'):''}\${active?button('issue',ic('package')+'Оформить выдачу','btn accent'):''}
  \${button('save','Сохранить изменения',active?'btn outline':'btn dark')}</div>
- \${active?button('cancel','Отменить заявку','subtle'):''}\${button('remove','Удалить заявку','subtle')}
+ \${/^[a-z0-9][a-z0-9._-]{2,31}$/.test(o.customer)?button('write','Написать покупателю','subtle','data-id="'+escapeHTML(o.customer)+'"'):''}\${active?button('cancel','Отменить заявку','subtle'):''}\${button('remove','Удалить заявку','subtle')}
  <div id="confirm" hidden></div>\`)
 }
 function confirmOrder(which){
@@ -1425,6 +1445,7 @@ async function run(b){
  case 'tgoff':tgInfo=await ask('admin/telegram',{chat:null});tgBox();toast('Беседа отключена');break;
  case 'fxrefresh':b.disabled=true;try{fxInfo=await ask('admin/fx',{refresh:true});fxBox();toast('Курс обновлён')}finally{b.disabled=false}break;
  case 'thread':talk=await ask('admin/support?thread='+encodeURIComponent(id));openThread();loadThreads();break;
+ case 'write':talk=await ask('admin/support?login='+encodeURIComponent(id));openThread();$('#reply').focus();loadThreads();break;
  case 'reply':{
   const body=$('#reply').value.trim();if(!body){$('#reply').focus();break}
   b.disabled=true;try{talk=await ask('admin/support',{thread:talk.thread,body});openThread(true);loadThreads()}finally{b.disabled=false}break

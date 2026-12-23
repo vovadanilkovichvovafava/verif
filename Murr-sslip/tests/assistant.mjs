@@ -100,6 +100,11 @@ try{
  await pause(700);
  assert.equal(calls.length,2);assert.equal((await buyer('/api/support')).messages.length,6);
 
+ // The buyer's messages with the shop never reach the assistant.
+ await buyer('/api/messages',200,{body:'Код для верификации 1234'});
+ await pause(700);
+ assert.equal(calls.length,2);assert.equal((await buyer('/api/messages')).messages.length,1);
+
  // The owner's notes reach the next answer. A provider failure leaves the question to the owner.
  desk=await owner('/api/admin/assistant',200,{notes:'Выдача занимает до 15 минут.'});
  assert.equal(desk.notes,'Выдача занимает до 15 минут.');
