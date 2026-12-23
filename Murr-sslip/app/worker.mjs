@@ -1,5 +1,5 @@
 import {legalPages} from './legal.mjs';
-import {productList,sectionList,productOf} from './catalog.mjs';
+import {productList,sectionList,fileList,productOf} from './catalog.mjs';
 
 // Serve only through server.mjs which authenticates sessions and constructs both identity headers.
 function murrPrincipal(request) {
@@ -142,6 +142,7 @@ async function cabinet(request, env) {
   let requested = null;
   let cancelling = null;
   let editing = null;
+  let before = null;
   let removing = -1;
   let charge = 0;
   const latest = "Обновите страницу. Заявка уже изменилась.";
@@ -150,9 +151,11 @@ async function cabinet(request, env) {
   try {
     // Requests that name products are checked against the catalog as it is now.
     const base = new Map();
+    const attached = new Map();
     if (["/api/favorites","/api/orders","/api/admin/plan"].includes(pathname)) {
-      const [listed] = await db.batch([products()]);
-      for (const row of listed.results) base.set(row.id, productOf(row));
+      const [listed, files] = await db.batch([products(), sql(fileList)]);
+      for (const row of listed.results) base.set(row.id, { ...productOf(row), gift: row.gift, updated: row.updated });
+      for (const row of files.results) attached.set(row.product, [...(attached.get(row.product) || []), { id: row.id, name: row.name, size: Number(row.size) }]);
     }
     if (pathname === "/api/favorites") {
       if (!exact(body, ["favorites"]) || !Array.isArray(body.favorites) || body.favorites.length > 200) {
@@ -204,33 +207,43 @@ async function cabinet(request, env) {
       }
       requested = body.requestId.toLowerCase();
       const currency = priced ? body.currency : "USD";
-      const items = [];
+      // Files are handed over at once and everything else waits for the shop, so one cart may become two orders.
+      const manual = { auto: false, items: [], cents: 0, shown: 0 };
+      const instant = { auto: true, items: [], cents: 0, shown: 0 };
       const guards = [];
       const params = [];
-      let cents = 0;
-      let shown = 0;
       for (const { id, qty } of body.items) {
         const plan = base.get(id);
         const unit = Math.round(plan.price * 100);
-        cents += unit * qty;
-        shown += convert(unit, currency) * qty;
-        items.push({ id, qty, name: plan.name, price: plan.price, shown: convert(unit, currency) / 100 });
+        const part = plan.auto ? instant : manual;
+        part.cents += unit * qty;
+        part.shown += convert(unit, currency) * qty;
+        // The order keeps its own list of files and its own text, so a later edit of the product does not change what was bought.
+        part.items.push({ id, qty, name: plan.name, price: plan.price, shown: convert(unit, currency) / 100,
+          ...(plan.auto ? { auto: true, files: attached.get(id) || [], gift: plan.gift } : {}) });
         // Recheck each live price, switch and quantity in the INSERT itself. A product may
         // change between reading the catalog and writing the complete snapshot.
-        guards.push("EXISTS (SELECT 1 FROM murr_products WHERE id=? AND available=1 AND price_cents=? AND min_qty<=? AND max_qty>=?)");
-        params.push(id, unit, qty, qty);
+        guards.push("EXISTS (SELECT 1 FROM murr_products WHERE id=? AND available=1 AND price_cents=? AND min_qty<=? AND max_qty>=? AND delivery=?" + (plan.auto ? " AND updated=?" : "") + ")");
+        params.push(id, unit, qty, qty, plan.auto ? "auto" : "manual", ...(plan.auto ? [plan.updated] : []));
       }
+      const parts = [manual, instant].filter(part => part.items.length);
+      const cents = manual.cents + instant.cents;
+      const shown = manual.shown + instant.shown;
       // The buyer confirms the amount they saw. A changed rate asks them to look again.
       if (priced && Math.round(body.shown * 100) !== shown) return fail(409, "Курс валюты изменился. Обновите страницу.");
       const at = new Date().toISOString();
-      const orderId = crypto.randomUUID();
       const renews = typeof body.renews === "string" ? body.renews.toLowerCase() : "";
       // The owner's trial orders from the admin page are not charged. A buyer's order is paid in full at once.
-      const paid = admin ? 0 : cents;
-      charge = paid;
+      charge = admin ? 0 : cents;
+      const columns = "INSERT INTO cabinet_orders (id,user_id,request_id,items,total_cents,created,method,customer,updated,history,currency,shown_cents,paid_cents,renews,progress,message) " +
+        "SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE ";
+      const entry = part => [part.id, uid, part.request, JSON.stringify(part.items), part.cents, at, body.method,
+        admin ? 'Администратор' : login || 'Гость ' + uid.slice(-6), at,
+        JSON.stringify([{ status: "new", at }, ...(part.auto ? [{ status: "issued", at }] : [])]), currency, part.shown, admin ? 0 : part.cents,
+        part.auto ? "" : renews, part.auto ? "issued" : "new", part.auto ? "Файлы и материалы лежат в этом заказе." : ""];
+      parts.forEach((part, index) => { part.id = crypto.randomUUID(); part.request = requested + (index ? "+" : ""); });
       statements.push(sql(
-        "INSERT INTO cabinet_orders (id,user_id,request_id,items,total_cents,created,method,customer,updated,history,currency,shown_cents,paid_cents,renews) " +
-        "SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE ?=? AND " + guards.join(" AND ") +
+        columns + "?=? AND " + guards.join(" AND ") +
         // A buyer may hold ten orders that are not yet issued or cancelled.
         " AND (SELECT COUNT(*) FROM cabinet_orders held WHERE held.user_id=? AND " +
         "(CASE WHEN held.status='cancelled' THEN 'cancelled' ELSE held.progress END) IN ('new','working'))<?" +
@@ -239,15 +252,22 @@ async function cabinet(request, env) {
         // A renewal points at the buyer's own earlier order.
         " AND (?='' OR EXISTS (SELECT 1 FROM cabinet_orders prior WHERE prior.id=? AND prior.user_id=?))" +
         " ON CONFLICT(user_id,request_id) DO NOTHING",
-        orderId, uid, requested, JSON.stringify(items), cents, at, body.method,
-        admin ? 'Администратор' : login || 'Гость ' + uid.slice(-6), at,
-        JSON.stringify([{status:"new",at}]), currency, shown, paid, renews, cents, Math.round(body.total * 100), ...params,
-        uid, admin ? 1000000 : openLimit, buyerId, paid, renews, renews, uid));
-      // The charge is written only if the order above was stored, and only once.
-      if (paid) statements.push(sql(
-        "INSERT INTO murr_ledger (user_id,amount_cents,kind,order_id,note,created) " +
-        "SELECT ?,?,'order',?,?,? WHERE EXISTS (SELECT 1 FROM cabinet_orders WHERE id=?) ON CONFLICT DO NOTHING",
-        buyerId, -paid, orderId, renews ? "Продление" : "", at, orderId));
+        ...entry(parts[0]), cents, Math.round(body.total * 100), ...params,
+        uid, admin || !manual.items.length ? 1000000 : openLimit, buyerId, charge, renews, renews, uid));
+      // The checks above cover the whole cart. The second order is stored only together with the first.
+      if (parts[1]) statements.push(sql(columns + "EXISTS (SELECT 1 FROM cabinet_orders WHERE id=?) ON CONFLICT(user_id,request_id) DO NOTHING",
+        ...entry(parts[1]), parts[0].id));
+      for (const part of parts) {
+        // The charge is written only if its order was stored, and only once.
+        if (charge) statements.push(sql(
+          "INSERT INTO murr_ledger (user_id,amount_cents,kind,order_id,note,created) " +
+          "SELECT ?,?,'order',?,?,? WHERE EXISTS (SELECT 1 FROM cabinet_orders WHERE id=?) ON CONFLICT DO NOTHING",
+          buyerId, -part.cents, part.id, renews && !part.auto ? "Продление" : "", at, part.id));
+        const files = part.items.flatMap(item => item.files || []).map(file => file.id);
+        if (files.length) statements.push(sql(
+          "INSERT INTO murr_grants (order_id,file_id) SELECT o.id,f.id FROM cabinet_orders o CROSS JOIN murr_files f WHERE o.id=? AND f.id IN (" +
+          files.map(() => "?").join(",") + ")", part.id, ...files));
+      }
     }
 
     if (pathname === "/api/admin/order") {
@@ -262,6 +282,8 @@ async function cabinet(request, env) {
         return fail(400, "Добавьте сообщение о завершении демозаказа.");
       }
       editing = body.id.toLowerCase();
+      const [earlier] = await db.batch([sql("SELECT user_id,message FROM cabinet_orders WHERE id=?", editing)]);
+      before = earlier.results[0];
       const next = new Date(Math.max(Date.now(), Date.parse(body.updated) + 1)).toISOString();
       const status = body.status;
       statements.push(sql(
@@ -287,7 +309,8 @@ async function cabinet(request, env) {
         "SELECT substr(user_id,6),paid_cents,'refund',id,'Заявка удалена',? FROM cabinet_orders WHERE id IN (" + marks + ") AND paid_cents>0 AND " +
         current + " IN ('new','working') ON CONFLICT DO NOTHING", new Date().toISOString(), ...ids));
       removing = statements.length;
-      statements.push(sql("DELETE FROM cabinet_orders WHERE id IN (" + marks + ")", ...ids));
+      statements.push(sql("DELETE FROM cabinet_orders WHERE id IN (" + marks + ")", ...ids),
+        sql("DELETE FROM murr_grants WHERE order_id IN (" + marks + ")", ...ids));
     }
 
     if (pathname === "/api/cancel") {
@@ -309,11 +332,11 @@ async function cabinet(request, env) {
     // private notes or other buyers' details in the customer query.
     const fields = "id,items,total_cents,created,method," + current + " AS progress,message," + version +
       " AS updated,currency,shown_cents,paid_cents,renews," + timeline + " AS history";
-    const extra = { account: -1, inbox: -1, unread: -1, saved: -1, balance: -1, ledger: -1 };
+    const extra = { files: -1, account: -1, inbox: -1, unread: -1, saved: -1, balance: -1, ledger: -1 };
     if (!manage) {
       if (uid.startsWith("user-")) {
         extra.account = statements.length;
-        statements.push(sql("SELECT login,name,contact FROM murr_users WHERE id=?", uid.slice(5)));
+        statements.push(sql("SELECT login,name,contact,telegram FROM murr_users WHERE id=?", uid.slice(5)));
       }
       if (buyerId) {
         extra.inbox = statements.length;
@@ -328,6 +351,10 @@ async function cabinet(request, env) {
       extra.saved = statements.length;
       statements.push(sql("SELECT favorites FROM cabinet_favorites WHERE user_id=?", uid));
     }
+    if (manage) {
+      extra.files = statements.length;
+      statements.push(sql(fileList));
+    }
     statements.push(sql(sectionList), products(), manage
       ? sql("SELECT " + fields + ",customer,note,(SELECT contact FROM murr_users WHERE 'user-'||murr_users.id=cabinet_orders.user_id) AS contact " +
             "FROM cabinet_orders " + newest + " LIMIT 1000")
@@ -339,13 +366,22 @@ async function cabinet(request, env) {
       if (!found) return fail(404, "Заявка не найдена.");
       return fail(409, found.updated === body.updated ? "Нельзя изменить статус закрытой заявки." : latest);
     }
+    if (editing && before?.user_id.startsWith("user-") && typeof env.onChange === "function") {
+      const now = rows.find(row => row.id === editing);
+      const moved = !!now && JSON.parse(now.history).at(-1).at === now.updated;
+      const message = now && now.message !== before.message ? now.message : "";
+      if (moved || message) try {
+        env.onChange({ id: editing, user: before.user_id.slice(5), status: now.progress, moved, message, paid: Number(now.paid_cents || 0) > 0 });
+      } catch {}
+    }
     if (cancelling) {
       const found = rows.find(row => row.id === cancelling);
       if (!found) return fail(404, "Заказ не найден.");
       if (found.progress !== "cancelled") return fail(409, "Выданный заказ нельзя отменить.");
     }
     if (requested) {
-      const order = rows.find(row => row.request_id === requested);
+      const stored = rows.filter(row => row.request_id === requested || row.request_id === requested + "+").reverse();
+      const order = stored[0];
       if (!order) {
         const have = extra.balance < 0 ? 0 : Number(batch[extra.balance].results[0].cents);
         if (charge && have < charge) return fail(402, "На балансе не хватает средств. Пополните баланс и повторите заказ.");
@@ -355,18 +391,19 @@ async function cabinet(request, env) {
         }
         return fail(409, priceChanged);
       }
-      const previous = JSON.parse(order.items);
+      const previous = stored.flatMap(row => JSON.parse(row.items));
       const qty = new Map(body.items.map(row => [row.id, row.qty]));
       if (order.method !== body.method || previous.length !== qty.size ||
-          previous.some(row => qty.get(row.id) !== row.qty) || order.total_cents !== Math.round(body.total * 100)) {
+          previous.some(row => qty.get(row.id) !== row.qty) || stored.reduce((sum, row) => sum + Number(row.total_cents), 0) !== Math.round(body.total * 100)) {
         return fail(409, "С этим номером уже оформлен другой заказ. Обновите корзину.");
       }
       // A newly stored order is announced to the shop's team. A repeated request is not.
       if (batch[0].meta.changes === 1 && typeof env.onOrder === "function") {
-        try {
-          env.onOrder({ id: order.id, customer: admin ? "Администратор" : login || "Гость " + uid.slice(-6), items: previous,
-            total: order.total_cents / 100, currency: order.currency, shown: (order.shown_cents || order.total_cents) / 100, method: order.method,
-            paid: Number(order.paid_cents || 0) / 100, renews: order.renews || "" });
+        for (const row of stored) try {
+          const items = JSON.parse(row.items);
+          env.onOrder({ id: row.id, user: buyerId, auto: items[0].auto === true, customer: admin ? "Администратор" : login || "Гость " + uid.slice(-6), items,
+            total: row.total_cents / 100, currency: row.currency, shown: (row.shown_cents || row.total_cents) / 100, method: row.method,
+            paid: Number(row.paid_cents || 0) / 100, renews: row.renews || "" });
         } catch {}
       }
     }
@@ -378,7 +415,9 @@ async function cabinet(request, env) {
       ...(manage ? { customer: r.customer, note: r.note, contact: r.contact || "" } : {})
     }));
     // Hidden products are the owner's business. Only the admin page receives them.
-    const listed = batch.at(-2).results.map(productOf);
+    const files = manage ? batch[extra.files].results : [];
+    const listed = batch.at(-2).results.map(row => manage ? { ...productOf(row), gift: row.gift,
+      files: files.filter(file => file.product === row.id).map(file => ({ id: file.id, name: file.name, size: Number(file.size) })) } : productOf(row));
     const result = { email: admin ? 'Администратор' : login || 'Гость', plans: manage ? listed : listed.filter(p => p.available),
       sections: batch.at(-3).results.map(row => ({ id: row.id, name: row.name })), orders,
       fx: { currency: auto, rates: fx.rates, updated: fx.updated } };
@@ -392,6 +431,9 @@ async function cabinet(request, env) {
       result.balance = extra.balance < 0 ? 0 : Number(batch[extra.balance].results[0].cents) / 100;
       result.ledger = extra.ledger < 0 ? [] : batch[extra.ledger].results.map(row => ({
         amount: Number(row.amount_cents) / 100, kind: row.kind, order: row.order_id, note: row.note, created: row.created }));
+      // How the shop can reach this buyer outside the site.
+      const reach = typeof env.REACH === "function" ? env.REACH() : { key: "", bot: "" };
+      result.reach = { ...reach, telegram: !!profile?.telegram };
       result.admin = admin;
       result.favorites = saved ? JSON.parse(saved.favorites).filter(id => listed.some(p => p.id === id)) : [];
     }
@@ -404,7 +446,7 @@ async function cabinet(request, env) {
 
 const files = {
   "/":["text/html", `<!doctype html>
-<html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#f8f6f0"><title>Murr — подписки Claude</title><link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css"></head>
+<html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#f8f6f0"><title>Murr — подписки Claude</title><link rel="icon" href="/icon.svg"><link rel="apple-touch-icon" href="/icon-192.png"><link rel="manifest" href="/manifest.webmanifest"><link rel="stylesheet" href="/style.css"></head>
 <body>
 <header><div class="wrap bar">
 <a class="brand" href="#" aria-label="Murr, главная"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 46 44" width="40" height="38" aria-hidden="true"><path fill="#252421" d="M4 23 3 6Q3 2 7 5L16 11Q23 9 30 11L39 4Q43 1 43 7L42 23Q44 41 23 41Q2 41 4 23Z"/><g transform="rotate(-7 23 25)"><ellipse fill="#fff6e2" cx="16" cy="24" rx="5" ry="7"/><ellipse fill="#fff6e2" cx="30" cy="24" rx="5" ry="7"/><ellipse cx="17.4" cy="23" rx="2.4" ry="4.3"/><ellipse cx="31.4" cy="23" rx="2.4" ry="4.3"/><path fill="#e4774a" d="M20 30Q23 28 26 30L23 33Z"/></g><path fill="#d5633e" d="m22 0 1.8 4 4.2 1.4-4.2 1.3L22 11l-1.6-4.3-4.5-1.3L20.4 4Z"/></svg>Murr</a>
@@ -511,7 +553,7 @@ const files = {
 </main>
 <footer><div class="wrap"><a class="brand" href="#" aria-label="Murr, главная"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 46 44" width="40" height="38" aria-hidden="true"><path fill="#252421" d="M4 23 3 6Q3 2 7 5L16 11Q23 9 30 11L39 4Q43 1 43 7L42 23Q44 41 23 41Q2 41 4 23Z"/><g transform="rotate(-7 23 25)"><ellipse fill="#fff6e2" cx="16" cy="24" rx="5" ry="7"/><ellipse fill="#fff6e2" cx="30" cy="24" rx="5" ry="7"/><ellipse cx="17.4" cy="23" rx="2.4" ry="4.3"/><ellipse cx="31.4" cy="23" rx="2.4" ry="4.3"/><path fill="#e4774a" d="M20 30Q23 28 26 30L23 33Z"/></g><path fill="#d5633e" d="m22 0 1.8 4 4.2 1.4-4.2 1.3L22 11l-1.6-4.3-4.5-1.3L20.4 4Z"/></svg>Murr</a><button data-a="sources">О тарифах</button><button data-a="privacy">Данные и конфиденциальность</button><a class="mail" href="/terms">Пользовательское соглашение</a><a class="mail" href="/privacy">Политика конфиденциальности</a><a class="mail" href="mailto:support@murr.ac">support@murr.ac</a><form id="ownerout" method="post" action="/logout" style="margin:0" hidden><button style="cursor:pointer;font:inherit;font-size:14px;color:#625b50;border:0;background:transparent;padding:6px" type="submit">Выйти</button></form><span>Демоверсия · 2026</span></div></footer>
 <button id="help" class="help" data-a="support" aria-label="Поддержка" hidden><i data-i="chat"></i><span>Поддержка</span><b id="nhelp" hidden></b></button>
-<dialog id="modal" aria-labelledby="dtitle"><section id="panel"></section></dialog><div class="toast" role="status" aria-live="polite"></div><script src="/app.js" defer></script></body></html>`],
+<dialog id="modal" aria-labelledby="dtitle"><section id="panel"></section></dialog><dialog id="alarm" aria-labelledby="altitle"></dialog><div class="toast" role="status" aria-live="polite"></div><script src="/app.js" defer></script></body></html>`],
   "/style.css":["text/css", `*{box-sizing:border-box}
 :root{--ink:#252420;--accent:#c85533;--paper:#f8f6f0;--line:#dedbd2;--muted:#615f57;--soft:#ece9e1;--serif:'Iowan Old Style','Palatino Linotype','Times New Roman',serif;color:var(--ink);background:var(--paper);font:16px/1.48 -apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif;scroll-behavior:smooth;-webkit-font-smoothing:antialiased}
 body,h1,h2,h3,p{margin:0}body:has(dialog[open]){overflow:hidden}html{scrollbar-gutter:stable}a{color:inherit;text-decoration:none}button,input,select{font:inherit;color:inherit}button{border:none;background:none;cursor:pointer;padding:0;touch-action:manipulation}button:disabled{opacity:.55;cursor:progress}button,a,input,select{outline-offset:4px}button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent)}
@@ -561,6 +603,27 @@ dialog{width:min(524px,calc(100% - 24px));max-width:none;max-height:92dvh;backgr
 .funds .pair span{color:var(--muted)}
 .user{position:relative}.user b{position:absolute;top:-4px;right:-2px;min-width:19px;padding:0 4px;font-size:12px;line-height:19px;font-weight:550;text-align:center;color:#fff;background:var(--accent);border-radius:40px}
 .tabs{flex-wrap:wrap}
+.goods{display:grid;gap:8px;margin:2px 0 12px}
+.goods .btn{justify-content:flex-start;text-align:left;padding:10px 16px;border-radius:14px;font-size:.94rem;min-width:0}
+.goods .btn span{min-width:0;overflow-wrap:anywhere}
+.goods .btn small{display:block;font-size:.83rem}
+.goods p{padding:13px 15px;border-radius:14px;background:#edf1e9;color:#305142;font-size:.95rem;overflow-wrap:anywhere;white-space:pre-wrap}
+.empty .goods{width:100%;margin-top:18px}.empty .goods .btn{margin-top:0}
+.ways .row{gap:12px;padding:12px 0}.ways .sp small{display:block}
+.ways .btn{min-height:40px;padding:9px 16px;font-size:.92rem;text-align:center}
+.tglink.full{margin:4px 0 16px}
+.tglink:not([href]){opacity:.55;pointer-events:none}
+#alarm{width:100vw;height:100dvh;max-width:none;max-height:none;margin:0;border-radius:0;background:var(--ink);color:var(--paper);box-shadow:none}
+html:has(#alarm[open]){scrollbar-gutter:auto}
+#alarm[open]{display:grid;place-items:center;overflow:auto}
+.alarm{width:min(880px,100%);padding:max(28px,env(safe-area-inset-top)) 24px max(28px,env(safe-area-inset-bottom));display:grid;justify-items:center;text-align:center}
+.alarm .mark{width:clamp(58px,11vw,92px);height:auto;margin-bottom:26px}
+.alarm h2{font:750 clamp(1.72rem,6.4vw,3.7rem)/1.08 -apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif;letter-spacing:-.03em;text-wrap:balance;margin:0 0 20px}
+.alarm p{max-width:560px;color:#d9d4c8;font-size:1.05rem;margin-bottom:12px}
+.alarm .btn{width:min(400px,100%);margin-top:12px}
+.alarm .light{background:var(--paper);color:var(--ink)}
+.alarm .later{color:#d9d4c8;min-height:44px;font-weight:450}
+.alarm .error{margin-top:14px}
 .wallet{margin-left:auto;padding:7px 13px;border-radius:999px;background:var(--soft);font-weight:560;font-size:.92rem;white-space:nowrap}
 .wallet:hover{background:#e2ded4}
 .ledger{margin:14px 0 6px}
@@ -629,11 +692,28 @@ footer .mail{color:var(--ink);font-weight:500;text-decoration:underline;text-und
 @media(max-width:430px){.user{padding:0 10px}.actions .round{min-width:36px;width:36px}.filters button{padding-inline:6px;font-size:.875rem}}
 @media(max-width:375px){.filters button{font-size:.84rem}.brand{gap:4px}.actions .round{min-width:34px;width:34px}.bar .actions{gap:0}.actions .user{padding:0}.manage-link{font-size:.92rem}}
 `],
+  // Installed to an iPhone's home screen, the site may send notifications there too.
+  "/manifest.webmanifest":["application/manifest+json", JSON.stringify({name:'Murr',short_name:'Murr',lang:'ru',start_url:'/',display:'standalone',background_color:'#f8f6f0',theme_color:'#f8f6f0',
+    icons:[192,512].map(size=>({src:'/icon-'+size+'.png',sizes:size+'x'+size,type:'image/png'}))})],
+  // The service worker only shows notifications. It keeps no copies of pages.
+  "/sw.js":["text/javascript", `self.addEventListener('install',()=>self.skipWaiting());
+self.addEventListener('push',e=>{
+ let m={};try{m=e.data.json()}catch{}
+ e.waitUntil(self.registration.showNotification(m.title||'Murr',{body:m.body||'Откройте кабинет, чтобы посмотреть.',icon:'/icon-192.png',data:{path:m.path||'orders'}}))
+});
+self.addEventListener('notificationclick',e=>{
+ e.notification.close();const path=e.notification.data?.path||'orders';
+ e.waitUntil((async()=>{
+  const pages=await self.clients.matchAll({type:'window',includeUncontrolled:true}),page=pages.find(c=>new URL(c.url).pathname==='/');
+  if(page){await page.focus();page.postMessage({open:path})}else await self.clients.openWindow('/#'+path)
+ })())
+});
+`],
   "/icon.svg":["image/svg+xml", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="#e4774a"><path d="M32 31c-9.5 0-17.5 7.4-17.5 15.6 0 6.2 4.9 9.9 10.6 9.9 3 0 4.9-1.6 6.9-1.6s3.9 1.6 6.9 1.6c5.7 0 10.6-3.7 10.6-9.9C49.5 38.4 41.5 31 32 31Z"/><ellipse cx="11.5" cy="29.5" rx="5.6" ry="7.4" transform="rotate(-24 11.5 29.5)"/><ellipse cx="23.8" cy="16" rx="6.2" ry="8.4" transform="rotate(-8 23.8 16)"/><ellipse cx="40.2" cy="16" rx="6.2" ry="8.4" transform="rotate(8 40.2 16)"/><ellipse cx="52.5" cy="29.5" rx="5.6" ry="7.4" transform="rotate(24 52.5 29.5)"/></g></svg>`],
   "/app.js":["text/javascript", `const companies={claude:{label:'Claude',site:'https://claude.com/pricing',vendor:'Anthropic'}};
 let plans=[],sections=[];
 const $=q=>document.querySelector(q), $$=q=>Array.from(document.querySelectorAll(q));
-const paths={chat:'M4 5h16v11H9l-5 4V5Zm4 4.5h8M8 13h5',manage:'M4 3h7v8H4zM15 3h5v5h-5zM4 15h7v6H4zM15 12h5v9h-5z',heart:'M20.9 5.6a5.6 5.6 0 0 0-7.9 0l-1 1-1-1a5.6 5.6 0 0 0-7.9 7.9L12 22l8.9-8.5a5.6 5.6 0 0 0 0-7.9Z',bag:'M4 7h16l1.2 12.5a2 2 0 0 1-2 2.2H4.8a2 2 0 0 1-2-2.2L4 7Zm4 2V6a4 4 0 1 1 8 0v3',user:'M19.5 21v-1a5.5 5.5 0 0 0-5.5-5.5h-4A5.5 5.5 0 0 0 4.5 20v1M16.2 7a4.2 4.2 0 1 1-8.4 0a4.2 4.2 0 1 1 8.4 0Z',search:'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0ZM16 16l5.5 5.5',menu:'M3 6h18M3 12h18M3 18h18',grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',compare:'M3 5.5h6.5v13H3Zm11.5-3H21v19h-6.5Z',sort:'M4 7h9m4 0h3m-16 10h3m4 0h9M17 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM11 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z',x:'M5 5l14 14M5 19 19 5',tick:'M4 12l5 5L20 6',down:'M6 9l6 6 6-6',plus:'M4 12h16M12 4v16',trash:'M3 6h18M5.5 6l1 15h11l1-15M9 6V3h6v3m-5 5v6m4-6v6',card:'M3 5h18v14H3zM3 10h18M7 15h3',qr:'M3 3h7v7H3Zm11 0h7v7h-7zM3 14h7v7H3Zm11 0v3h3v4m4-7v3m0 4v.1',receipt:'M5 3l2 1.5L9 3l3 1.5L15 3l2 1.5L19 3v18l-3-1.5-4 1.5-4-1.5L5 21V3Zm4 6h6m-6 5h4'};
+const paths={load:'M12 3v12m-5-5 5 5 5-5M4 20h16',chat:'M4 5h16v11H9l-5 4V5Zm4 4.5h8M8 13h5',manage:'M4 3h7v8H4zM15 3h5v5h-5zM4 15h7v6H4zM15 12h5v9h-5z',heart:'M20.9 5.6a5.6 5.6 0 0 0-7.9 0l-1 1-1-1a5.6 5.6 0 0 0-7.9 7.9L12 22l8.9-8.5a5.6 5.6 0 0 0 0-7.9Z',bag:'M4 7h16l1.2 12.5a2 2 0 0 1-2 2.2H4.8a2 2 0 0 1-2-2.2L4 7Zm4 2V6a4 4 0 1 1 8 0v3',user:'M19.5 21v-1a5.5 5.5 0 0 0-5.5-5.5h-4A5.5 5.5 0 0 0 4.5 20v1M16.2 7a4.2 4.2 0 1 1-8.4 0a4.2 4.2 0 1 1 8.4 0Z',search:'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0ZM16 16l5.5 5.5',menu:'M3 6h18M3 12h18M3 18h18',grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',compare:'M3 5.5h6.5v13H3Zm11.5-3H21v19h-6.5Z',sort:'M4 7h9m4 0h3m-16 10h3m4 0h9M17 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM11 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z',x:'M5 5l14 14M5 19 19 5',tick:'M4 12l5 5L20 6',down:'M6 9l6 6 6-6',plus:'M4 12h16M12 4v16',trash:'M3 6h18M5.5 6l1 15h11l1-15M9 6V3h6v3m-5 5v6m4-6v6',card:'M3 5h18v14H3zM3 10h18M7 15h3',qr:'M3 3h7v7H3Zm11 0h7v7h-7zM3 14h7v7H3Zm11 0v3h3v4m4-7v3m0 4v.1',receipt:'M5 3l2 1.5L9 3l3 1.5L15 3l2 1.5L19 3v18l-3-1.5-4 1.5-4-1.5L5 21V3Zm4 6h6m-6 5h4'};
 const ic=k=>\`<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="\${paths[k]}"/></svg>\`;
 $$('[data-i]').forEach(x=>x.innerHTML=ic(x.dataset.i));
 
@@ -690,7 +770,7 @@ function catalog(){
  $('#sortbtn').classList.toggle('on',sort>0);$('#sortmenu').innerHTML=textsort.map((v,i)=>\`<button \${param('order',i)}>\${v}\${sort===i?ic('tick'):''}</button>\`).join('');
 }
 function refresh(){state();$$('.card').forEach(el=>{const p=get(el.querySelector('h3 button').dataset.id);el.querySelector('.like').outerHTML=like(p.id);el.querySelector('.foot button').outerHTML=ad(p,true)})}
-function notify(text){const t=$('.toast');if(d.open){let e=$('#msg');if(e){e.hidden=false;e.textContent=text;e.scrollIntoView({block:'nearest'});return}}t.textContent=text;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),3000)}
+function notify(text){if(alarm.open){const e=$('#almsg');e.hidden=false;e.textContent=text;return}const t=$('.toast');if(d.open){let e=$('#msg');if(e){e.hidden=false;e.textContent=text;e.scrollIntoView({block:'nearest'});return}}t.textContent=text;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),3000)}
 const link=(address,label,cls='plainlink')=>\`<a href="\${address}" target="_blank" rel="noopener noreferrer" class="\${cls}">\${label}</a>\`;
 function panel(which,title,html,size=''){
  if(!d.open)ref=document.activeElement;
@@ -702,7 +782,7 @@ function panel(which,title,html,size=''){
 function detail(id){
  const p=get(id);if(!p){if(d.open)d.close();return notify('Этот товар больше недоступен')}
  itemId=id;const maker=companies[p.brand];
- panel('detail',esc(p.name),\`\${p.image?\`<img class="cover big" src="\${esc(p.image)}" alt="">\`:''}<div class="pair">\${p.image?'<span></span>':mark(p)}\${like(p.id)}</div>\${p.note?\`<p class="text">\${esc(p.note)}</p>\`:''}<div class="pair pricebox">\${price(p)}<small>\${p.period==='once'?'Разовая покупка':p.max>1?'В месяц'+(p.min>1?', от '+p.min+' мест':', за место'):'Один месяц'}</small></div>\${p.body?\`<p class="text long">\${esc(p.body)}</p>\`:''}\${details(p)}\${ad(p)}\${maker?link(maker.site,'Тарифы на сайте '+maker.label,'btn outline full'):''}<button class="btn full" \${plans.length<2?'hidden':''} \${param('vs',p.id)}>\${ic('compare')}Сравнить с другим</button><p class="hint">Заказ оплачивается с баланса аккаунта Murr.\${maker?' Цена на сайте '+maker.vendor+' может отличаться.':''}</p>\`)
+ panel('detail',esc(p.name),\`\${p.image?\`<img class="cover big" src="\${esc(p.image)}" alt="">\`:''}<div class="pair">\${p.image?'<span></span>':mark(p)}\${like(p.id)}</div>\${p.note?\`<p class="text">\${esc(p.note)}</p>\`:''}<div class="pair pricebox">\${price(p)}<small>\${p.period==='once'?'Разовая покупка':p.max>1?'В месяц'+(p.min>1?', от '+p.min+' мест':', за место'):'Один месяц'}</small></div>\${p.body?\`<p class="text long">\${esc(p.body)}</p>\`:''}\${details(p)}\${p.auto?\`<p class="note">\${me?.orders.some(o=>o.status==='issued'&&o.items.some(i=>i.auto&&i.id===p.id))?'Вы уже купили этот товар. Он лежит в кабинете, в разделе «Заказы».':'Откроется в кабинете сразу после оплаты, ждать оператора не нужно.'}</p>\`:''}\${ad(p)}\${maker?link(maker.site,'Тарифы на сайте '+maker.label,'btn outline full'):''}<button class="btn full" \${plans.length<2?'hidden':''} \${param('vs',p.id)}>\${ic('compare')}Сравнить с другим</button><p class="hint">Заказ оплачивается с баланса аккаунта Murr.\${maker?' Цена на сайте '+maker.vendor+' может отличаться.':''}</p>\`)
 }
 function comparison(){
  if(plans.length<2)return notify('Для сравнения нужны два товара.');
@@ -754,15 +834,19 @@ function profile(){
  if(!acc)return \`<p class="text">Покупать можно только с аккаунтом. Он сохраняет заказы, чеки и переписку с магазином и открывает их с любого устройства. Придумайте логин и пароль или войдите.</p><label class="fld"><span>Логин</span><input id="alogin" autocomplete="username" maxlength="32" autocapitalize="none" spellcheck="false" placeholder="Латиница и цифры, от 3 знаков"></label><label class="fld"><span>Пароль</span><input id="apass" type="password" autocomplete="current-password" maxlength="128" placeholder="От 8 знаков"></label><button class="btn accent full" data-a="signin">Войти</button><button class="btn outline full" data-a="signup">Создать аккаунт</button><p class="hint">Создавая аккаунт, вы принимаете <a class="plainlink" href="/terms" target="_blank" rel="noopener">Пользовательское соглашение</a> и <a class="plainlink" href="/privacy" target="_blank" rel="noopener">Политику конфиденциальности</a>.</p><p class="hint">Если забудете пароль, напишите в поддержку или на почту <a class="plainlink" href="mailto:support@murr.ac">support@murr.ac</a>, и мы выдадим новый.</p>\`;
  const kinds={topup:'Пополнение',order:'Оплата заказа',refund:'Возврат',adjust:'Корректировка'};
  const wallet=\`<div class="funds"><div class="pair"><span>Баланс</span><b>\${usdt(me.balance)}</b></div>\${cur()==='USD'?'':\`<div class="pair"><span>По текущему курсу</span><span>≈ \${fmt(me.balance)}</span></div>\`}</div><button class="btn outline full" data-a="support">Пополнить через поддержку</button><details class="ledger"><summary>История баланса · \${me.ledger.length}</summary>\${me.ledger.map(l=>\`<div class="row"><div class="sp">\${kinds[l.kind]}\${l.note?' · '+esc(l.note):''}<small>\${when(l.created)}\${l.order?' · № '+l.order.slice(0,8).toUpperCase():''}</small></div><b class="\${l.amount>0?'plus':''}">\${l.amount>0?'+':'−'}\${usdt(Math.abs(l.amount))}</b></div>\`).join('')||'<p class="hint">Операций пока нет.</p>'}</details><h3>Профиль</h3>\`;
- return wallet+\`<label class="fld"><span>Логин</span><input value="\${esc(acc.login)}" disabled></label><label class="fld"><span>Имя</span><input id="pname" maxlength="60" value="\${esc(acc.name)}" placeholder="Как к вам обращаться"></label><label class="fld"><span>Контакт для связи</span><input id="pcontact" maxlength="80" value="\${esc(acc.contact)}" placeholder="Telegram или почта"></label><button class="btn dark full" data-a="saveprofile">Сохранить профиль</button><h3>Смена пароля</h3><label class="fld"><span>Текущий пароль</span><input id="pold" type="password" autocomplete="current-password" maxlength="128"></label><label class="fld"><span>Новый пароль</span><input id="pnew" type="password" autocomplete="new-password" maxlength="128" placeholder="От 8 знаков"></label><button class="btn outline full" data-a="newpass">Изменить пароль</button><button class="btn full" data-a="signout">Выйти из аккаунта</button>\`
+ return wallet+\`<label class="fld"><span>Логин</span><input value="\${esc(acc.login)}" disabled></label><label class="fld"><span>Имя</span><input id="pname" maxlength="60" value="\${esc(acc.name)}" placeholder="Как к вам обращаться"></label><label class="fld"><span>Контакт для связи</span><input id="pcontact" maxlength="80" value="\${esc(acc.contact)}" placeholder="Telegram или почта"></label><button class="btn dark full" data-a="saveprofile">Сохранить профиль</button><h3>Уведомления</h3>\${ways()}<h3>Смена пароля</h3><label class="fld"><span>Текущий пароль</span><input id="pold" type="password" autocomplete="current-password" maxlength="128"></label><label class="fld"><span>Новый пароль</span><input id="pnew" type="password" autocomplete="new-password" maxlength="128" placeholder="От 8 знаков"></label><button class="btn outline full" data-a="newpass">Изменить пароль</button><button class="btn full" data-a="signout">Выйти из аккаунта</button>\`
 }
 function account(view='user'){
  if(!me)return noauth();
  const acc=me.account,who=acc?acc.name||acc.login:me.admin?'Администратор':'Гость';
  const tab=\`\${me.admin?'<a class="btn outline manage-link" href="/admin">'+ic('manage')+'Управление магазином</a>':''}<div class="row" style="padding-top:2px">\${ic('user')}<div class="sp"><b>\${esc(who)}</b><small>\${acc?'Логин '+esc(acc.login):me.admin?'Владелец магазина':'Без аккаунта'}</small></div>\${acc?\`<button class="wallet" data-a="profile" aria-label="Баланс">\${usdt(me.balance)}</button>\`:''}</div><div class="tabs"><button class="\${view==='user'?'active':''}" data-a="user">Заказы · \${me.orders.length}</button>\${acc?\`<button class="\${view==='messages'?'active':''}" data-a="messages">Сообщения\${me.inbox?' · '+me.inbox:''}</button>\`:''}<button class="\${view==='saved'?'active':''}" data-a="saved">Избранное · \${me.favorites.filter(get).length}</button><button class="\${view==='profile'?'active':''}" data-a="profile">Профиль</button></div>\`;
- const entries=view==='messages'?letters():view==='profile'?profile():view==='saved'?me.favorites.map(id=>get(id)).filter(Boolean).map(p=>\`<div class="row">\${mark(p)}<button class="sp" style="text-align:left" \${param('detail',p.id)}><b>\${esc(p.name)}</b><small>\${fmt(p.price)}\${p.period==='once'?'':' в месяц'}</small></button>\${like(p.id)}</div>\`).join('')||empty('heart','Список пока пуст','Сохраняйте товары сердечком на карточке.'):(!acc&&!me.admin&&me.orders.length?\`<div class="note">Заказы привязаны к этому браузеру. <button class="plainlink" data-a="profile">Создайте аккаунт</button>, чтобы видеть их с любого устройства.</div>\`:'')+me.orders.map(o=>\`<article class="order"><div class="pair"><b>№ \${num(o)}</b><span class="pill \${o.status}">\${statusName[o.status]}</span></div><small>\${new Date(o.created).toLocaleDateString('ru-RU')} · \${o.paid?'Оплачено с баланса':'Без списания'}\${o.renews?' · Продление':''}</small>\${o.items.map(it=>\`<div class="row">\${mark(get(it.id))}<div class="sp">\${esc(it.name)}\${it.qty>1?' × '+it.qty:''}</div><b>\${paid(o,it)}</b></div>\`).join('')}\${steps(o)}\${o.message?\`<div class="delivery"><strong>Сообщение магазина</strong><p>\${esc(o.message)}</p></div>\`:''}<div class="pair"><b>\${show(o.shown??o.total,o.currency||'USD')}</b><span class="order-actions"><button class="btn outline" \${param('receipt',o.id)}>Чек</button>\${(o.status==='new'||o.status==='working')?\`<button class="btn outline" \${param('cancel',o.id)}>Отменить</button>\`:o.items.some(z=>get(z.id))?(o.status==='issued'&&me.account&&o.items.some(z=>get(z.id)?.period==='month')?\`<button class="btn outline" \${param('renew',o.id)}>Продлить</button>\`:\`<button class="btn outline" \${param('repeat',o.id)}>В корзину</button>\`):''}</span></div></article>\`).join('')||empty('receipt','Заказов пока нет','Здесь появятся тестовые заказы из корзины Murr.');
- panel(view,'Личный кабинет',tab+entries,'side')
+ const entries=view==='messages'?letters():view==='profile'?profile():view==='saved'?me.favorites.map(id=>get(id)).filter(Boolean).map(p=>\`<div class="row">\${mark(p)}<button class="sp" style="text-align:left" \${param('detail',p.id)}><b>\${esc(p.name)}</b><small>\${fmt(p.price)}\${p.period==='once'?'':' в месяц'}</small></button>\${like(p.id)}</div>\`).join('')||empty('heart','Список пока пуст','Сохраняйте товары сердечком на карточке.'):(!acc&&!me.admin&&me.orders.length?\`<div class="note">Заказы привязаны к этому браузеру. <button class="plainlink" data-a="profile">Создайте аккаунт</button>, чтобы видеть их с любого устройства.</div>\`:'')+(acc&&me.orders.length&&!me.reach.telegram&&me.reach.bot?\`<a class="btn outline full tglink" target="_blank" rel="noopener">\${ic('chat')}Следить за заказом в Telegram</a>\`:'')+me.orders.map(o=>\`<article class="order"><div class="pair"><b>№ \${num(o)}</b><span class="pill \${o.status}">\${statusName[o.status]}</span></div><small>\${new Date(o.created).toLocaleDateString('ru-RU')} · \${o.paid?'Оплачено с баланса':'Без списания'}\${o.renews?' · Продление':''}</small>\${o.items.map(it=>\`<div class="row">\${mark(get(it.id))}<div class="sp">\${esc(it.name)}\${it.qty>1?' × '+it.qty:''}</div><b>\${paid(o,it)}</b></div>\${goods(it)}\`).join('')}\${o.items[0].auto?'':steps(o)}\${o.message&&o.message!=='Файлы и материалы лежат в этом заказе.'?\`<div class="delivery"><strong>Сообщение магазина</strong><p>\${esc(o.message)}</p></div>\`:''}<div class="pair"><b>\${show(o.shown??o.total,o.currency||'USD')}</b><span class="order-actions"><button class="btn outline" \${param('receipt',o.id)}>Чек</button>\${(o.status==='new'||o.status==='working')?\`<button class="btn outline" \${param('cancel',o.id)}>Отменить</button>\`:!o.items[0].auto&&o.items.some(z=>get(z.id))?(o.status==='issued'&&me.account&&o.items.some(z=>get(z.id)?.period==='month')?\`<button class="btn outline" \${param('renew',o.id)}>Продлить</button>\`:\`<button class="btn outline" \${param('repeat',o.id)}>В корзину</button>\`):''}</span></div></article>\`).join('')||empty('receipt','Заказов пока нет','Здесь появятся тестовые заказы из корзины Murr.');
+ panel(view,'Личный кабинет',tab+entries,'side');fillTelegram()
 }
+// What an instant product hands over: files to download and the shop's own text. Links in the text open in a new tab.
+const weight=n=>n<1048576?Math.max(1,Math.round(n/1024))+' КБ':(n/1048576).toLocaleString('ru-RU',{maximumFractionDigits:1})+' МБ';
+const linked=t=>esc(t).replace(/https?:\\/\\/[^\\s<]+[^\\s<.,;:!?)]/g,u=>\`<a class="plainlink" href="\${u}" target="_blank" rel="noopener noreferrer">\${u}</a>\`);
+const goods=it=>it.auto?\`<div class="goods">\${it.files.map(f=>\`<a class="btn outline full" href="/api/file/\${f.id}" download>\${ic('load')}<span>\${esc(f.name)}<small>\${weight(f.size)}</small></span></a>\`).join('')}\${it.gift?\`<p>\${linked(it.gift)}</p>\`:''}</div>\`:'';
 function receipt(id){
  const o=me.orders.find(x=>x.id===id);if(!o)return;
  const c=o.currency||'USD';
@@ -771,7 +855,7 @@ function receipt(id){
 const thread=()=>talking().messages.map(m=>\`<div class="msg \${m.author==='user'?'mine':'theirs'}\${m.corrected?' old':''}">\${m.bot?'<span class="bot">Автоматический помощник'+(m.corrected?' · уточнено оператором ниже':'')+'</span>':''}<p>\${esc(m.body)}</p><time>\${when(m.created)}</time></div>\`).join('')||\`<p class="hint">\${mode==='messages'?'Сообщений пока нет. Когда по заказу понадобится верификация или уточнение, мы напишем сюда.':'Напишите нам. Ответ появится в этом окне.'}</p>\`;
 // Two conversations share the same view: support, and the shop's messages in the account.
 const talking=()=>mode==='messages'?mail:chat;
-const letters=()=>\`<div class="chat" id="chat"></div><label class="fld"><span>Сообщение магазину</span><textarea id="chatbox" rows="3" maxlength="1000" placeholder="Напишите ответ"></textarea></label><button class="btn accent full" data-a="sendmail">Отправить</button><p class="hint">Здесь магазин пишет вам по заказам и верификации. Отвечает человек, без автоматического помощника.</p>\`;
+const letters=()=>\`<div class="chat" id="chat"></div><label class="fld"><span>Сообщение магазину</span><textarea id="chatbox" rows="3" maxlength="1000" placeholder="Напишите ответ"></textarea></label><button class="btn accent full" data-a="sendmail">Отправить</button><p class="hint">Здесь магазин пишет вам по заказам и верификации. Отвечает человек, без автоматического помощника.</p>\${reachable()?'':'<p class="hint">Чтобы не пропустить сообщение, <button class="plainlink" data-a="alarm">включите уведомления</button>.</p>'}\`;
 async function messages(){mail=await ask('messages?open=1');mailBadge(0);account('messages');redraw()}
 function redraw(){const list=$('#chat');if(list){list.innerHTML=thread();list.scrollTop=list.scrollHeight}}
 async function support(){
@@ -797,6 +881,62 @@ setInterval(async()=>{
  if(reading){try{const fresh=await ask('messages?open=1');if(d.open&&mode==='messages'&&fresh.messages.at(-1)?.id!==mail.messages.at(-1)?.id){mail=fresh;redraw()}}catch{}return}
  try{const fresh=await ask('support'+(open?'?open=1':''));if(open){const mark=list=>JSON.stringify(list.map(m=>[m.id,m.body,m.corrected]));if(mark(fresh.messages)!==mark(chat.messages)){chat=fresh;redraw()}}else helpBadge(fresh.unread);mailBadge(fresh.inbox)}catch{}
 },15000);
+// ---- notifications: this browser through its push service, or the shop's bot in Telegram
+const alarm=$('#alarm'),canPush='serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
+const apple=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+let listening=false,tgUrl='',tgUntil=0;
+const reachable=()=>listening||!!me?.reach?.telegram;
+const memory=(key,value)=>{try{if(value===undefined)return localStorage.getItem(key)||'';localStorage.setItem(key,value)}catch{}return ''};
+const pushable=()=>canPush&&!!me?.reach?.key&&Notification.permission!=='denied';
+async function subscribe(hello){
+ await navigator.serviceWorker.register('/sw.js');const reg=await navigator.serviceWorker.ready;
+ const key=Uint8Array.from(atob(me.reach.key.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+ let sub=await reg.pushManager.getSubscription();
+ const held=sub?.options?.applicationServerKey;
+ if(held&&String(new Uint8Array(held))!==String(key)){await sub.unsubscribe();sub=null}
+ if(!sub)sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
+ const {endpoint,keys}=sub.toJSON();
+ try{await ask('reach',{subscribe:{endpoint,keys},...(hello?{hello:true}:{})})}catch(e){if(e.status===400)await sub.unsubscribe();throw e}
+ listening=true;memory('murr-push','on')
+}
+// A browser that already gave its permission signs up again by itself, for example after a new sign-in.
+async function resume(){
+ listening=false;
+ if(me?.account&&pushable()&&Notification.permission==='granted'&&memory('murr-push')!=='off')try{await subscribe(false)}catch{}
+}
+async function silence(){
+ listening=false;if(!canPush)return;
+ const reg=await navigator.serviceWorker.getRegistration(),sub=await reg?.pushManager.getSubscription();
+ if(sub){await ask('reach',{unsubscribe:sub.endpoint});return sub}
+}
+// The Telegram link holds a one-time code, so it is asked for when a button that needs it is on the screen.
+async function fillTelegram(){
+ const show=()=>$$('.tglink').forEach(a=>a.href=tgUrl);
+ if(!$('.tglink'))return;
+ if(tgUrl&&tgUntil>Date.now())return show();
+ try{tgUrl=(await ask('reach',{telegram:true})).url;tgUntil=Date.now()+600000;show()}catch{$$('.tglink').forEach(a=>a.hidden=true)}
+}
+const ways=()=>\`<div class="ways"><div class="row"><div class="sp"><b>Этот браузер</b><small>\${listening?'Уведомления включены':!canPush?apple?'Добавьте сайт на экран «Домой», чтобы получать уведомления на iPhone':'Браузер не поддерживает уведомления':Notification.permission==='denied'?'Запрещены в настройках браузера':'Уведомления выключены'}</small></div>\${listening?'<button class="btn outline" data-a="pushoff">Выключить</button>':pushable()?'<button class="btn outline" data-a="pushon">Включить</button>':''}</div>\${me.reach.bot||me.reach.telegram?\`<div class="row"><div class="sp"><b>Telegram</b><small>\${me.reach.telegram?'Подключён, статусы заказов приходят в чат':'Бот пришлёт статус заказа и сообщения магазина'}</small></div>\${me.reach.telegram?'<button class="btn outline" data-a="tgoff">Отключить</button>':'<a class="btn outline tglink" target="_blank" rel="noopener">Следить в Telegram</a>'}</div>\`:''}</div>\`;
+// The full-screen request. It is skipped once any channel works, and "not now" hides it for a day.
+function remind(force=false){
+ if(!me?.account||reachable()||(!force&&Number(memory('murr-later'))>Date.now()))return;
+ const push=pushable(),bot=!!me.reach.bot;if(!push&&!bot)return;
+ const denied=canPush&&Notification.permission==='denied';
+ alarm.innerHTML=\`<div class="alarm">\${paw}<h2 id="altitle">ВКЛЮЧИ УВЕДОМЛЕНИЯ, ЧТОБ МЫ МОГЛИ СВЯЗАТЬСЯ С ТОБОЙ ПО АККАУНТУ</h2><p>Напишем, если по заказу нужна верификация, и сразу скажем, когда всё готово.</p>\${push?'<button class="btn accent" data-a="pushon">Включить уведомления</button>':\`<p>\${denied?'Уведомления этого сайта запрещены в настройках браузера. Подключите Telegram: бот пришлёт статус заказа туда.':apple?'На iPhone сайт не может присылать уведомления, пока его не добавили на экран «Домой». Проще следить за заказом в Telegram.':'Этот браузер не показывает уведомления сайтов. Следите за заказом в Telegram.'}</p>\`}\${bot?\`<a class="btn \${push?'light':'accent'} tglink" target="_blank" rel="noopener">Следить за заказом в Telegram</a>\`:''}<button class="btn later" data-a="later">Не сейчас</button><div id="almsg" class="error" role="alert" hidden></div></div>\`;
+ if(!alarm.open)alarm.showModal();fillTelegram()
+}
+alarm.addEventListener('close',()=>{if(!reachable())memory('murr-later',String(Date.now()+86400000))});
+function linkedUp(){if(me?.reach?.telegram&&alarm.open){alarm.close();flash('Telegram подключён. Статусы заказов придут в чат с ботом.')}}
+// Opens the part of the cabinet a notification or a link from Telegram points at.
+async function go(part){
+ await initial;if(!me||!['orders','messages','profile','support'].includes(part))return;
+ await api('me');if(alarm.open)alarm.close();
+ if(part==='support')await support();else if(!me.account&&!me.admin)account('profile');
+ else if(part==='messages'&&me.account)await messages();else account(part==='profile'?'profile':'user')
+}
+function follow(){const part=location.hash.slice(1);if(!['orders','messages','profile','support'].includes(part))return;history.replaceState(null,'',location.pathname);go(part).catch(e=>notify(e.message))}
+if(canPush)navigator.serviceWorker.addEventListener('message',e=>{if(e.data?.open)go(e.data.open).catch(err=>notify(err.message))});
+window.addEventListener('hashchange',follow);
 function removeFilters(){branch='all';sort=0;expanded=false;$('#query').value='';$('#find').hidden=true;catalog()}
 function closeSort(){$('#sortmenu').hidden=true;$('#sortbtn').setAttribute('aria-expanded','false')}
 function actionsBusy(b){working=b;$$('#panel button,#panel input,#panel textarea').forEach(it=>it.disabled=b)}
@@ -842,7 +982,7 @@ async function run(btn){
   if(!cart.length||!me)return;
   if(!pending)pending=crypto.randomUUID();
   actionsBusy(true);
-  try{await api('orders',{requestId:pending,items:cart,method:pay,total:sum(cart),currency:cur(),shown:shownSum(cart)});cart=[];pending='';refresh();panel('success','Заказ сохранён',\`<div class="empty">\${ic('tick')}<h3>Заказ оформлен</h3><span>\${me.admin?'Пробная заявка создана без списания.':'Стоимость списана с баланса. Статус заказа виден в кабинете. Если понадобится верификация или уточнение, мы напишем в «Сообщения».'}</span><button class="btn accent" data-a="user">Мои заказы</button><button class="btn" data-a="back">Вернуться в каталог</button></div>\`)}
+  try{await api('orders',{requestId:pending,items:cart,method:pay,total:sum(cart),currency:cur(),shown:shownSum(cart)});const quick=cart.some(it=>get(it.id).auto),slow=cart.some(it=>!get(it.id).auto),got=quick?me.orders.find(o=>o.items[0].auto):null;cart=[];pending='';refresh();panel('success','Заказ сохранён',\`<div class="empty">\${ic('tick')}<h3>Заказ оформлен</h3><span>\${me.admin?'Пробная заявка создана без списания.':'Стоимость списана с баланса. '+(quick?'Покупка уже открыта, она останется в кабинете, в разделе «Заказы». ':'')+(slow?'Статус '+(quick?'второго ':'')+'заказа виден в кабинете. Если понадобится верификация или уточнение, мы напишем в «Сообщения».':'')}</span>\${got?got.items.map(goods).join(''):''}<button class="btn accent" data-a="user">Мои заказы</button><button class="btn" data-a="back">Вернуться в каталог</button></div>\`);remind(true)}
   catch(e){if(e.status===402){pending='';await api('me');checkout();notify(e.message)}else if(e.status===409){pending='';await api('me');refresh();bag();notify('Условия заказа изменились. Проверьте сумму в корзине.')}else throw e}
   finally{actionsBusy(false)}break
  }
@@ -860,6 +1000,18 @@ async function run(btn){
  }
  case 'receipt':receipt(id);break;
  case 'print':window.print();break;
+ case 'alarm':remind(true);if(!alarm.open)account('profile');break;
+ case 'later':alarm.close();break;
+ case 'pushon':{
+  const words=btn.textContent;btn.disabled=true;btn.textContent='Включаем…';
+  try{
+   if(await Notification.requestPermission()!=='granted'){if(alarm.open)remind(true);notify('Браузер не разрешил уведомления. Включить их можно в настройках сайта рядом с адресной строкой.');break}
+   await subscribe(true);if(alarm.open)alarm.close();if(d.open&&mode==='profile')account('profile');flash('Уведомления включены.')
+  }catch(e){throw e.status?e:Error('Не удалось включить уведомления в этом браузере.'+(me.reach.bot?' Подключите Telegram.':''))}
+  finally{btn.disabled=false;btn.textContent=words}break
+ }
+ case 'pushoff':{const sub=await silence();await sub?.unsubscribe();memory('murr-push','off');account('profile');flash('Уведомления в этом браузере выключены.');break}
+ case 'tgoff':await ask('reach',{telegram:false});tgUrl='';await api('me');account('profile');flash('Telegram отключён.');break;
  case 'support':await initial;if(!me)return noauth();await support();break;
  case 'sendmsg':actionsBusy(true);try{await say()}finally{actionsBusy(false);$('#chatbox')?.focus()}break;
  case 'join':after='checkout';account('profile');break;
@@ -867,19 +1019,19 @@ async function run(btn){
   const login=$('#alogin').value.trim(),password=$('#apass').value;
   if(!login||!password)return notify('Введите логин и пароль.');
   actionsBusy(true);
-  try{await ask('account/'+(a==='signin'?'login':'register'),{login,password});await api('me');refresh();if(after&&cart.length)checkout();else account('user');after='';flash(a==='signin'?'Вы вошли в аккаунт.':'Аккаунт создан. Заказы и переписка теперь сохранены в нём.')}finally{actionsBusy(false)}break
+  try{await ask('account/'+(a==='signin'?'login':'register'),{login,password});await api('me');await resume();refresh();if(after&&cart.length)checkout();else account('user');after='';flash(a==='signin'?'Вы вошли в аккаунт.':'Аккаунт создан. Заказы и переписка теперь сохранены в нём.');remind(true)}finally{actionsBusy(false)}break
  }
- case 'signout':actionsBusy(true);try{await ask('account/logout',{});await api('me');refresh();account('profile')}finally{actionsBusy(false)}break;
+ case 'signout':actionsBusy(true);try{await silence().catch(()=>{});tgUrl='';await ask('account/logout',{});await api('me');refresh();account('profile')}finally{actionsBusy(false)}break;
  case 'saveprofile':{
   const name=$('#pname').value,contact=$('#pcontact').value;
   actionsBusy(true);try{await ask('account/profile',{name,contact});await api('me');account('profile');flash('Профиль сохранён.')}finally{actionsBusy(false)}break
  }
  case 'newpass':{
   const current=$('#pold').value,next=$('#pnew').value;
-  actionsBusy(true);try{await ask('account/password',{current,next});account('profile');flash('Пароль изменён. На других устройствах нужно войти заново.')}finally{actionsBusy(false)}break
+  actionsBusy(true);try{await ask('account/password',{current,next});await resume();account('profile');flash('Пароль изменён. На других устройствах нужно войти заново.')}finally{actionsBusy(false)}break
  }
  case 'sources':panel(a,'О тарифах',\`<p class="text">Murr — независимая витрина Claude. Пробные заказы не требуют оплаты и не активируют подписку. Цены для демонстрации задаёт администратор магазина.</p>\${link(companies.claude.site,'Тарифы на сайте Anthropic','btn dark full')}\`);break;
- case 'privacy':panel(a,'Данные и конфиденциальность',\`<p class="text">Данные хранятся на сервере магазина. Без аккаунта кабинет привязан к этому браузеру через cookie. К кабинету относятся избранные тарифы, пробные заказы с составом, суммой, валютой, датой, статусом и способом оплаты, а также переписка с поддержкой и сообщения магазина в кабинете. На сообщения в чате поддержки может отвечать автоматический помощник. Для этого текст переписки и сведения о ваших заказах передаются внешнему сервису обработки текста. Новые заявки, обращения и ваши сообщения сотрудники магазина получают в рабочем чате в мессенджере.</p><p class="text">Если вы создали аккаунт, магазин хранит логин, имя и контакт из профиля. Пароль хранится только в виде хеша. Валюта цен определяется по стране, из которой открыт сайт, и её можно сменить в шапке.</p><p class="text">Полные условия: <a class="plainlink" href="/terms" target="_blank" rel="noopener">Пользовательское соглашение</a> и <a class="plainlink" href="/privacy" target="_blank" rel="noopener">Политика конфиденциальности</a>.</p><p class="text">По вопросам о данных и заказах пишите на <a class="plainlink" href="mailto:support@murr.ac">support@murr.ac</a>.</p><p class="text">Содержимое корзины хранится в текущей вкладке. Удалять позиции и отменять пробные заказы можно в кабинете и корзине. Отменённые заказы остаются в истории.</p><p class="text">Магазин не запрашивает реквизиты карт и данные для входа в Claude. Ссылки на Anthropic открываются в отдельной вкладке.</p>\`);break;
+ case 'privacy':panel(a,'Данные и конфиденциальность',\`<p class="text">Данные хранятся на сервере магазина. Без аккаунта кабинет привязан к этому браузеру через cookie. К кабинету относятся избранные тарифы, пробные заказы с составом, суммой, валютой, датой, статусом и способом оплаты, а также переписка с поддержкой и сообщения магазина в кабинете. На сообщения в чате поддержки может отвечать автоматический помощник. Для этого текст переписки и сведения о ваших заказах передаются внешнему сервису обработки текста. Новые заявки, обращения и ваши сообщения сотрудники магазина получают в рабочем чате в мессенджере. Если вы включили уведомления, магазин хранит адрес вашего браузера в службе уведомлений или номер чата с ботом в Telegram.</p><p class="text">Если вы создали аккаунт, магазин хранит логин, имя и контакт из профиля. Пароль хранится только в виде хеша. Валюта цен определяется по стране, из которой открыт сайт, и её можно сменить в шапке.</p><p class="text">Полные условия: <a class="plainlink" href="/terms" target="_blank" rel="noopener">Пользовательское соглашение</a> и <a class="plainlink" href="/privacy" target="_blank" rel="noopener">Политика конфиденциальности</a>.</p><p class="text">По вопросам о данных и заказах пишите на <a class="plainlink" href="mailto:support@murr.ac">support@murr.ac</a>.</p><p class="text">Содержимое корзины хранится в текущей вкладке. Удалять позиции и отменять пробные заказы можно в кабинете и корзине. Отменённые заказы остаются в истории.</p><p class="text">Магазин не запрашивает реквизиты карт и данные для входа в Claude. Ссылки на Anthropic открываются в отдельной вкладке.</p>\`);break;
  }
 }
 document.addEventListener('click',e=>{
@@ -905,8 +1057,8 @@ if(matchMedia('(pointer:fine) and (prefers-reduced-motion:no-preference)').match
 }
 async function loadMe(){await api('me');try{let stored=JSON.parse(sessionStorage.getItem(storageKey())||'[]');if(Array.isArray(stored))cart=stored.filter(j=>{const p=get(j?.id);return p&&Number.isInteger(j.qty)&&j.qty>=p.min&&j.qty<=p.max}).map(j=>({id:j.id,qty:j.qty}))}catch{}refresh()}
 $('#cards').innerHTML='<p class="hint">Загружаем каталог…</p>';
-const initial=loadMe().then(catalog).then(()=>{if(location.hash==='#orders')account()}).catch(()=>{me=null;$('#cards').innerHTML=empty('bag','Витрина временно недоступна','Проверьте соединение и обновите страницу.','Обновить','reload')});
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!working&&me){api('me').then(()=>{refresh();if(d.open&&['user','saved'].includes(mode))account(mode);else if(d.open&&['cart','checkout'].includes(mode))bag()}).catch(()=>{})}});
+const initial=loadMe().then(catalog).then(async()=>{await resume();follow();if(!d.open)remind()}).catch(()=>{me=null;$('#cards').innerHTML=empty('bag','Витрина временно недоступна','Проверьте соединение и обновите страницу.','Обновить','reload')});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!working&&me){api('me').then(()=>{linkedUp();refresh();if(d.open&&['user','saved','profile'].includes(mode)&&!['pname','pcontact','pold','pnew','alogin','apass'].includes(document.activeElement?.id))account(mode);else if(d.open&&['cart','checkout'].includes(mode))bag()}).catch(()=>{})}});
 
 
 
@@ -1038,6 +1190,14 @@ aside{background:#f0eee7;border-right:1px solid #e0ddd3;position:sticky;top:0;he
 #drawer .field .pick{max-width:none}
 #drawer .field .pick select{width:100%}
 .pair-fields{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+#drawer .subtle+.subtle{margin-left:18px}
+.handover{border:1px solid var(--thin);background:var(--sheet);border-radius:15px;padding:16px;margin:20px 0 4px}
+.handover .hint{margin-top:8px}
+#drawer .switch.field{display:flex}
+#drawer .switch.field input{width:40px;padding:3px;border:0;background:#c9c5bc}
+#drawer .switch.field input:checked{background:#48735b}
+.handover .line-item{display:flex;align-items:center;gap:12px}
+#drawer .handover .field:last-child{margin-bottom:0}
 .shot{display:grid;place-items:center;aspect-ratio:16/9;border:1px dashed #d4d0c6;border-radius:14px;overflow:hidden;background:#fff;margin:6px 0 10px;text-align:center;color:var(--muted);font-size:.9rem}
 .shot span{padding:16px;font-weight:400}
 .shot img{width:100%;height:100%;object-fit:cover}
@@ -1055,7 +1215,7 @@ const label={new:'Новая',working:'В работе',issued:'Выдано',ca
 const noun={new:'Новые',working:'В работе',issued:'Выдано',cancelled:'Отменены'};
 const views={orders:'Заявки',plans:'Каталог',analytics:'Сводка',journal:'История',support:'Поддержка',users:'Покупатели'};
 const short=o=>'№ '+o.id.substring(0,8).toUpperCase();
-const iconPath={inbox:'M3 13 6 4h12l3 9v7H3v-7Zm0 0h5l2 3h4l2-3h5',shop:'M4 10v11h16V10M2 9l2-6h16l2 6a3.3 3.3 0 0 1-6.7 0 3.3 3.3 0 0 1-6.6 0A3.3 3.3 0 0 1 2 9Zm7 12v-6h6v6',stats:'M4 21V10h3v11zm7 0V3h3v18zm7 0v-7h3v7Z',time:'M3 5v5h5m-5 0a9 9 0 1 1 1 7m8-10v6l3 2',user:'M5 21a7 6 0 0 1 14 0M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z',plus:'M4 12h16M12 4v16',tag:'M3 3h10l9 9-10 10-9-9ZM10 8a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z',refresh:'M20 3v6h-6M4 21v-6h6M4 9a8.6 8.6 0 0 1 16-1M20 15a8.6 8.6 0 0 1-16 1',search:'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0ZM16 16l5.5 5.5',down:'M6 9l6 6 6-6',file:'M5 2h10l4 4v16H5ZM14 2v5h5M8 12h8M8 16h6',close:'M5 5l14 14M5 19 19 5',copy:'M8 8h13v13H8zM15 5V2H3v13h2',check:'M4 12l5 5 11-11',pen:'M4 16 17 3l4 4-13 13-5 1Z M14 6l4 4',package:'M3 7l9-5 9 5v10l-9 5-9-5ZM3 7l9 5 9-5M12 12v10m-5-17 9 5'};
+const iconPath={load:'M12 3v12m-5-5 5 5 5-5M4 20h16',inbox:'M3 13 6 4h12l3 9v7H3v-7Zm0 0h5l2 3h4l2-3h5',shop:'M4 10v11h16V10M2 9l2-6h16l2 6a3.3 3.3 0 0 1-6.7 0 3.3 3.3 0 0 1-6.6 0A3.3 3.3 0 0 1 2 9Zm7 12v-6h6v6',stats:'M4 21V10h3v11zm7 0V3h3v18zm7 0v-7h3v7Z',time:'M3 5v5h5m-5 0a9 9 0 1 1 1 7m8-10v6l3 2',user:'M5 21a7 6 0 0 1 14 0M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z',plus:'M4 12h16M12 4v16',tag:'M3 3h10l9 9-10 10-9-9ZM10 8a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z',refresh:'M20 3v6h-6M4 21v-6h6M4 9a8.6 8.6 0 0 1 16-1M20 15a8.6 8.6 0 0 1-16 1',search:'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0ZM16 16l5.5 5.5',down:'M6 9l6 6 6-6',file:'M5 2h10l4 4v16H5ZM14 2v5h5M8 12h8M8 16h6',close:'M5 5l14 14M5 19 19 5',copy:'M8 8h13v13H8zM15 5V2H3v13h2',check:'M4 12l5 5 11-11',pen:'M4 16 17 3l4 4-13 13-5 1Z M14 6l4 4',package:'M3 7l9-5 9 5v10l-9 5-9-5ZM3 7l9 5 9-5M12 12v10m-5-17 9 5'};
 const ic=k=>\`<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="\${iconPath[k]}"/></svg>\`;
 function logo(b){
 
@@ -1153,7 +1313,7 @@ function renderRows(){
 const paw='<svg aria-hidden="true" class="mark" viewBox="0 0 64 64"><g fill="#e4774a"><path d="M32 31c-9.5 0-17.5 7.4-17.5 15.6 0 6.2 4.9 9.9 10.6 9.9 3 0 4.9-1.6 6.9-1.6s3.9 1.6 6.9 1.6c5.7 0 10.6-3.7 10.6-9.9C49.5 38.4 41.5 31 32 31Z"/><ellipse cx="11.5" cy="29.5" rx="5.6" ry="7.4" transform="rotate(-24 11.5 29.5)"/><ellipse cx="23.8" cy="16" rx="6.2" ry="8.4" transform="rotate(-8 23.8 16)"/><ellipse cx="40.2" cy="16" rx="6.2" ry="8.4" transform="rotate(8 40.2 16)"/><ellipse cx="52.5" cy="29.5" rx="5.6" ry="7.4" transform="rotate(24 52.5 29.5)"/></g></svg>';
 const thumb=p=>p?.image?\`<img class="mark pic" src="\${escapeHTML(p.image)}" alt="">\`:p?.brand==='claude'?logo():paw;
 const sectionName=id=>data.sections.find(c=>c.id===id)?.name||'Без раздела';
-const terms=p=>sectionName(p.section)+' · '+(p.period==='once'?'разово':'за месяц')+(p.max>1?' · от '+p.min+' до '+p.max+' шт.':'');
+const terms=p=>sectionName(p.section)+' · '+(p.period==='once'?'разово':'за месяц')+(p.max>1?' · от '+p.min+' до '+p.max+' шт.':'')+(p.auto?' · автовыдача'+(p.files.length?', файлов: '+p.files.length:''):'');
 const mover=(kind,id,i,n,name)=>\`<span class="mover">\${button('up','','nudge up',\`type="button" data-kind="\${kind}" data-id="\${escapeHTML(id)}" \${i?'':'disabled'} aria-label="Поднять · \${name}" title="Поднять"\`)}\${button('down','','nudge',\`type="button" data-kind="\${kind}" data-id="\${escapeHTML(id)}" \${i<n-1?'':'disabled'} aria-label="Опустить · \${name}" title="Опустить"\`)}</span>\`;
 function prices(){
  const list=data.plans,parts=data.sections;
@@ -1170,18 +1330,38 @@ const entry=(name,id,v,limit,extra='',attrs='')=>\`<label class="field"><span>\$
 const area=(name,id,v,limit,rows,extra='')=>\`<label class="field"><span>\${name}</span><textarea id="\${id}" rows="\${rows}" maxlength="\${limit}">\${escapeHTML(v)}</textarea>\${extra?\`<small>\${extra}</small>\`:''}</label>\`;
 const shot=()=>draft.image?\`<img src="\${escapeHTML(draft.image)}" alt="Картинка товара">\`:'<span>Картинки нет, на витрине будет значок.</span>';
 function editProduct(id){
- const p=id?planBy(id):{name:'',note:'',body:'',features:[],price:0,available:true,section:'',period:'month',min:1,max:1,image:''};if(!p)return;
- draft={id,image:p.image};
+ const p=id?planBy(id):{name:'',note:'',body:'',features:[],price:0,available:true,section:'',period:'month',min:1,max:1,image:'',auto:false,gift:'',files:[]};if(!p)return;
+ draft={id,image:p.image,files:[...p.files]};
  pop(id?'Изменить товар':'Новый товар',\`\${entry('Название','pname',p.name,80)}
  <label class="field"><span>Раздел</span>\${pick('psection','Раздел',[['','Без раздела'],...data.sections.map(c=>[c.id,c.name])],p.section)}</label>
  <div class="field"><span>Картинка</span><div class="shot" id="pshot">\${shot()}</div><div class="cat-actions">\${button('picpick','Загрузить картинку','btn outline')}\${button('picdrop','Убрать','btn outline','id="picdrop" '+(p.image?'':'hidden'))}</div><input type="file" id="pfile" accept="image/png,image/jpeg,image/webp" hidden><small>PNG, JPG или WebP. Лучше горизонтальная, 16 на 9: на карточке края обрезаются.</small></div>
  \${entry('Короткое описание','pnote',p.note,160,'Одна строка под названием на карточке.')}
  \${area('Полное описание','pbody',p.body,3000,6,'Видно, когда покупатель открывает товар.')}
  \${area('Что входит','pfeatures',p.features.join('\\n'),1600,4,'Каждый пункт с новой строки, до 12 пунктов.')}
- <div class="pair-fields">\${entry('Цена, USDT','pprice',p.price?p.price.toFixed(2).replace('.',','):'',9,'','inputmode="decimal" placeholder="20"')}<label class="field"><span>Оплата</span>\${pick('pperiod','Оплата',[['month','За месяц'],['once','Разовая']],p.period)}</label></div>
- <div class="pair-fields">\${entry('Минимум в заказе','pmin',p.min,4,'','inputmode="numeric"')}\${entry('Максимум в заказе','pmax',p.max,4,'','inputmode="numeric"')}</div>
+ <div class="pair-fields">\${entry('Цена, USDT','pprice',p.price?p.price.toFixed(2).replace('.',','):'',9,'','inputmode="decimal" placeholder="20"')}<label class="field perunit"><span>Оплата</span>\${pick('pperiod','Оплата',[['month','За месяц'],['once','Разовая']],p.period)}</label></div>
+ <div class="pair-fields perunit">\${entry('Минимум в заказе','pmin',p.min,4,'','inputmode="numeric"')}\${entry('Максимум в заказе','pmax',p.max,4,'','inputmode="numeric"')}</div>
+ <div class="handover"><label class="switch"><input type="checkbox" id="pauto" \${p.auto?'checked':''}><span>Выдавать автоматически после оплаты</span></label><p class="hint">Для гайдов, PDF и других файлов. Покупатель получит их в кабинете сразу, заказ закроется без вашего участия. Такой товар продаётся разово, по одной штуке.</p>
+ <div id="pgoods"><div class="field"><span>Файлы для покупателя</span><div id="pfiles">\${fileRows()}</div><div class="cat-actions">\${button('filepick','Добавить файлы','btn outline','type="button"')}</div><input type="file" id="pattach" accept="\${KINDS}" multiple hidden><small>PDF, EPUB, ZIP, документы, картинки, MP3 или MP4. До 10 файлов, каждый до 20 МБ. Кто уже купил, сохранит прежние файлы.</small></div>
+ \${area('Текст после оплаты','pgift',p.gift,2000,4,'Необязательно. Инструкция или ссылка, например на большой файл или закрытый канал. До оплаты текст никому не виден.')}</div></div>
  <label class="switch field"><input type="checkbox" id="pavailable" \${p.available?'checked':''}><span>Показывать на витрине</span></label>
- <div class="modal-foot">\${button('prodsave',id?'Сохранить':'Добавить товар','btn accent')}</div>\${id?button('proddrop','Удалить товар','subtle','data-id="'+escapeHTML(id)+'"'):''}\`)
+ <div class="modal-foot">\${button('prodsave',id?'Сохранить':'Добавить товар','btn accent')}</div>\${id?button('proddrop','Удалить товар','subtle','data-id="'+escapeHTML(id)+'"'):''}\`);handover()
+}
+const KINDS='.pdf,.epub,.zip,.txt,.md,.csv,.docx,.xlsx,.pptx,.png,.jpg,.jpeg,.webp,.mp3,.mp4';
+const weight=n=>n<1048576?Math.max(1,Math.round(n/1024))+' КБ':(n/1048576).toLocaleString('ru-RU',{maximumFractionDigits:1})+' МБ';
+const fileRows=()=>draft.files.map((f,i)=>\`<div class="line-item"><div><a class="plainlink" href="/api/file/\${f.id}" download>\${escapeHTML(f.name)}</a><small>\${weight(f.size)}</small></div>\${button('filedrop','Убрать','btn outline',\`type="button" data-id="\${f.id}" aria-label="Убрать · \${escapeHTML(f.name)}"\`)}</div>\`).join('')||'<p class="hint">Файлов пока нет.</p>';
+function handover(){const auto=$('#pauto').checked;$('#pgoods').hidden=!auto;$$('.perunit').forEach(el=>el.hidden=auto)}
+async function attach(list){
+ if(!list.length||!draft)return;const mine=draft,btn=$('[data-op=filepick]');btn.disabled=true;
+ try{
+  for(const file of list){
+   if(mine.files.length>=10)throw Error('К товару можно приложить до 10 файлов.');
+   if(file.size>20*1048576)throw Error('Файл «'+file.name+'» больше 20 МБ. Загрузите его в облако и дайте ссылку в тексте после оплаты.');
+   btn.textContent='Загружаем «'+file.name.slice(0,40)+'»…';
+   const res=await fetch('/api/admin/file?name='+encodeURIComponent(file.name),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});
+   const out=await res.json().catch(()=>({}));if(!res.ok)throw Error(out.error||'Не удалось загрузить файл «'+file.name+'». Попробуйте ещё раз.');
+   mine.files.push(out);if(draft===mine&&$('#pfiles'))$('#pfiles').innerHTML=fileRows()
+  }
+ }finally{if(btn.isConnected){btn.disabled=false;btn.textContent='Добавить файлы';$('#pattach').value=''}}
 }
 // Pictures are scaled down and re-encoded here, which also strips camera data such as the place a photo was taken.
 async function shrink(file){
@@ -1208,14 +1388,16 @@ async function usePicture(file){
  }finally{if(btn.isConnected){btn.disabled=false;btn.textContent='Загрузить картинку';$('#pfile').value=''}}
 }
 async function saveProduct(){
- const price=parseUSD($('#pprice').value),min=Number($('#pmin').value),max=Number($('#pmax').value),wrong=(id,text)=>{$(id).focus();throw Error(text)};
+ const auto=$('#pauto').checked,price=parseUSD($('#pprice').value),min=auto?1:Number($('#pmin').value),max=auto?1:Number($('#pmax').value),wrong=(id,text)=>{$(id).focus();throw Error(text)};
  if(!$('#pname').value.trim())wrong('#pname','Укажите название товара.');
  if(!(price>=.01))wrong('#pprice','Укажите цену от 0,01 до 99 999,99 USDT.');
  if(!Number.isInteger(min)||min<1)wrong('#pmin','Минимум в заказе: целое число от 1.');
  if(!Number.isInteger(max)||max<min||max>1000)wrong('#pmax','Максимум в заказе: целое число от минимума до 1000.');
+ if($('[data-op=filepick]').disabled)throw Error('Дождитесь, пока загрузятся файлы.');
+ if(auto&&!draft.files.length&&!$('#pgift').value.trim())wrong('#pgift','Добавьте файл или текст, который получит покупатель.');
  const features=$('#pfeatures').value.split('\\n').map(x=>x.trim()).filter(Boolean);
  if(features.length>12||features.some(x=>x.length>120))wrong('#pfeatures','«Что входит»: до 12 пунктов, каждый до 120 знаков.');
- await ask('admin/product',{...(draft.id?{id:draft.id}:{}),name:$('#pname').value,note:$('#pnote').value,body:$('#pbody').value,features,price,available:$('#pavailable').checked,section:$('#psection').value,period:$('#pperiod').value,min,max,image:draft.image});
+ await ask('admin/product',{...(draft.id?{id:draft.id}:{}),name:$('#pname').value,note:$('#pnote').value,body:$('#pbody').value,features,price,available:$('#pavailable').checked,section:$('#psection').value,period:auto?'once':$('#pperiod').value,min,max,image:draft.image,auto,gift:$('#pgift').value,files:draft.files.map(f=>f.id)});
  await settled(draft.id?'Товар сохранён':'Товар добавлен')
 }
 function editSection(id){
@@ -1284,7 +1466,7 @@ function desk(){
 const talkBody=()=>talk.messages.map(m=>\`<div class="msg \${m.author==='staff'?'mine':'theirs'}">\${m.bot?'<span class="bot">Автоответ'+(m.rating>0?' · 👍':m.rating<0?' · 👎':'')+(m.corrected?' · уточнён':'')+'</span>':''}<p>\${escapeHTML(m.body)}</p><time>\${stamp(m.created)}</time></div>\`).join('');
 function openThread(stay){
  const b=talk.buyer,name=b?b.login:threads.find(t=>t.thread===talk.thread)?.label||'Покупатель';
- pop(escapeHTML(name),\`\${b?\`<div class="info"><div class="p-head">\${ic('user')}<span>\${escapeHTML(b.name||b.login)}\${b.contact?' · '+escapeHTML(b.contact):''}</span></div></div>\`:'<p class="hint">Гость без аккаунта. Ответ он увидит в том же браузере, с которого писал.</p>'}\${isDirect(talk)?'<p class="hint">Покупатель видит эту переписку в кабинете, во вкладке «Сообщения». Автоответчик в ней не участвует. Писем сайт не отправляет: новое сообщение отмечено счётчиком на кнопке «Кабинет».</p>':''}<div class="chat" id="talk">\${talkBody()||'<p class="hint">Сообщений пока нет. Напишите первым.</p>'}</div>\${field(isDirect(talk)?'Сообщение':'Ответ','reply','',1000)}\${button('reply','Отправить','btn accent full')}\`,stay);
+ pop(escapeHTML(name),\`\${b?\`<div class="info"><div class="p-head">\${ic('user')}<span>\${escapeHTML(b.name||b.login)}\${b.contact?' · '+escapeHTML(b.contact):''}</span></div></div>\`:'<p class="hint">Гость без аккаунта. Ответ он увидит в том же браузере, с которого писал.</p>'}\${isDirect(talk)?'<p class="hint">Покупатель видит эту переписку в кабинете, во вкладке «Сообщения». Автоответчик в ней не участвует. </p><p class="hint">'+(b?.telegram||b?.browsers?'Уведомление придёт покупателю: '+[b.telegram?'в Telegram':'',b.browsers?'в браузер':''].filter(Boolean).join(' и ')+'.':'Уведомления покупатель не включил. Новое сообщение он увидит, когда зайдёт на сайт.')+'</p>':''}<div class="chat" id="talk">\${talkBody()||'<p class="hint">Сообщений пока нет. Напишите первым.</p>'}</div>\${field(isDirect(talk)?'Сообщение':'Ответ','reply','',1000)}\${button('reply','Отправить','btn accent full')}\`,stay);
  const el=$('#talk');el.scrollTop=el.scrollHeight
 }
 async function loadUsers(){try{buyers=(await ask('admin/users')).users;if(view==='users'&&!drawer.open)people()}catch(e){if(ready)toast(e.message)}}
@@ -1333,7 +1515,7 @@ function pop(title,body,stay=false){
 }
 const deliveryText='Тестовая выдача оформлена. Списания и активации подписки не было.';
 const timeline=o=>\`<details class="activity"><summary>История статусов · \${o.history.length}</summary>\${o.history.map(h=>\`<div class="step \${h.status}">\${label[h.status]}<small>\${stamp(h.at)}</small></div>\`).join('')}</details>\`;
-const lines=o=>\`<div class="info"><div class="p-head">\${ic('user')}<span>\${escapeHTML(o.customer||'Не указан')}\${o.contact?' · '+escapeHTML(o.contact):''}</span>\${o.customer?actionBtn('copy',o.id,'Скопировать имя','copy'):''}</div>\${o.items.map(i=>\`<div class="line-item">\${thumb(planBy(i.id))}<div><b>\${escapeHTML(i.name)}</b><small>\${i.qty>1?i.qty+' × '+money(i.price):planBy(i.id)?.period==='once'?'Разовая покупка':'1 месяц'}</small></div><strong>\${money(i.price*i.qty)}</strong></div>\`).join('')}<div class="total"><small>\${o.paid?'Оплачено с баланса':'Без списания'}\${o.renews?' · продление № '+o.renews.substring(0,8).toUpperCase():''}\${o.currency!=='USD'?' · покупатель видел '+buyer(o):''}</small><b>\${money(o.total)}</b></div></div>\`;
+const lines=o=>\`<div class="info"><div class="p-head">\${ic('user')}<span>\${escapeHTML(o.customer||'Не указан')}\${o.contact?' · '+escapeHTML(o.contact):''}</span>\${o.customer?actionBtn('copy',o.id,'Скопировать имя','copy'):''}</div>\${o.items.map(i=>\`<div class="line-item">\${thumb(planBy(i.id))}<div><b>\${escapeHTML(i.name)}</b><small>\${i.qty>1?i.qty+' × '+money(i.price):i.auto?'Автовыдача'+(i.files.length?': '+escapeHTML(i.files.map(f=>f.name).join(', ')):''):planBy(i.id)?.period==='once'?'Разовая покупка':'1 месяц'}</small></div><strong>\${money(i.price*i.qty)}</strong></div>\`).join('')}<div class="total"><small>\${o.paid?'Оплачено с баланса':'Без списания'}\${o.renews?' · продление № '+o.renews.substring(0,8).toUpperCase():''}\${o.currency!=='USD'?' · покупатель видел '+buyer(o):''}</small><b>\${money(o.total)}</b></div></div>\`;
 function openOrder(id){
  const o=ticket(id);if(!o)return;
  orderId=id;ack='';const active=['new','working'].includes(o.status);
@@ -1397,9 +1579,11 @@ async function run(b){
  case 'prodedit':editProduct(id);break;
  case 'secnew':editSection();break;
  case 'secedit':editSection(id);break;
+ case 'filepick':$('#pattach').click();break;
+ case 'filedrop':draft.files=draft.files.filter(f=>f.id!==id);$('#pfiles').innerHTML=fileRows();break;
  case 'picpick':$('#pfile').click();break;
  case 'picdrop':draft.image='';$('#pshot').innerHTML=shot();b.hidden=true;break;
- case 'proddrop':{const p=planBy(id);pop('Удалить товар',\`<div class="note"><strong>Удалить «\${escapeHTML(p.name)}»?</strong><p>Он исчезнет с витрины, вернуть его будет нельзя. Прошлые заявки сохранят название и цену. Чтобы убрать товар на время, выключите «Показывать на витрине».</p></div><div class="modal-foot">\${button('prodedit','Назад','btn outline','data-id="'+escapeHTML(id)+'"')}\${button('proddropgo','Удалить товар','btn bad','data-id="'+escapeHTML(id)+'"')}</div>\`);break}
+ case 'proddrop':{const p=planBy(id);pop('Удалить товар',\`<div class="note"><strong>Удалить «\${escapeHTML(p.name)}»?</strong><p>Он исчезнет с витрины, вернуть его будет нельзя. Прошлые заявки сохранят название, цену и купленные файлы. Чтобы убрать товар на время, выключите «Показывать на витрине».</p></div><div class="modal-foot">\${button('prodedit','Назад','btn outline','data-id="'+escapeHTML(id)+'"')}\${button('proddropgo','Удалить товар','btn bad','data-id="'+escapeHTML(id)+'"')}</div>\`);break}
  case 'secdrop':{const c=data.sections.find(x=>x.id===id),n=data.plans.filter(p=>p.section===id).length;pop('Удалить раздел',\`<div class="note"><strong>Удалить раздел «\${escapeHTML(c.name)}»?</strong><p>\${n?'Товаров в нём: '+n+'. Они останутся в каталоге без раздела.':'В нём нет товаров.'}</p></div><div class="modal-foot">\${button('close','Отмена','btn outline')}\${button('secdropgo','Удалить раздел','btn bad','data-id="'+escapeHTML(id)+'"')}</div>\`);break}
  case 'up':case 'down':case 'prodsave':case 'secsave':case 'proddropgo':case 'secdropgo':{
   if((op==='up'||op==='down')&&$$('.price-row.dirty').length)return toast('Сначала сохраните изменённые цены.');
@@ -1422,12 +1606,12 @@ async function run(b){
  }
  case 'remove':{
   const area=$('#confirm');ack='';area.hidden=false;
-  area.innerHTML=\`<div class="note"><strong>Удалить заявку?</strong><p>Она исчезнет из админки и из кабинета покупателя. Вернуть её будет нельзя.</p></div><div class="modal-foot">\${button('hide','Назад','btn outline')}\${button('removego','Удалить заявку','btn bad')}</div>\`;
+  area.innerHTML=\`<div class="note"><strong>Удалить заявку?</strong><p>Она исчезнет из админки и из кабинета покупателя вместе с купленными файлами. Вернуть её будет нельзя.</p></div><div class="modal-foot">\${button('hide','Назад','btn outline')}\${button('removego','Удалить заявку','btn bad')}</div>\`;
   $('.modal-foot').hidden=true;$$('.subtle').forEach(el=>el.hidden=true);area.scrollIntoView({block:'end'});break
  }
  case 'wipe':{
   const list=filtered(),all=list.length===data.orders.length;if(!list.length)break;
-  pop('Удаление заявок',\`<div class="note"><strong>\${all?'Удалить все заявки':'Удалить заявки из списка'}: \${list.length}?</strong><p>Они исчезнут из админки и из кабинетов покупателей. Вернуть их будет нельзя. Если нужна копия, сначала скачайте CSV.</p></div>\${all?'':'<p class="hint">Удаляются только заявки, которые сейчас показаны в списке с учётом поиска и фильтров.</p>'}<div class="modal-foot">\${button('close','Отмена','btn outline')}\${button('wipego','Удалить заявки: '+list.length,'btn bad')}</div>\`);break
+  pop('Удаление заявок',\`<div class="note"><strong>\${all?'Удалить все заявки':'Удалить заявки из списка'}: \${list.length}?</strong><p>Они исчезнут из админки и из кабинетов покупателей вместе с купленными файлами. Вернуть их будет нельзя. Если нужна копия, сначала скачайте CSV.</p></div>\${all?'':'<p class="hint">Удаляются только заявки, которые сейчас показаны в списке с учётом поиска и фильтров.</p>'}<div class="modal-foot">\${button('close','Отмена','btn outline')}\${button('wipego','Удалить заявки: '+list.length,'btn bad')}</div>\`);break
  }
  case 'removego':case 'wipego':{
   const ids=op==='removego'?[orderId]:filtered().map(o=>o.id);
@@ -1486,7 +1670,7 @@ document.addEventListener('input',e=>{const el=e.target;
  if(el.closest('.price-row'))dirty(el.closest('.price-row'));
  if(el.id==='seats')updateNew(false)
 });
-document.addEventListener('change',e=>{const el=e.target;if(el.id==='pfile'){usePicture(el.files[0]).catch(showError);return}if(el.id==='aion'){ask('admin/assistant',{enabled:el.checked}).then(out=>{aiInfo=out;aiBox();toast(out.enabled?'Автоответчик включён':'Автоответчик выключен')}).catch(err=>{showError(err);aiBox()});return}if(el.id==='status'||el.id==='plan'){status=$('#status').value;plan=$('#plan').value;page=1;inbox()}if(el.id==='newPlan')updateNew(true)});
+document.addEventListener('change',e=>{const el=e.target;if(el.id==='pfile'){usePicture(el.files[0]).catch(showError);return}if(el.id==='pattach'){attach([...el.files]).catch(showError);return}if(el.id==='pauto'){handover();return}if(el.id==='aion'){ask('admin/assistant',{enabled:el.checked}).then(out=>{aiInfo=out;aiBox();toast(out.enabled?'Автоответчик включён':'Автоответчик выключен')}).catch(err=>{showError(err);aiBox()});return}if(el.id==='status'||el.id==='plan'){status=$('#status').value;plan=$('#plan').value;page=1;inbox()}if(el.id==='newPlan')updateNew(true)});
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='sname'){e.preventDefault();$('[data-op=secsave]').click()}});
 document.addEventListener('submit',e=>{if(e.target.matches('.price-row')){e.preventDefault();savePrice(e.target).catch(showError)}if(e.target.id==='fxform'){e.preventDefault();saveFx().catch(err=>{const el=$('#fxerr');if(el){el.textContent=err.message;el.hidden=false}})}if(e.target.id==='aiform'){e.preventDefault();ask('admin/assistant',{notes:$('#ainotes').value}).then(out=>{aiInfo=out;aiBox();toast('Сведения сохранены')}).catch(showError)}});
 drawer.addEventListener('cancel',e=>{if(saving)e.preventDefault()});

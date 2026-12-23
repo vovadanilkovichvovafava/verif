@@ -1,6 +1,7 @@
 // The shop's team chat in Telegram: new orders, support messages and the assistant's replies arrive there.
 // From the chat the team moves an order along, rates an assistant reply or corrects it, and gets an evening list of open orders.
-// It stays off until TELEGRAM_BOT_TOKEN is set. Only the chosen chat is listened to.
+// It stays off until TELEGRAM_BOT_TOKEN is set. Team actions work only in the chosen chat.
+// Private chats with the bot belong to buyers and are handled in reach.mjs.
 
 const GAP=1100;
 const clip=(value,limit)=>String(value??'').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g,'').slice(0,limit);
@@ -25,6 +26,8 @@ export function createNotifier({DB,token='',chat='',base,site,zone='Europe/Mosco
   let sentDay='',name='',trouble='',troubleLogged=0;
   const queue=[],known=new Map();
   let draining=false,lastFailure=0;
+  const letters=[];
+  let mailing=false;
   const save=(name,value)=>run(q('INSERT INTO murr_settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',name,value));
 
   async function call(method,payload,wait=15000){
@@ -59,9 +62,37 @@ export function createNotifier({DB,token='',chat='',base,site,zone='Europe/Mosco
     drain();
   }
 
+  // Buyers have a queue of their own, so a busy team chat does not hold them up and they cannot crowd the team out.
+  async function post(){
+    if(mailing)return;
+    mailing=true;
+    try{
+      while(letters.length){
+        const {chat,text,markup}=letters[0];
+        try{await call('sendMessage',{chat_id:chat,text,disable_web_page_preview:true,...(markup?{reply_markup:markup}:{})})}
+        catch(err){
+          if(err.status===429&&err.wait<=60){await sleep((err.wait||1)*1000);continue}
+          // The buyer blocked the bot or deleted the chat, so the link is dropped.
+          if(err.status===403)await actions.gone?.(chat);
+          else log('telegram-buyer-failed '+clip(err.message,160));
+        }
+        letters.shift();
+        await sleep(60);
+      }
+    }finally{mailing=false}
+  }
+  function direct(chat,text,markup){
+    if(!configured)return;
+    if(letters.length>=2000){letters.shift();log('telegram-buyer-queue-full')}
+    letters.push({chat:String(chat),text:clip(text,3900),markup});
+    post();
+  }
+
   const where=part=>site+'/admin#'+part;
   const line=o=>'№ '+short(o.id)+' · '+clip(o.customer,60)+' · '+o.items.map(item=>clip(item.name,60)+' × '+item.qty).join(', ')+' · '+number(o.total)+' USDT';
-  const order=o=>notify((o.renews?'🔁 Продление, заявка № ':'🛒 Новая заявка № ')+short(o.id)+(o.renews?'\nПродлевает заявку № '+short(o.renews):'')+'\nПокупатель: '+clip(o.customer,60)+'\n'+
+  const order=o=>o.auto?notify('⚡ Автовыдача, заказ № '+short(o.id)+'\nПокупатель: '+clip(o.customer,60)+'\n'+
+    o.items.map(item=>clip(item.name,60)+' × '+item.qty).join('\n')+'\nСумма: '+number(o.total)+' USDT, '+(o.paid?'оплачено с баланса':'не оплачено')+'\nФайлы уже у покупателя, делать ничего не нужно.')
+    :notify((o.renews?'🔁 Продление, заявка № ':'🛒 Новая заявка № ')+short(o.id)+(o.renews?'\nПродлевает заявку № '+short(o.renews):'')+'\nПокупатель: '+clip(o.customer,60)+'\n'+
     o.items.map(item=>clip(item.name,60)+' × '+item.qty).join('\n')+'\nСумма: '+number(o.total)+' USDT'+
     (o.currency&&o.currency!=='USD'?' · покупатель видит '+amount(o.shown,o.currency):'')+'\nОплата: '+(o.paid?'с баланса, '+number(o.paid)+' USDT':'не оплачена')+'\n'+where('orders'),keys(o.id,'w','d','x'));
   const asked=(label,body,direct=false)=>notify((direct?'✉️ Сообщение из кабинета · ':'💬 Обращение · ')+clip(label,60)+'\n'+clip(body,1000)+'\n'+where('support'));
@@ -101,6 +132,7 @@ export function createNotifier({DB,token='',chat='',base,site,zone='Europe/Mosco
   const ack=(id,text)=>call('answerCallbackQuery',{callback_query_id:id,text:clip(text,190)}).catch(()=>{});
   async function pressed(press){
     const message=press.message,data=String(press.data||'');
+    if(data==='b:orders'&&message?.chat?.type==='private'){await ack(press.id,'');return actions.pressed?.(String(message.chat.id))}
     if(!message||String(message.chat?.id)!==target.id)return ack(press.id,'Эта беседа не подключена к магазину.');
     const rate=/^r:([+-]):(\d{1,15})$/.exec(data),move=/^o:([wdx]):([0-9a-f-]{36})$/.exec(data);
     if(rate){
@@ -132,8 +164,10 @@ export function createNotifier({DB,token='',chat='',base,site,zone='Europe/Mosco
       text:outcome.ok?'✏️ Уточнение отправлено покупателю отдельным сообщением.':'Не получилось: '+outcome.error}).catch(()=>{});
   }
   async function handle(update){
-    const seen=update.my_chat_member?.chat||update.message?.chat;
-    if(seen&&['group','supergroup','private'].includes(seen.type)){
+    const seen=update.my_chat_member?.chat||update.message?.chat,own=seen?.type==='private';
+    // A buyer's private chat is never offered as the team's chat. Until a team chat is chosen, an unknown one may be the owner's.
+    const offered=own?!target&&!/^\/start [a-f0-9]{32}$/.test(update.message?.text||'')&&!await actions.buyer?.(String(seen.id)):['group','supergroup'].includes(seen?.type);
+    if(offered){
       const before=known.get(String(seen.id));
       // An update without a title keeps the name already known for that chat.
       const title=seen.title||[seen.first_name,seen.last_name].filter(Boolean).join(' ')||before?.title||(seen.type==='private'?'Личный чат':'Беседа');
@@ -145,8 +179,9 @@ export function createNotifier({DB,token='',chat='',base,site,zone='Europe/Mosco
         await save('tg_known',JSON.stringify([...known.values()])).catch(()=>{});
       }
     }
+    if(update.callback_query)return target||update.callback_query.data==='b:orders'?pressed(update.callback_query):undefined;
+    if(own&&update.message&&actions.talk&&await actions.talk(String(seen.id),update.message.text,target?.id===String(seen.id)))return;
     if(!target)return;
-    if(update.callback_query)return pressed(update.callback_query);
     if(update.message&&String(update.message.chat?.id)===target.id&&update.message.reply_to_message)return replied(update.message);
   }
   // Long polling: the bot asks Telegram for news, so the site needs no address open to Telegram.
@@ -156,6 +191,7 @@ export function createNotifier({DB,token='',chat='',base,site,zone='Europe/Mosco
       try{
         const updates=await call('getUpdates',{offset,timeout:25,allowed_updates:['message','my_chat_member','callback_query']},40000);
         trouble='';
+        if(!name)await call('getMe',{}).then(me=>{name=clip(me.username,64)}).catch(()=>{});
         for(const update of updates){
           offset=update.update_id+1;
           try{await handle(update)}catch(err){log('telegram-update-failed '+clip(err.message,160))}
@@ -204,5 +240,5 @@ export function createNotifier({DB,token='',chat='',base,site,zone='Europe/Mosco
     await call('sendMessage',{chat_id:target.id,text:'🔔 Проверка уведомлений Murr. Всё работает.'});
     return state();
   }
-  return {configured,start,state,find,choose,forget,test,digest,order,asked,answered,silent};
+  return {configured,start,state,find,choose,forget,test,digest,order,asked,answered,silent,direct};
 }

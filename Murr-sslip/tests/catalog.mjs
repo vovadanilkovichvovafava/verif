@@ -46,7 +46,7 @@ try{
  assert.deepEqual([shop.plans[3].price,shop.plans[3].min,shop.plans[3].max,shop.plans[3].section,shop.plans[3].features.length],[25,2,150,'team',3]);
 
  // Only the owner edits it.
- for(const path of ['product','product/delete','section','section/delete','arrange','image'])await buyer('/api/admin/'+path,401,{});
+ for(const path of ['product','product/delete','section','section/delete','arrange','image','file'])await buyer('/api/admin/'+path,401,{});
  await owner('/api/admin/product',405);
 
  // A section and a product with a picture.
@@ -70,7 +70,7 @@ try{
  const id=(await owner('/api/admin/product',200,fresh)).id;
  assert.match(id,/^p[a-f0-9]{16}$/);
  shop=await buyer('/api/me');
- assert.deepEqual(shop.plans.at(-1),{id,...fresh,brand:''});assert.equal(shop.sections.at(-1).name,'Игры & ключи');
+ assert.deepEqual(shop.plans.at(-1),{id,...fresh,brand:'',auto:false});assert.equal(shop.sections.at(-1).name,'Игры & ключи');
 
  // It can be bought like any other, within its quantity limits, and the order keeps its own copy of the name and price.
  await buyer('/api/account/register',200,{login:'catalog_buyer',password:'long-enough-1'});

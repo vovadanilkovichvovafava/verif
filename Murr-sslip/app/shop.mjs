@@ -1,5 +1,5 @@
 // Customer accounts, the support chat and currency rates for the public storefront.
-// Everything here answers JSON under /api/account, /api/support, /api/messages and the owner-only /api/admin/{support,fx,users}.
+// Everything here answers JSON under /api/account, /api/support, /api/messages, /api/reach and the owner-only /api/admin/{support,fx,users}.
 import {randomBytes,timingSafeEqual,scrypt,createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 
@@ -23,7 +23,7 @@ const RESERVED=new Set(['admin','administrator','murr','support','root','owner',
 const MONTH=30*24*3600*1000,TEN=600000,HOUR=3600000,DAY=24*HOUR;
 const sane={EUR:[0.3,3],RUB:[20,1000]};
 const paths=new Set(['/api/account/register','/api/account/login','/api/account/logout','/api/account/profile',
-  '/api/account/password','/api/support','/api/messages','/api/admin/support','/api/admin/fx','/api/admin/users','/api/admin/assistant','/api/admin/telegram','/api/admin/balance']);
+  '/api/account/password','/api/support','/api/messages','/api/reach','/api/admin/support','/api/admin/fx','/api/admin/users','/api/admin/assistant','/api/admin/telegram','/api/admin/balance']);
 
 const ok=(body,cookies=[])=>({status:200,body,cookies});
 const fail=(status,error)=>({status,body:{error},cookies:[]});
@@ -35,7 +35,7 @@ const text=(value,limit,multiline=false)=>{
   return clean;
 };
 
-export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifier=null}){
+export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifier=null,reach=null}){
   const q=(sql,...args)=>args.length?DB.prepare(sql).bind(...args):DB.prepare(sql);
   const run=(...statements)=>DB.batch(statements);
   const cookieName=(secure?'__Host-':'')+'murr-user';
@@ -180,7 +180,9 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
     }
     const salt=randomBytes(16).toString('hex');
     await run(q('UPDATE murr_users SET salt=?, hash=? WHERE id=?',salt,pack(await seal(next,salt)),ctx.user.id),
-      q('DELETE FROM murr_sessions WHERE user_id=? AND token<>?',ctx.user.id,ctx.user.key));
+      q('DELETE FROM murr_sessions WHERE user_id=? AND token<>?',ctx.user.id,ctx.user.key),
+      // Signed-out browsers stop getting notifications. The buyer's own browser signs up again by itself.
+      q('DELETE FROM murr_push WHERE user_id=?',ctx.user.id));
     forget(ctx.user.id);
     return ok({});
   }
@@ -200,8 +202,8 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
     const user=found.results[0];
     if(!user)return fail(404,'Покупатель не найден.');
     const password=randomBytes(9).toString('base64url'),salt=randomBytes(16).toString('hex');
-    await run(q('UPDATE murr_users SET salt=?, hash=? WHERE id=?',salt,pack(await seal(password,salt)),user.id),
-      q('DELETE FROM murr_sessions WHERE user_id=?',user.id));
+    await run(q("UPDATE murr_users SET salt=?, hash=?, telegram='' WHERE id=?",salt,pack(await seal(password,salt)),user.id),
+      q('DELETE FROM murr_sessions WHERE user_id=?',user.id),q('DELETE FROM murr_push WHERE user_id=?',user.id));
     forget(user.id);
     log('owner-reset-buyer-password login='+login);
     return ok({login,password});
@@ -217,10 +219,13 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
   async function edit(seq,body){
     const message=text(body,1000,true);
     if(!message)return {ok:false,error:'Нужен текст до 1000 знаков.'};
-    const [added]=await run(
+    const [added,,source]=await run(
       q("INSERT INTO murr_messages (thread,author,label,body,created) SELECT thread,'staff','',?,? FROM murr_messages WHERE seq=? AND author='staff' AND label LIKE 'bot%'",
         message,new Date().toISOString(),seq),
-      q("UPDATE murr_messages SET label='bot-fixed' WHERE seq=? AND author='staff' AND label LIKE 'bot%'",seq));
+      q("UPDATE murr_messages SET label='bot-fixed' WHERE seq=? AND author='staff' AND label LIKE 'bot%'",seq),
+      q('SELECT thread FROM murr_messages WHERE seq=?',seq));
+    const told=source.results[0]?.thread||'';
+    if(added.meta.changes===1&&told.startsWith('user-'))reach?.reply(told.slice(5),message);
     return added.meta.changes===1?{ok:true}:{ok:false,error:'Ответ не найден.'};
   }
 
@@ -244,17 +249,20 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
   const waiting=list=>list.filter(item=>item.author==='staff'&&!item.seen).length;
   // A buyer's second conversation: the shop's own messages about orders and verification. It needs an account.
   // It is a thread of its own, so the automatic assistant neither reads nor answers it.
+  // write() also takes what a buyer sends to the Telegram bot. It returns the refusal, or null when the text was stored.
+  async function write(user,body){
+    const id='direct-'+user.id,message=text(body,1000,true);
+    if(!message)return fail(400,'Напишите сообщение до 1000 знаков.');
+    const [recent]=await run(q("SELECT COUNT(*) AS n FROM murr_messages WHERE thread=? AND author='user' AND created>?",id,new Date(Date.now()-DAY).toISOString()));
+    if(Number(recent.results[0].n)>=200)return fail(429,'Слишком много сообщений за сутки. Напишите нам позже.');
+    await run(q("INSERT INTO murr_messages (thread,author,label,body,created) VALUES (?,'user',?,?,?)",id,user.login,message,new Date().toISOString()));
+    notifier?.asked(user.login,message,true);
+    return null;
+  }
   async function direct(ctx,body){
     if(!ctx.user)return fail(403,'Войдите в аккаунт, чтобы открыть сообщения.');
     const id='direct-'+ctx.user.id;
-    if(!ctx.read){
-      const message=text(body.body,1000,true);
-      if(!message)return fail(400,'Напишите сообщение до 1000 знаков.');
-      const [recent]=await run(q("SELECT COUNT(*) AS n FROM murr_messages WHERE thread=? AND author='user' AND created>?",id,new Date(Date.now()-DAY).toISOString()));
-      if(Number(recent.results[0].n)>=200)return fail(429,'Слишком много сообщений за сутки. Напишите нам позже.');
-      await run(q("INSERT INTO murr_messages (thread,author,label,body,created) VALUES (?,'user',?,?,?)",id,ctx.user.login,message,new Date().toISOString()));
-      notifier?.asked(ctx.user.login,message,true);
-    }
+    if(!ctx.read){const refused=await write(ctx.user,body.body);if(refused)return refused}
     const messages=await thread(id,opens(ctx)?'staff':'');
     return ok({messages,unread:waiting(messages)});
   }
@@ -321,14 +329,15 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
         (first?'(SELECT 1 FROM murr_users WHERE id=?)':'(SELECT 1 FROM murr_messages WHERE thread=?)'),
         id,message,new Date().toISOString(),first?id.slice(7):id));
       if(made.meta.changes!==1)return fail(404,'Переписка не найдена.');
+      if(first)reach?.message(id.slice(7),message);else if(id.startsWith('user-'))reach?.reply(id.slice(5),message);
     }
     const messages=await thread(id,'user',true);
     let buyer=null;
     if(/^(user|direct)-/.test(id)){
-      const [found]=await run(q('SELECT login,name,contact FROM murr_users WHERE id=?',id.slice(id.indexOf('-')+1)));
+      const [found]=await run(q('SELECT login,name,contact,telegram,(SELECT COUNT(*) FROM murr_push p WHERE p.user_id=murr_users.id) AS browsers FROM murr_users WHERE id=?',id.slice(id.indexOf('-')+1)));
       buyer=found.results[0]||null;
     }
-    return ok({thread:id,messages,buyer:buyer?{login:buyer.login,name:buyer.name,contact:buyer.contact}:null});
+    return ok({thread:id,messages,buyer:buyer?{login:buyer.login,name:buyer.name,contact:buyer.contact,telegram:!!buyer.telegram,browsers:Number(buyer.browsers)}:null});
   }
 
   // Rates: how many euros and rubles one USDT buys. Dollars are shown one to one.
@@ -435,6 +444,7 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
         user.id,cents,cents>0?'topup':'adjust',note,new Date().toISOString(),user.id,cents));
       if(done.meta.changes!==1)return fail(422,'На балансе меньше, чем вы списываете.');
       log('owner-balance login='+user.login+' amount='+(cents/100));
+      if(cents>0)reach?.funded(user.id,cents/100);
     }
     const [sum,rows]=await run(
       q('SELECT CAST(COALESCE(SUM(amount_cents),0) AS BIGINT) AS cents FROM murr_ledger WHERE user_id=?',user.id),
@@ -476,6 +486,7 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
     try{
       if(path==='/api/support')return await support(ctx,body);
       if(path==='/api/messages')return await direct(ctx,body);
+      if(path==='/api/reach')return reach?await reach.handle(ctx,body):fail(404,'Уведомления недоступны.');
       if(path==='/api/admin/support')return await desk(ctx,body);
       if(path==='/api/admin/fx')return await rates(ctx,body);
       if(path==='/api/admin/users')return await users(ctx,body);
@@ -493,5 +504,5 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
       throw err;
     }
   }
-  return {owns:path=>paths.has(path),identify,handle,fx,currencyFor,start,rate,edit};
+  return {owns:path=>paths.has(path),identify,handle,fx,currencyFor,start,rate,edit,write};
 }

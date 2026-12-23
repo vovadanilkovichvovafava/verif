@@ -5,10 +5,11 @@ import {randomBytes,timingSafeEqual,scrypt,createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 import {join} from 'node:path';
 import worker from './worker.mjs';
-import {createCatalog,pictureLimit} from './catalog.mjs';
+import {createCatalog,fileLimit,pictureLimit} from './catalog.mjs';
 import {createShop} from './shop.mjs';
 import {createAssistant} from './assistant.mjs';
 import {createNotifier} from './telegram.mjs';
+import {createReach} from './reach.mjs';
 
 process.umask(0o077);
 // PUBLIC_ORIGIN is the only address the site answers on. Outside the local test address it must be HTTPS.
@@ -74,7 +75,7 @@ if(databaseUrl){
   const {DatabaseSync}=await import('node:sqlite');
   const db=new DatabaseSync(join(data,'murr.sqlite'));
   db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;');
-  const migrations=['0000_cabinet.sql','0001_management.sql','0002_shop.sql','0003_feedback.sql','0004_balance.sql','0005_catalog.sql'];
+  const migrations=['0000_cabinet.sql','0001_management.sql','0002_shop.sql','0003_feedback.sql','0004_balance.sql','0005_catalog.sql','0006_delivery.sql'];
   const version=db.prepare('PRAGMA user_version').get().user_version;
   if(version>migrations.length)throw Error('Schema is newer than this version');
   const transaction=fn=>{db.exec('BEGIN IMMEDIATE');try{const result=fn();db.exec('COMMIT');return result}catch(err){db.exec('ROLLBACK');throw err}};
@@ -98,6 +99,7 @@ const env={MURR_OWNER_EMAIL:account,DB};
 const catalog=createCatalog({DB});
 const loginTemplate=readFileSync(new URL('./login.html',import.meta.url),'utf8');
 // The tab icon is the only site file shown before sign-in.
+const drawn=Object.fromEntries(['/icon-192.png','/icon-512.png'].map(name=>[name,readFileSync(new URL('.'+name,import.meta.url))]));
 const icon=await (await worker.fetch(new Request(new URL('/icon.svg',origin)),env)).text();
 const maxAge=43200, sessions=new Map(), failures=new Map();
 const cookieName=(local?'':'__Host-')+'murr';
@@ -123,9 +125,13 @@ const notifier=open?createNotifier({DB,token:botToken,chat:process.env.TELEGRAM_
 const assistant=open?createAssistant({DB,key:helperKey,notifier,
  model:process.env.OPENROUTER_MODEL||'qwen/qwen3-235b-a22b-2507',base:process.env.OPENROUTER_URL||'https://openrouter.ai/api/v1',
  dailyLimit:Number(process.env.SUPPORT_AI_DAILY_LIMIT)||1000,log:line=>console.log('[assistant] '+line)}):null;
-const shop=open?createShop({DB,secure:!local,fixed:process.env.MURR_FX_FIXED||'',log:line=>console.log('[security] '+line),assistant,notifier}):null;
+// Notifications to buyers: the browser's push service and the bot's private chats.
+const reachActions={};
+const reach=open?createReach({DB,site:origin.origin,local,notifier,actions:reachActions,log:line=>console.log('[reach] '+line)}):null;
+const shop=open?createShop({DB,secure:!local,fixed:process.env.MURR_FX_FIXED||'',log:line=>console.log('[security] '+line),assistant,notifier,reach}):null;
 if(shop){
- await assistant.start();await shop.start();env.FX=shop.fx;
+ await assistant.start();await shop.start();await reach.start();env.FX=shop.fx;env.REACH=reach.state;
+ reachActions.write=async(user,text)=>(await shop.write(user,text))?.body.error||'';
  // The team chat acts with the owner's rights, through the same order rules as the admin page.
  const asOwner=async(path,body)=>{
   const headers=new Headers({'oai-authenticated-user-id':'murr-owner','oai-authenticated-user-email':account});
@@ -142,7 +148,9 @@ if(shop){
   const out=await asOwner('/api/admin/order',{id,status,note:found.note,message:found.message||(status==='issued'?'Заказ готов.':''),updated:found.updated});
   return out.status===200?{ok:true}:{ok:false,error:out.data.error||'Не удалось изменить статус.'};
  };
- env.onOrder=order=>notifier.order(order);
+ Object.assign(teamActions,{talk:reach.talk,pressed:reach.pressed,gone:reach.gone,buyer:reach.buyer});
+ env.onOrder=order=>{notifier.order(order);reach.placed(order)};
+ env.onChange=reach.changed;
  await notifier.start();
 }
 // One visitor is the address Cloudflare reports, or else the last proxy hop. An IPv6 visitor is their whole /64,
@@ -201,17 +209,21 @@ async function turn(){
 }
 const done=()=>{const next=waiting.shift();if(next)next();else signing--};
 const strangers=new Set();
-async function getBytes(req,limit){
+// A body has fifteen seconds to arrive. Only the owner's file upload gets longer.
+async function getBytes(req,limit,wait=15000){
  const chunks=[];let size=0;
- for await(const b of req){size+=b.length;if(size>limit)throw Error('limit');chunks.push(b)}
- return Buffer.concat(chunks)
+ const timer=setTimeout(()=>req.destroy(),wait);
+ try{
+  for await(const b of req){size+=b.length;if(size>limit)throw Error('limit');chunks.push(b)}
+  return Buffer.concat(chunks)
+ }finally{clearTimeout(timer)}
 }
 async function handle(req,res){
  res.setHeader('Cache-Control','private, no-store');
  res.setHeader('Referrer-Policy','same-origin');
  res.setHeader('X-Frame-Options','DENY');
  res.setHeader('X-Content-Type-Options','nosniff');
- res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+ res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
  // A platform health probe reaches the container by its internal address, so it is answered before the host check.
  if((req.method==='GET'||req.method==='HEAD')&&req.url==='/healthz')return send(res,200,'murr-ok');
  if(req.headers.host!==origin.host){
@@ -235,6 +247,7 @@ async function handle(req,res){
  if(!read&&(req.headers.origin!==origin.origin||(req.headers['sec-fetch-site']&&req.headers['sec-fetch-site']!=='same-origin')))return send(res,403);
  if(read&&path==='/healthz')return send(res,200,'murr-ok');
  if(read&&(path==='/icon.svg'||path==='/favicon.ico'))return send(res,200,icon,'image/svg+xml',{'Cache-Control':'public, max-age=3600'});
+ if(read&&drawn[path])return send(res,200,drawn[path],'image/png',{'Cache-Control':'public, max-age=86400'});
  const key=sessionKey(req),auth=(sessions.get(key)||0)>Date.now();
  // Product pictures: public with the storefront, otherwise for the owner only. A name never changes its content.
  if(read&&path.startsWith('/img/')){
@@ -300,9 +313,18 @@ async function handle(req,res){
  }
  if(!uid)return send(res,401,JSON.stringify({error:'Войдите в Murr ещё раз.'}),json);
  if(!read&&!path.startsWith('/api/'))return send(res,405);
- const body=read?undefined:await getBytes(req,auth&&path==='/api/admin/image'?pictureLimit:16384);
+ // Bought files, for the buyer whose order holds them. They are always saved, never opened as a page of this site.
+ if(read&&path.startsWith('/api/file/')){
+  if(!auth&&!spend('file:'+uid,60))return limited();
+  const found=await catalog.download(path.slice(10),uid,auth);
+  if(!found)return send(res,404,'Файл не найден. Войдите в аккаунт, с которого он куплен.');
+  return send(res,200,found.bytes,found.name.toLowerCase().endsWith('.pdf')?'application/pdf':'application/octet-stream',
+   {'Content-Length':found.bytes.length,'Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(found.name).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase())});
+ }
+ const filing=auth&&path==='/api/admin/file';
+ const body=read?undefined:await getBytes(req,filing?fileLimit:auth&&path==='/api/admin/image'?pictureLimit:16384,filing?120000:15000);
  if(catalog.owns(path)){
-  const out=await catalog.handle({path,method,owner:auth,type:req.headers['content-type'],bytes:body});
+  const out=await catalog.handle({path,method,owner:auth,type:req.headers['content-type'],bytes:body,name:url.searchParams.get('name')});
   return send(res,out.status,JSON.stringify(out.body),json);
  }
  if(shop?.owns(path)){
@@ -320,7 +342,7 @@ async function handle(req,res){
  const type=response.headers.get('content-type')||'text/plain; charset=utf-8';
  send(res,response.status,Buffer.from(await response.arrayBuffer()),type,cookies.length?{'Set-Cookie':cookies}:{});
 }
-const server=createServer({requestTimeout:15000,headersTimeout:12000},(req,res)=>handle(req,res).catch(e=>{
+const server=createServer({requestTimeout:130000,headersTimeout:12000},(req,res)=>handle(req,res).catch(e=>{
  if(e.message!=='limit')console.error('[error] '+req.method+' '+JSON.stringify(String(req.url).slice(0,120))+' '+e.message);
  if(!res.headersSent)send(res,e.message==='limit'?413:500,'Ошибка запроса.');else res.end();
 }));

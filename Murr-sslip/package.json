@@ -1,6 +1,6 @@
 {
   "name": "murr",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "private": true,
   "description": "Murr: закрытая витрина и админка",
   "engines": {
@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node container.mjs",
-    "test": "node tests/verify.mjs && node tests/hosted.mjs && node tests/shop.mjs && node tests/assistant.mjs && node tests/telegram.mjs && node tests/catalog.mjs"
+    "test": "node tests/verify.mjs && node tests/hosted.mjs && node tests/shop.mjs && node tests/assistant.mjs && node tests/telegram.mjs && node tests/catalog.mjs && node tests/reach.mjs"
   },
   "dependencies": {
     "pg": "^8.13.0"
