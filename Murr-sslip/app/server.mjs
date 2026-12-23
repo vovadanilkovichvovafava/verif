@@ -4,7 +4,8 @@ import {readFileSync,writeFileSync,mkdirSync,renameSync} from 'node:fs';
 import {randomBytes,timingSafeEqual,scrypt,createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 import {join} from 'node:path';
-import worker,{planList} from './worker.mjs';
+import worker from './worker.mjs';
+import {createCatalog,pictureLimit} from './catalog.mjs';
 import {createShop} from './shop.mjs';
 import {createAssistant} from './assistant.mjs';
 import {createNotifier} from './telegram.mjs';
@@ -73,7 +74,7 @@ if(databaseUrl){
   const {DatabaseSync}=await import('node:sqlite');
   const db=new DatabaseSync(join(data,'murr.sqlite'));
   db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;');
-  const migrations=['0000_cabinet.sql','0001_management.sql','0002_shop.sql','0003_feedback.sql','0004_balance.sql'];
+  const migrations=['0000_cabinet.sql','0001_management.sql','0002_shop.sql','0003_feedback.sql','0004_balance.sql','0005_catalog.sql'];
   const version=db.prepare('PRAGMA user_version').get().user_version;
   if(version>migrations.length)throw Error('Schema is newer than this version');
   const transaction=fn=>{db.exec('BEGIN IMMEDIATE');try{const result=fn();db.exec('COMMIT');return result}catch(err){db.exec('ROLLBACK');throw err}};
@@ -94,6 +95,7 @@ if(databaseUrl){
 }
 const account='admin@murr.invalid';
 const env={MURR_OWNER_EMAIL:account,DB};
+const catalog=createCatalog({DB});
 const loginTemplate=readFileSync(new URL('./login.html',import.meta.url),'utf8');
 // The tab icon is the only site file shown before sign-in.
 const icon=await (await worker.fetch(new Request(new URL('/icon.svg',origin)),env)).text();
@@ -118,7 +120,7 @@ const teamActions={};
 const notifier=open?createNotifier({DB,token:botToken,chat:process.env.TELEGRAM_CHAT_ID||'',base:process.env.TELEGRAM_API_URL||'https://api.telegram.org',
  site:origin.origin,zone:process.env.MURR_TIMEZONE||'Europe/Moscow',hour:/^([01]?\d|2[0-3])$/.test(process.env.TELEGRAM_DIGEST_HOUR||'')?Number(process.env.TELEGRAM_DIGEST_HOUR):22,actions:teamActions,
  log:line=>console.log('[telegram] '+line)}):null;
-const assistant=open?createAssistant({DB,key:helperKey,plans:planList,notifier,
+const assistant=open?createAssistant({DB,key:helperKey,notifier,
  model:process.env.OPENROUTER_MODEL||'qwen/qwen3-235b-a22b-2507',base:process.env.OPENROUTER_URL||'https://openrouter.ai/api/v1',
  dailyLimit:Number(process.env.SUPPORT_AI_DAILY_LIMIT)||1000,log:line=>console.log('[assistant] '+line)}):null;
 const shop=open?createShop({DB,secure:!local,fixed:process.env.MURR_FX_FIXED||'',log:line=>console.log('[security] '+line),assistant,notifier}):null;
@@ -234,6 +236,13 @@ async function handle(req,res){
  if(read&&path==='/healthz')return send(res,200,'murr-ok');
  if(read&&(path==='/icon.svg'||path==='/favicon.ico'))return send(res,200,icon,'image/svg+xml',{'Cache-Control':'public, max-age=3600'});
  const key=sessionKey(req),auth=(sessions.get(key)||0)>Date.now();
+ // Product pictures: public with the storefront, otherwise for the owner only. A name never changes its content.
+ if(read&&path.startsWith('/img/')){
+  if(!open&&!auth)return send(res,401);
+  const found=await catalog.picture(path.slice(5),()=>auth||spend('read:'+clientOf(req),900));
+  if(!found)return send(res,404,'Не найдено');
+  return send(res,200,found.bytes,found.type,{'Cache-Control':(open?'public':'private')+', max-age=31536000, immutable'});
+ }
  if(path==='/logout'&&method==='POST'){
    sessions.delete(key);res.setHeader('Clear-Site-Data','"storage"');
    return redirect(res,'/login',cookie('',0))
@@ -291,7 +300,11 @@ async function handle(req,res){
  }
  if(!uid)return send(res,401,JSON.stringify({error:'Войдите в Murr ещё раз.'}),json);
  if(!read&&!path.startsWith('/api/'))return send(res,405);
- const body=read?undefined:await getBytes(req,16384);
+ const body=read?undefined:await getBytes(req,auth&&path==='/api/admin/image'?pictureLimit:16384);
+ if(catalog.owns(path)){
+  const out=await catalog.handle({path,method,owner:auth,type:req.headers['content-type'],bytes:body});
+  return send(res,out.status,JSON.stringify(out.body),json);
+ }
  if(shop?.owns(path)){
   const out=await shop.handle({req,url,path,method,read,body,owner:auth,user,uid,guest,ip:clientOf(req)});
   const all=[...cookies,...out.cookies];

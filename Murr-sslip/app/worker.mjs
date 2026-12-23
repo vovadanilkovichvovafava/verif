@@ -1,14 +1,5 @@
 import {legalPages} from './legal.mjs';
-const companies={claude:{label:'Claude',site:'https://claude.com/pricing',vendor:'Anthropic'}};
-const plans=[
- ['cp','claude','Claude Pro',20,'Для текстов, аналитики и кода','Проекты и документы','Claude Code','Расширенный доступ к моделям Claude'],
- ['cm','claude','Claude Max',100,'Для ежедневной работы над крупными проектами','Пятичасовой лимит в 5 раз выше Pro','Недельный лимит в 5 раз выше Pro','Включает возможности Pro'],
- ['cu','claude','Claude Ultra',200,'Для интенсивной работы с кодом','Недельный лимит в 10 раз выше Pro','Включает Claude Code','Условия лимитов зависят от верификации'],
- ['ts','claude','Claude Team Standard',25,'Для совместной работы команды','От 2 до 150 участников','Общее управление оплатой','Единый вход (SSO)'],
- ['tp','claude','Claude Team Premium',125,'Для команд с высокой нагрузкой','От 2 до 150 участников','Лимит в 5 раз выше Standard','Общее управление оплатой и SSO'],
-].map(([id,brand,name,price,note,...features])=>({id,brand,name,price,note,features,min:id[0]==='t'?2:1,max:id[0]==='t'?150:1}));
-// The support assistant describes the same catalog to buyers.
-export const planList=plans;
+import {productList,sectionList,productOf} from './catalog.mjs';
 
 // Serve only through server.mjs which authenticates sessions and constructs both identity headers.
 function murrPrincipal(request) {
@@ -118,12 +109,9 @@ async function cabinet(request, env) {
     return !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f<>@]/u.test(t) &&
       !/(?:https?:|www\.|\S+\.(?:ru|by|com|net|org|io|me|ai|app)\b|(?:пароль|логин|токен|password|token|username|login)\s*[:=]|[a-zA-Z0-9_-]{35,})/iu.test(t);
   };
-  const ids = ["cp","cm","cu","ts","tp"];
-  const active = plans.filter(p => p.brand === "claude" && ids.includes(p.id));
-  const base = new Map(active.map(p => [p.id, p]));
   const db = env.DB;
   const sql = (q, ...args) => args.length ? db.prepare(q).bind(...args) : db.prepare(q);
-  const prices = () => sql("SELECT id, price_cents, available FROM murr_plans");
+  const products = () => sql(productList);
   // A buyer with an account has a balance in USDT cents: the sum of the ledger. Orders are paid from it.
   const buyerId = uid.startsWith("user-") ? uid.slice(5) : "";
   const balanceOf = "(SELECT CAST(COALESCE(SUM(amount_cents),0) AS BIGINT) FROM murr_ledger WHERE user_id=?)";
@@ -132,22 +120,8 @@ async function cabinet(request, env) {
     "INSERT INTO murr_ledger (user_id,amount_cents,kind,order_id,note,created) " +
     "SELECT substr(user_id,6),paid_cents,'refund',id,'',? FROM cabinet_orders WHERE id=? AND paid_cents>0 AND status='cancelled' " +
     "ON CONFLICT DO NOTHING", new Date().toISOString(), id);
-  const getCatalog = rows => {
-    const overrides = new Map(rows.map(row => [row.id, row]));
-    return active.map(p => {
-      const r = overrides.get(p.id);
-      return { ...p, price: r ? r.price_cents / 100 : p.price, available: r ? r.available === 1 : true };
-    });
-  };
-  // Mixed or discontinued baskets remain in the customer's own archive.
-  // Never allow an administrative mutation for a basket omitted from the list.
   // The same statements run on SQLite and on PostgreSQL. Only the JSON, clock and row order fragments differ.
   const pg = db.dialect === "postgres";
-  const visible = pg
-    ? "NOT EXISTS (SELECT 1 FROM jsonb_array_elements(cabinet_orders.items::jsonb) AS part(value) " +
-      "WHERE COALESCE(part.value->>'id','') NOT IN ('cp','cm','cu','ts','tp'))"
-    : "NOT EXISTS (SELECT 1 FROM json_each(cabinet_orders.items) AS part " +
-      "WHERE COALESCE(json_extract(part.value, '$.id'),'') NOT IN ('cp','cm','cu','ts','tp'))";
   // Version 0000 held no customer e-mail and no cancellation timestamp.
   // Read legacy entries without a backfill. Preserve the unknown time as null.
   const current = "(CASE WHEN status='cancelled' THEN 'cancelled' ELSE progress END)";
@@ -172,28 +146,31 @@ async function cabinet(request, env) {
   let charge = 0;
   const latest = "Обновите страницу. Заявка уже изменилась.";
   const openLimit = 10;
-  const priceChanged = "Цена или доступность тарифа изменилась. Обновите корзину.";
+  const priceChanged = "Цена или доступность товара изменилась. Обновите корзину.";
   try {
+    // Requests that name products are checked against the catalog as it is now.
+    const base = new Map();
+    if (["/api/favorites","/api/orders","/api/admin/plan"].includes(pathname)) {
+      const [listed] = await db.batch([products()]);
+      for (const row of listed.results) base.set(row.id, productOf(row));
+    }
     if (pathname === "/api/favorites") {
-      if (!exact(body, ["favorites"]) || !Array.isArray(body.favorites) ||
-          body.favorites.some(id => !base.has(id))) {
-        return fail(400, "Проверьте список избранных тарифов.");
+      if (!exact(body, ["favorites"]) || !Array.isArray(body.favorites) || body.favorites.length > 200) {
+        return fail(400, "Проверьте список избранного.");
       }
       statements.push(sql(
         "INSERT INTO cabinet_favorites (user_id, favorites) VALUES (?, ?) " +
         "ON CONFLICT(user_id) DO UPDATE SET favorites = excluded.favorites",
-        uid, JSON.stringify([...new Set(body.favorites)])));
+        uid, JSON.stringify([...new Set(body.favorites)].filter(id => base.has(id)))));
     }
 
     if (pathname === "/api/admin/plan") {
       if (!exact(body, ["id","price","available"]) || !base.has(body.id) || !money(body.price) ||
           body.price > 99999.99 || typeof body.available !== "boolean") {
-        return fail(400, "Проверьте тариф, доступность и цену от $0.01 до $99 999.99.");
+        return fail(400, "Проверьте товар, доступность и цену от 0,01 до 99 999,99 USDT.");
       }
-      statements.push(sql(
-        "INSERT INTO murr_plans (id, price_cents, available) VALUES (?,?,?) " +
-        "ON CONFLICT(id) DO UPDATE SET price_cents = excluded.price_cents, available = excluded.available",
-        body.id, Math.round(body.price * 100), Number(body.available)));
+      statements.push(sql("UPDATE murr_products SET price_cents=?, available=?, updated=? WHERE id=?",
+        Math.round(body.price * 100), Number(body.available), new Date().toISOString(), body.id));
     }
 
     if (pathname === "/api/orders") {
@@ -210,26 +187,22 @@ async function cabinet(request, env) {
       if (priced && (typeof body.currency !== "string" || !Object.hasOwn(fx.rates, body.currency) || !money(body.shown))) {
         return fail(409, "Курс валюты изменился. Обновите страницу.");
       }
-      if (!Array.isArray(body.items) || !body.items.length || body.items.length > base.size) {
+      if (!Array.isArray(body.items) || !body.items.length || body.items.length > 30) {
         return fail(400, "Проверьте состав корзины.");
       }
       const seen = new Set();
       for (const row of body.items) {
         if (!exact(row, ["id","qty"]) || !base.has(row.id) || seen.has(row.id)) {
-          return fail(400, "В заказе есть неизвестный или повторяющийся тариф.");
+          return fail(400, "В заказе есть неизвестный или повторяющийся товар. Обновите корзину.");
         }
         const { id, qty } = row;
         seen.add(id);
         const plan = base.get(id);
-        const team = id === "ts" || id === "tp";
-        if (!Number.isSafeInteger(qty) || qty < (plan.min ?? (team ? 2 : 1)) ||
-            qty > (plan.max ?? (team ? 150 : 1))) {
-          return fail(400, "Проверьте количество мест в выбранном тарифе.");
+        if (!Number.isSafeInteger(qty) || qty < plan.min || qty > plan.max) {
+          return fail(400, "Проверьте количество в заказе: " + plan.name + ", от " + plan.min + " до " + plan.max + ".");
         }
       }
       requested = body.requestId.toLowerCase();
-      const [priceRows] = await db.batch([prices()]);
-      const catalog = new Map(getCatalog(priceRows.results).map(p => [p.id, p]));
       const currency = priced ? body.currency : "USD";
       const items = [];
       const guards = [];
@@ -237,16 +210,15 @@ async function cabinet(request, env) {
       let cents = 0;
       let shown = 0;
       for (const { id, qty } of body.items) {
-        const plan = catalog.get(id);
-        if (!money(plan.price) || plan.price > 99999.99) return fail(503, "Цена тарифа временно недоступна.");
+        const plan = base.get(id);
         const unit = Math.round(plan.price * 100);
         cents += unit * qty;
         shown += convert(unit, currency) * qty;
         items.push({ id, qty, name: plan.name, price: plan.price, shown: convert(unit, currency) / 100 });
-        // Recheck each live price and switch in the INSERT itself. A plan may
+        // Recheck each live price, switch and quantity in the INSERT itself. A product may
         // change between reading the catalog and writing the complete snapshot.
-        guards.push("COALESCE((SELECT CASE WHEN available=1 THEN price_cents ELSE -1 END FROM murr_plans WHERE id=?),?)=?");
-        params.push(id, Math.round(base.get(id).price * 100), unit);
+        guards.push("EXISTS (SELECT 1 FROM murr_products WHERE id=? AND available=1 AND price_cents=? AND min_qty<=? AND max_qty>=?)");
+        params.push(id, unit, qty, qty);
       }
       // The buyer confirms the amount they saw. A changed rate asks them to look again.
       if (priced && Math.round(body.shown * 100) !== shown) return fail(409, "Курс валюты изменился. Обновите страницу.");
@@ -295,7 +267,7 @@ async function cabinet(request, env) {
       statements.push(sql(
         "UPDATE cabinet_orders SET progress=?, status=?, note=?, message=?, updated=?, " +
         "history=CASE WHEN " + current + "=? THEN " + timeline + " ELSE " + append("?", "?") + " END " +
-        "WHERE id=? AND " + version + "=? AND (" + current + " IN ('new','working') OR " + current + "=?) AND " + visible,
+        "WHERE id=? AND " + version + "=? AND (" + current + " IN ('new','working') OR " + current + "=?)",
         status, status === "cancelled" ? "cancelled" : "demo", body.note.trim(), body.message.trim(),
         next, status, status, next, editing, body.updated, status));
       if (status === "cancelled") statements.push(refund(editing));
@@ -354,9 +326,9 @@ async function cabinet(request, env) {
       extra.saved = statements.length;
       statements.push(sql("SELECT favorites FROM cabinet_favorites WHERE user_id=?", uid));
     }
-    statements.push(prices(), manage
+    statements.push(sql(sectionList), products(), manage
       ? sql("SELECT " + fields + ",customer,note,(SELECT contact FROM murr_users WHERE 'user-'||murr_users.id=cabinet_orders.user_id) AS contact " +
-            "FROM cabinet_orders WHERE " + visible + " " + newest + " LIMIT 1000")
+            "FROM cabinet_orders " + newest + " LIMIT 1000")
       : sql("SELECT " + fields + ",request_id FROM cabinet_orders WHERE user_id=? " + newest + " LIMIT 200", uid));
     const batch = await db.batch(statements);
     const rows = batch.at(-1).results;
@@ -403,7 +375,10 @@ async function cabinet(request, env) {
       paid: Number(r.paid_cents || 0) / 100, renews: r.renews || "",
       ...(manage ? { customer: r.customer, note: r.note, contact: r.contact || "" } : {})
     }));
-    const result = { email: admin ? 'Администратор' : login || 'Гость', plans: getCatalog(batch.at(-2).results), orders,
+    // Hidden products are the owner's business. Only the admin page receives them.
+    const listed = batch.at(-2).results.map(productOf);
+    const result = { email: admin ? 'Администратор' : login || 'Гость', plans: manage ? listed : listed.filter(p => p.available),
+      sections: batch.at(-3).results.map(row => ({ id: row.id, name: row.name })), orders,
       fx: { currency: auto, rates: fx.rates, updated: fx.updated } };
     if (removing >= 0) result.removed = batch[removing].meta.changes;
     if (!manage) {
@@ -415,7 +390,7 @@ async function cabinet(request, env) {
       result.ledger = extra.ledger < 0 ? [] : batch[extra.ledger].results.map(row => ({
         amount: Number(row.amount_cents) / 100, kind: row.kind, order: row.order_id, note: row.note, created: row.created }));
       result.admin = admin;
-      result.favorites = saved ? JSON.parse(saved.favorites).filter(id => base.has(id)) : [];
+      result.favorites = saved ? JSON.parse(saved.favorites).filter(id => listed.some(p => p.id === id)) : [];
     }
     return reply(result);
   } catch {
@@ -572,6 +547,12 @@ dialog{width:min(524px,calc(100% - 24px));max-width:none;max-height:92dvh;backgr
 .empty{text-align:center;display:grid;place-items:center;align-content:center;padding:46px 8px;grid-column:1/-1;color:var(--muted)}.empty h3{margin:18px 0 8px;color:var(--ink)}.empty .btn{margin-top:22px}.empty>.ico{width:36px;height:36px;color:var(--accent)}.choice{display:flex;cursor:pointer;align-items:center;gap:10px;padding:14px;border:1px solid var(--line);border-radius:13px;margin:10px 0}.choice:has(:checked){background:#f9eee5;border-color:#cf7c61}.choice input{margin-left:auto;accent-color:var(--accent);width:18px;height:18px}.tabs{gap:4px;margin:20px 0 10px}.tabs button{font-size:.92rem;padding:9px 14px}.tabs button:not(.active){border:1px solid var(--line)}
 .order{border-top:1px solid var(--line);padding:14px 0}.order .row{padding:10px 0;border:0}.order .row .mark{width:24px;height:24px}.order .pair b{font-weight:550}.cur{display:flex;align-items:center;height:42px;padding:0 6px 0 12px;margin-right:4px;border:1px solid var(--line);border-radius:999px}
 .cur[hidden],.help[hidden],#ownerout[hidden]{display:none}
+.filters{flex-wrap:wrap}
+.cover{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:14px;background:var(--soft)}
+.cover.big{margin-bottom:14px}
+.mark.pic{object-fit:cover;border-radius:28%;background:var(--soft)}
+.text.long{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink)}
+.card h3,.card p{overflow-wrap:anywhere}
 .funds{border:1px solid var(--line);border-radius:14px;padding:12px 15px;margin:16px 0 12px;background:#fffefa}
 .funds .pair{padding:4px 0}
 .funds .pair span{color:var(--muted)}
@@ -645,23 +626,7 @@ footer .mail{color:var(--ink);font-weight:500;text-decoration:underline;text-und
 `],
   "/icon.svg":["image/svg+xml", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="#e4774a"><path d="M32 31c-9.5 0-17.5 7.4-17.5 15.6 0 6.2 4.9 9.9 10.6 9.9 3 0 4.9-1.6 6.9-1.6s3.9 1.6 6.9 1.6c5.7 0 10.6-3.7 10.6-9.9C49.5 38.4 41.5 31 32 31Z"/><ellipse cx="11.5" cy="29.5" rx="5.6" ry="7.4" transform="rotate(-24 11.5 29.5)"/><ellipse cx="23.8" cy="16" rx="6.2" ry="8.4" transform="rotate(-8 23.8 16)"/><ellipse cx="40.2" cy="16" rx="6.2" ry="8.4" transform="rotate(8 40.2 16)"/><ellipse cx="52.5" cy="29.5" rx="5.6" ry="7.4" transform="rotate(24 52.5 29.5)"/></g></svg>`],
   "/app.js":["text/javascript", `const companies={claude:{label:'Claude',site:'https://claude.com/pricing',vendor:'Anthropic'}};
-let plans=[
- ['cp','claude','Claude Pro',20,'Для текстов, аналитики и кода','Проекты и документы','Claude Code','Расширенный доступ к моделям Claude'],
-
-
- ['cm','claude','Claude Max',100,'Для ежедневной работы над крупными проектами','Пятичасовой лимит в 5 раз выше Pro','Недельный лимит в 5 раз выше Pro','Включает возможности Pro'],
-
-
- ['cu','claude','Claude Ultra',200,'Для интенсивной работы с кодом','Недельный лимит в 10 раз выше Pro','Включает Claude Code','Условия лимитов зависят от верификации'],
-
-
- ['ts','claude','Claude Team Standard',25,'Для совместной работы команды','От 2 до 150 участников','Общее управление оплатой','Единый вход (SSO)'],
-
-
- ['tp','claude','Claude Team Premium',125,'Для команд с высокой нагрузкой','От 2 до 150 участников','Лимит в 5 раз выше Standard','Общее управление оплатой и SSO'],
-
-].map(([id,brand,name,price,note,...features])=>({id,brand,name,price,note,features,min:id[0]==='t'?2:1,max:id[0]==='t'?150:1}));
-
+let plans=[],sections=[];
 const $=q=>document.querySelector(q), $$=q=>Array.from(document.querySelectorAll(q));
 const paths={chat:'M4 5h16v11H9l-5 4V5Zm4 4.5h8M8 13h5',manage:'M4 3h7v8H4zM15 3h5v5h-5zM4 15h7v6H4zM15 12h5v9h-5z',heart:'M20.9 5.6a5.6 5.6 0 0 0-7.9 0l-1 1-1-1a5.6 5.6 0 0 0-7.9 7.9L12 22l8.9-8.5a5.6 5.6 0 0 0 0-7.9Z',bag:'M4 7h16l1.2 12.5a2 2 0 0 1-2 2.2H4.8a2 2 0 0 1-2-2.2L4 7Zm4 2V6a4 4 0 1 1 8 0v3',user:'M19.5 21v-1a5.5 5.5 0 0 0-5.5-5.5h-4A5.5 5.5 0 0 0 4.5 20v1M16.2 7a4.2 4.2 0 1 1-8.4 0a4.2 4.2 0 1 1 8.4 0Z',search:'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0ZM16 16l5.5 5.5',menu:'M3 6h18M3 12h18M3 18h18',grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',compare:'M3 5.5h6.5v13H3Zm11.5-3H21v19h-6.5Z',sort:'M4 7h9m4 0h3m-16 10h3m4 0h9M17 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM11 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z',x:'M5 5l14 14M5 19 19 5',tick:'M4 12l5 5L20 6',down:'M6 9l6 6 6-6',plus:'M4 12h16M12 4v16',trash:'M3 6h18M5.5 6l1 15h11l1-15M9 6V3h6v3m-5 5v6m4-6v6',card:'M3 5h18v14H3zM3 10h18M7 15h3',qr:'M3 3h7v7H3Zm11 0h7v7h-7zM3 14h7v7H3Zm11 0v3h3v4m4-7v3m0 4v.1',receipt:'M5 3l2 1.5L9 3l3 1.5L15 3l2 1.5L19 3v18l-3-1.5-4 1.5-4-1.5L5 21V3Zm4 6h6m-6 5h4'};
 const ic=k=>\`<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="\${paths[k]}"/></svg>\`;
@@ -672,16 +637,20 @@ function logo(b){
  const svg=\`<path fill="#cf603f" d="M8.66 31.52l9.45-5.32.16-.46-.16-.26h-.46L16.07 25l-5.39-.7-5.15-.92-4.97-.85L0 21.82l.05-1.56.85-.92 1.24.07 3.32.25 4.98.35 3.6.27 5.34.55h.84l.13-.34-.28-.2-.23-.18-5.15-3.49-5.57-3.69-2.92-2.12-.42-1.48.82-1.05 1.56.11.48.13 2.96 2.21 4.78 3.51 2.56 1.85 3.81 2.83.33-.23.05-.22-.17-.38-1.91-3.46-2.06-4.13-1.44-3.23-.43-1.54-.1-1.55 1.7-.98 1.71.43.85 1.97 1.29 3.7 2.02 5.04.45 1.5.72 1.4.53-.1.09-.44.21-2.43.41-5.09.34-4.84.05-1.37.66-1.64L29.84 0l1.25.71.48 1.39-.26.9-.58 4.66-.94 5.78-.61 3.87.35.09.39-.39 1.56-2.06 2.58-3.37 3.84-4.86 1.78-1.9 1.52.09 1.2 1.66-.55 1.72-1.39 1.77-2.73 3.54-3.79 4.94-.3.8.33.29.55-.25 3.64-1.55 3.59-1.49 3.14-1.05 1.85-.11 1.02 1.34-.18 1.63-2.25 1.56-3.95 1.54-5.24 2.16-.28.26.14.32 2.6.52 3.37.61 2.81.71 1.73.73.36 1.52-.69 1.35-1.27.26-2.33-.5-3.74-.94-4.67-1.3-.51.09.02.42 2.09 2.33 3.84 4.65 2.32 3.1.12 1.59-1.16 1.18-1.81-.35-2.09-2.24-3.43-4.71-2.2-2.74-.34.14.04.46.98 4.98.82 5.33.33 2.85-.73 1.62-1.83.33-1.22-1.02-.57-2.84-.68-4.5-.84-5.13-.27-.87-.42.04-.38.81-1.93 5.3-1.93 4.92-1.65 3.07-1.82.71-1.59-1.04-.33-1.64 1.71-3.34 2.45-5.32 1.56-3.97-.26-.3-.58.27-3.13 3.73-3.94 4.65-3.01 3.19-2.12.28-1.3-1.47.55-1.8 2.92-3.1 3.65-3.94 2.75-3.52-.19-.35-.46.07-5.45 3.22-4.86 2.8-2.54 1.34-1.79-.32-1.07-1.56.54-1.61Z"/>\`;
  return \`<svg aria-hidden="true" class="mark" viewBox="0 0 48 48">\${svg}</svg>\`
 }
+// A product shows its own picture, the Claude mark, or the shop's paw.
+const paw='<svg aria-hidden="true" class="mark" viewBox="0 0 64 64"><g fill="#e4774a"><path d="M32 31c-9.5 0-17.5 7.4-17.5 15.6 0 6.2 4.9 9.9 10.6 9.9 3 0 4.9-1.6 6.9-1.6s3.9 1.6 6.9 1.6c5.7 0 10.6-3.7 10.6-9.9C49.5 38.4 41.5 31 32 31Z"/><ellipse cx="11.5" cy="29.5" rx="5.6" ry="7.4" transform="rotate(-24 11.5 29.5)"/><ellipse cx="23.8" cy="16" rx="6.2" ry="8.4" transform="rotate(-8 23.8 16)"/><ellipse cx="40.2" cy="16" rx="6.2" ry="8.4" transform="rotate(8 40.2 16)"/><ellipse cx="52.5" cy="29.5" rx="5.6" ry="7.4" transform="rotate(24 52.5 29.5)"/></g></svg>';
+const mark=p=>p?.image?\`<img class="mark pic" src="\${esc(p.image)}" alt="">\`:p?.brand==='claude'?logo():paw;
+const term=p=>p.period==='once'?'Разовая покупка':'1 месяц';
 const waves=b=>\`<svg class="waves" viewBox="0 0 240 127" fill="none" stroke="currentColor" stroke-width=".92" aria-hidden="true">\${Array.from({length:25},(_,i)=>\`<path d="\${b==='cp'||b==='ts'?\`M\${10+i*5} -4Q\${13+i*5} \${48+i} \${95+i*2} \${40-i*.8}T250 \${124-i*4}\`:b==='cm'||b==='tp'?\`M\${18+i*6} -4C\${72+i*3} \${87-i*.9} \${163+i*1.6} \${0-i*2.8} 250 \${121-i*3.1}\`:\`M\${40+i*3} -5C\${114+i*5.2} \${87-i*2} \${120+i*4} \${-42+i*.75} 253 \${111-i*4.4}\`}"/>\`).join('')}</svg>\`;
 const d=$('#modal'), box=$('#panel'), show=(v,c)=>c==='RUB'?v.toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽':(c==='EUR'?'€':'$')+v.toLocaleString('ru-RU',{minimumFractionDigits:v%1?2:0,maximumFractionDigits:2}), cur=()=>chosen&&fx.rates[chosen]?chosen:fx.currency, unit=(n,c=cur())=>{const cents=Math.round(n*100);return (c==='RUB'?Math.round(cents*fx.rates.RUB/100)*100:c==='EUR'?Math.round(cents*fx.rates.EUR):cents)/100}, fmt=(n,q=1)=>show(Math.round(unit(n)*100)*q/100,cur()), shownSum=arr=>arr.reduce((s,j)=>s+Math.round(unit(get(j.id).price)*100)*j.qty,0)/100, esc=s=>String(s).replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c])), get=id=>plans.find(p=>p.id===id), sum=arr=>arr.reduce((s,j)=>s+Math.round(get(j.id).price*100)*j.qty,0)/100;
 let fx={currency:'USD',rates:{USD:1}},chosen='',chat={messages:[],unread:0},idle=0,awaited=0,extend=null;
 try{chosen=localStorage.getItem('murr-currency')||''}catch{}
-let me=null,branch='all',sort=0,expanded=false,mode='',itemId='',duo=['cp','cm'],pay='sbp',working=false,pending='',fbusy=false,toastTimer,ref=null;
+let me=null,branch='all',sort=0,expanded=false,mode='',itemId='',duo=[],pay='sbp',working=false,pending='',fbusy=false,toastTimer,ref=null;
 let cart=[];
 const textsort=['По умолчанию','Сначала дешевле','Сначала дороже'];
 async function api(url,data){const res=await fetch('/api/'+url,{method:data?(url==='favorites'?'PUT':'POST'):'GET',headers:data?{'Content-Type':'application/json'}:{},body:data?JSON.stringify(data):undefined,cache:'no-store'});if(res.status===401){location.replace('/login?next=shop');throw Error('Войдите в Murr ещё раз.')} let info;try{info=await res.json()}catch{throw Error('Кабинет временно недоступен. Обновите страницу.')}if(!res.ok)throw Object.assign(Error(info.error||'Повторите попытку.'),{status:res.status});
- const prev=JSON.stringify([plans,fx.rates,cur()]);me=info;if(info.fx)fx=info.fx;
- if(info.plans){plans=info.plans.filter(p=>p.available!==false);cart=cart.filter(it=>get(it.id));if(prev!==JSON.stringify([plans,fx.rates,cur()]))catalog()}
+ const prev=JSON.stringify([plans,sections,fx.rates,cur()]);me=info;if(info.fx)fx=info.fx;sections=info.sections||[];
+ if(info.plans){plans=info.plans.filter(p=>p.available!==false);cart=cart.filter(it=>get(it.id)).map(it=>({id:it.id,qty:Math.min(get(it.id).max,Math.max(get(it.id).min,it.qty))}));if(prev!==JSON.stringify([plans,sections,fx.rates,cur()]))catalog()}
  currencies();helpBadge(info.unread||0);
  $('#manage').hidden=!info.admin;$('#ownerout').hidden=!info.admin;return info}
 async function ask(url,data){const res=await fetch('/api/'+url,{method:data?'POST':'GET',headers:data?{'Content-Type':'application/json'}:{},body:data?JSON.stringify(data):undefined,cache:'no-store'});let info;try{info=await res.json()}catch{throw Error('Сервис временно недоступен. Обновите страницу.')}if(!res.ok)throw Object.assign(Error(info.error||'Повторите попытку.'),{status:res.status});return info}
@@ -694,21 +663,24 @@ function state(){
  for(const [el,n] of [[$('#nbag'),cart.length],[$('#nfav'),me?.favorites?.filter(get).length||0]]){el.hidden=n===0;el.textContent=n}
 }
 const param=(key,id)=>\`data-a="\${key}" data-id="\${esc(id)}"\`;
-function like(id){const active=me?.favorites.includes(id)||false;return \`<button class="round like" \${param('like',id)} aria-pressed="\${active}" aria-label="\${active?'Убрать из избранного':'В избранное'} · \${get(id).name}">\${ic('heart')}</button>\`}
-function ad(p,small=false){const inside=cart.some(it=>it.id===p.id);return \`<button class="btn \${inside?'incart ':''}\${small?'':'dark full'}" \${param('add',p.id)} aria-label="\${inside?'В корзине':'В корзину'} · \${p.name}">\${inside?ic('tick'):small?'':ic('bag')}\${inside?'В корзине':'В корзину'}</button>\`}
-const price=p=>\`<div class="price">\${fmt(p.price)}<small>\${p.min===2?'за место':'/ мес.'}</small></div>\`;
-const details=p=>\`<ul class="features">\${p.features.map(x=>\`<li>\${ic('tick')}\${x}</li>\`).join('')}</ul>\`;
+function like(id){const active=me?.favorites.includes(id)||false;return \`<button class="round like" \${param('like',id)} aria-pressed="\${active}" aria-label="\${active?'Убрать из избранного':'В избранное'} · \${esc(get(id).name)}">\${ic('heart')}</button>\`}
+function ad(p,small=false){const inside=cart.some(it=>it.id===p.id);return \`<button class="btn \${inside?'incart ':''}\${small?'':'dark full'}" \${param('add',p.id)} aria-label="\${inside?'В корзине':'В корзину'} · \${esc(p.name)}">\${inside?ic('tick'):small?'':ic('bag')}\${inside?'В корзине':'В корзину'}</button>\`}
+const price=p=>\`<div class="price">\${fmt(p.price)}<small>\${p.period==='once'?(p.max>1?'за штуку':''):p.max>1?'за место':'/ мес.'}</small></div>\`;
+const details=p=>\`\${p.features.length?\`<ul class="features">\${p.features.map(x=>\`<li>\${ic('tick')}\${esc(x)}</li>\`).join('')}</ul>\`:''}\`;
 const empty=(icon,title,sub,button='К каталогу',action='back')=>\`<section class="empty">\${ic(icon)}<h3>\${title}</h3><span>\${sub}</span><button class="btn outline" data-a="\${action}">\${button}</button></section>\`;
 function catalog(){
  const q=$('#query').value.trim().toLowerCase();
- $('.filters').innerHTML=Object.entries({all:{label:'Все'},individual:{label:'Для себя'},team:{label:'Для команды'}}).map(([key,v])=>\`<button \${param('filter',key)} class="\${key===branch?'active':''}" aria-pressed="\${key===branch}">\${v.label}</button>\`).join('');
- let data=plans.filter(p=>(branch==='all'||(p.min>1?'team':'individual')===branch)&&[p.name,p.note,companies[p.brand].label,companies[p.brand].vendor,...p.features].join(' ').toLowerCase().includes(q));
+ const shown=sections.filter(c=>plans.some(p=>p.section===c.id));
+ if(branch!=='all'&&!shown.some(c=>c.id===branch))branch='all';
+ $('.filters').innerHTML=shown.length?[{id:'all',name:'Все'},...shown].map(c=>\`<button \${param('filter',c.id)} class="\${c.id===branch?'active':''}" aria-pressed="\${c.id===branch}">\${esc(c.name)}</button>\`).join(''):'';
+ $('#catalog h2').textContent=plans.length&&plans.every(p=>p.brand==='claude')?'Тарифы Claude':'Каталог';
+ let data=plans.filter(p=>(branch==='all'||p.section===branch)&&[p.name,p.note,p.body,companies[p.brand]?.label||'',companies[p.brand]?.vendor||'',...p.features].join(' ').toLowerCase().includes(q));
  if(sort)data.sort((a,b)=>(a.price-b.price)*(sort===1?1:-1));
- $('#cards').innerHTML=data.slice(0,expanded||q?99:6).map((p,i)=>\`<article class="card \${p.brand} \${p.id}" style="--delay:\${Math.min(.24,i*.05)}s">\${waves(p.id)}\${logo(p.brand)}\${like(p.id)}<h3><button \${param('detail',p.id)}>\${p.name}</button></h3><p>\${p.note}</p><div class="foot">\${price(p)}\${ad(p,true)}</div></article>\`).join('')||empty('search','Тарифов не нашлось','Попробуйте другое название или снимите фильтры.','Сбросить фильтры','reset');
- if(!plans.length)$('#cards').innerHTML=empty('bag','Тарифы временно скрыты','Проверьте доступность позже.','Обновить','reload');
+ $('#cards').innerHTML=data.slice(0,expanded||q?99:6).map((p,i)=>\`<article class="card \${esc(p.id)}" style="--delay:\${Math.min(.24,i*.05)}s">\${p.image?\`<img class="cover" src="\${esc(p.image)}" alt="" loading="lazy">\`:waves(p.id)+mark(p)}\${like(p.id)}<h3><button \${param('detail',p.id)}>\${esc(p.name)}</button></h3><p>\${esc(p.note)}</p><div class="foot">\${price(p)}\${ad(p,true)}</div></article>\`).join('')||empty('search','Ничего не нашлось','Попробуйте другое название или снимите фильтры.','Сбросить фильтры','reset');
+ if(!plans.length)$('#cards').innerHTML=empty('bag','В каталоге пока пусто','Загляните позже.','Обновить','reload');
  $('[data-a="compare"]').hidden=plans.length<2;
  $('.extra').hidden=data.length<=6||!!q;
- $('#more').innerHTML=(expanded?'Свернуть':'Все тарифы ('+data.length+')')+ic('down');
+ $('#more').innerHTML=(expanded?'Свернуть':'Показать все ('+data.length+')')+ic('down');
  $('#sortbtn').classList.toggle('on',sort>0);$('#sortmenu').innerHTML=textsort.map((v,i)=>\`<button \${param('order',i)}>\${v}\${sort===i?ic('tick'):''}</button>\`).join('');
 }
 function refresh(){state();$$('.card').forEach(el=>{const p=get(el.querySelector('h3 button').dataset.id);el.querySelector('.like').outerHTML=like(p.id);el.querySelector('.foot button').outerHTML=ad(p,true)})}
@@ -721,16 +693,20 @@ function panel(which,title,html,size=''){
  if(!d.open)d.showModal();
  d.scrollTop=same?top:0;
 }
-function detail(id){const p=get(id);if(!p){if(d.open)d.close();return notify('Тариф уже недоступен')}itemId=id;panel('detail',p.name,\`<div class="pair">\${logo(p.brand)}\${like(p.id)}</div><p class="text">\${p.note}</p><div class="pair pricebox">\${price(p)}<small>\${p.min>1?'В месяц, от двух мест':'Один месяц'}</small></div>\${details(p)}\${link(companies[p.brand].site,'Перейти к тарифам Claude','btn accent full')}\${ad(p)}<button class="btn full" \${plans.length<2?'hidden':''} \${param('vs',p.id)}>\${ic('compare')}Сравнить с другим тарифом</button><p class="hint">Покупку оформляет \${companies[p.brand].vendor}. Цена на сайте Anthropic может отличаться. В корзине Murr можно проверить оформление без списания денег.</p>\`)}
-function comparison(){
- if(plans.length<2)return notify('Для сравнения нужны два открытых тарифа.');
- if(!get(duo[0])||!get(duo[1]))duo=plans.slice(0,2).map(p=>p.id);
- let html=duo.map((id,i)=>{const p=get(id);return \`<section>\${logo(p.brand)}<div class="selectBox"><select aria-label="Тариф \${i+1}" data-side="\${i}">\${plans.map(v=>\`<option value="\${v.id}" \${v.id===id?'selected':''} \${v.id===duo[1-i]?'disabled':''}>\${v.name}</option>\`).join('')}</select>\${ic('down')}</div>\${price(p)}<p class="hint">\${p.note}</p>\${details(p)}<button class="btn dark" \${param('detail',p.id)}>Подробнее</button></section>\`}).join('');
- panel('compare','Сравнение тарифов',\`<p class="hint" style="margin-bottom:20px">Выберите по тарифу в каждом столбце. Цены указаны за месяц.</p><div class="compare-grid">\${html}</div>\`,'big')
+function detail(id){
+ const p=get(id);if(!p){if(d.open)d.close();return notify('Этот товар больше недоступен')}
+ itemId=id;const maker=companies[p.brand];
+ panel('detail',esc(p.name),\`\${p.image?\`<img class="cover big" src="\${esc(p.image)}" alt="">\`:''}<div class="pair">\${p.image?'<span></span>':mark(p)}\${like(p.id)}</div>\${p.note?\`<p class="text">\${esc(p.note)}</p>\`:''}<div class="pair pricebox">\${price(p)}<small>\${p.period==='once'?'Разовая покупка':p.max>1?'В месяц'+(p.min>1?', от '+p.min+' мест':', за место'):'Один месяц'}</small></div>\${p.body?\`<p class="text long">\${esc(p.body)}</p>\`:''}\${details(p)}\${ad(p)}\${maker?link(maker.site,'Тарифы на сайте '+maker.label,'btn outline full'):''}<button class="btn full" \${plans.length<2?'hidden':''} \${param('vs',p.id)}>\${ic('compare')}Сравнить с другим</button><p class="hint">Заказ оплачивается с баланса аккаунта Murr.\${maker?' Цена на сайте '+maker.vendor+' может отличаться.':''}</p>\`)
 }
-function rows(edit){return cart.map(it=>{const p=get(it.id);return \`<div class="row">\${logo(p.brand)}<div class="sp"><b>\${p.name}</b><small>\${p.min>1?it.qty+' × '+fmt(p.price):'1 месяц'}</small>\${edit&&p.min>1?\`<div class="qty"><button \${param('minus',p.id)} \${it.qty<=p.min?'disabled':''} aria-label="Убрать место">−</button><span>\${it.qty}</span><button aria-label="Добавить место" \${param('plus',p.id)} \${it.qty>=p.max?'disabled':''}>+</button></div>\`:''}</div><strong>\${fmt(p.price,it.qty)}</strong>\${edit?\`<button class="round" \${param('remove',p.id)} aria-label="Удалить \${p.name}">\${ic('trash')}</button>\`:''}</div>\`}).join('')+\`<div class="total">За месяц<b>\${show(shownSum(cart),cur())}</b></div>\`}
+function comparison(){
+ if(plans.length<2)return notify('Для сравнения нужны два товара.');
+ if(!get(duo[0])||!get(duo[1]))duo=plans.slice(0,2).map(p=>p.id);
+ let html=duo.map((id,i)=>{const p=get(id);return \`<section>\${mark(p)}<div class="selectBox"><select aria-label="Тариф \${i+1}" data-side="\${i}">\${plans.map(v=>\`<option value="\${v.id}" \${v.id===id?'selected':''} \${v.id===duo[1-i]?'disabled':''}>\${esc(v.name)}</option>\`).join('')}</select>\${ic('down')}</div>\${price(p)}<p class="hint">\${esc(p.note)}</p>\${details(p)}<button class="btn dark" \${param('detail',p.id)}>Подробнее</button></section>\`}).join('');
+ panel('compare','Сравнение',\`<p class="hint" style="margin-bottom:20px">Выберите по товару в каждом столбце.</p><div class="compare-grid">\${html}</div>\`,'big')
+}
+function rows(edit){return cart.map(it=>{const p=get(it.id);return \`<div class="row">\${mark(p)}<div class="sp"><b>\${esc(p.name)}</b><small>\${p.max>1?it.qty+' × '+fmt(p.price):term(p)}</small>\${edit&&p.max>1?\`<div class="qty"><button \${param('minus',p.id)} \${it.qty<=p.min?'disabled':''} aria-label="Уменьшить количество">−</button><span>\${it.qty}</span><button aria-label="Увеличить количество" \${param('plus',p.id)} \${it.qty>=p.max?'disabled':''}>+</button></div>\`:''}</div><strong>\${fmt(p.price,it.qty)}</strong>\${edit?\`<button class="round" \${param('remove',p.id)} aria-label="Удалить \${esc(p.name)}">\${ic('trash')}</button>\`:''}</div>\`}).join('')+\`<div class="total">\${cart.every(it=>get(it.id).period==='month')?'За месяц':'Итого'}<b>\${show(shownSum(cart),cur())}</b></div>\`}
 function bag(){
- panel('cart','Корзина',cart.length?rows(true)+\`<p class="note">Заказ оплачивается с баланса аккаунта.</p><button class="btn accent full" data-a="checkout">К оформлению</button><button class="btn full" data-a="close">Продолжить выбор</button><h3>Купить на сайте Claude</h3>\${[...new Set(cart.map(i=>get(i.id).brand))].map(k=>link(companies[k].site,companies[k].label,'btn outline full')).join('')}\`:empty('bag','Корзина пока пуста','Добавьте подписку, чтобы рассчитать сумму за месяц.'),'side');
+ panel('cart','Корзина',cart.length?rows(true)+\`<p class="note">Заказ оплачивается с баланса аккаунта.</p><button class="btn accent full" data-a="checkout">К оформлению</button><button class="btn full" data-a="close">Продолжить выбор</button>\${[...new Set(cart.map(i=>get(i.id).brand))].filter(k=>companies[k]).map(k=>link(companies[k].site,'Тарифы на сайте '+companies[k].label,'btn outline full')).join('')}\`:empty('bag','Корзина пока пуста','Добавьте подписку, чтобы рассчитать сумму за месяц.'),'side');
 }
 const usdt=n=>n.toLocaleString('ru-RU',{minimumFractionDigits:n%1?2:0,maximumFractionDigits:2})+' USDT';
 const cents=n=>Math.round(n*100);
@@ -750,11 +726,11 @@ function checkout(){
 // Renewal: the same plans at today's prices, paid from the balance and linked to the order they continue.
 function renew(id){
  const o=me.orders.find(x=>x.id===id);if(!o)return;
- const items=o.items.filter(it=>get(it.id)).map(it=>({id:it.id,qty:it.qty}));
- if(!items.length)return notify('Этот тариф больше недоступен.');
+ const items=o.items.filter(it=>get(it.id)?.period==='month').map(it=>({id:it.id,qty:Math.min(get(it.id).max,Math.max(get(it.id).min,it.qty))}));
+ if(!items.length)return notify('Этот товар больше недоступен.');
  const total=sum(items),enough=cents(me.balance)>=cents(total);
  extend={id,items};pending='';
- panel('renew','Продление подписки',items.map(it=>{const p=get(it.id);return \`<div class="row">\${logo(p.brand)}<div class="sp"><b>\${p.name}</b><small>\${p.min>1?it.qty+' × '+fmt(p.price):'1 месяц'}</small></div><strong>\${fmt(p.price,it.qty)}</strong></div>\`}).join('')+funds(total)+(enough?\`<button class="btn accent full" data-a="renewgo">Продлить за \${usdt(total)}</button>\${legal}\`:'')+\`<button class="btn full" data-a="user">К заказам</button>\`,'side')
+ panel('renew','Продление подписки',items.map(it=>{const p=get(it.id);return \`<div class="row">\${mark(p)}<div class="sp"><b>\${esc(p.name)}</b><small>\${p.max>1?it.qty+' × '+fmt(p.price):term(p)}</small></div><strong>\${fmt(p.price,it.qty)}</strong></div>\`}).join('')+funds(total)+(enough?\`<button class="btn accent full" data-a="renewgo">Продлить за \${usdt(total)}</button>\${legal}\`:'')+\`<button class="btn full" data-a="user">К заказам</button>\`,'side')
 }
 function noauth(){panel('err','Кабинет',empty('user','Нет связи с кабинетом','Проверьте соединение и повторите вход.','Обновить','retry'),'side')}
 const statusName={new:'Новая заявка',working:'В работе',issued:'Выдано',cancelled:'Отменено'};
@@ -778,7 +754,7 @@ function account(view='user'){
  if(!me)return noauth();
  const acc=me.account,who=acc?acc.name||acc.login:me.admin?'Администратор':'Гость';
  const tab=\`\${me.admin?'<a class="btn outline manage-link" href="/admin">'+ic('manage')+'Управление магазином</a>':''}<div class="row" style="padding-top:2px">\${ic('user')}<div class="sp"><b>\${esc(who)}</b><small>\${acc?'Логин '+esc(acc.login):me.admin?'Владелец магазина':'Без аккаунта'}</small></div>\${acc?\`<button class="wallet" data-a="profile" aria-label="Баланс">\${usdt(me.balance)}</button>\`:''}</div><div class="tabs"><button class="\${view==='user'?'active':''}" data-a="user">Заказы · \${me.orders.length}</button><button class="\${view==='saved'?'active':''}" data-a="saved">Избранное · \${me.favorites.filter(get).length}</button><button class="\${view==='profile'?'active':''}" data-a="profile">Профиль</button></div>\`;
- const entries=view==='profile'?profile():view==='saved'?me.favorites.map(id=>get(id)).filter(Boolean).map(p=>\`<div class="row">\${logo(p.brand)}<button class="sp" style="text-align:left" \${param('detail',p.id)}><b>\${p.name}</b><small>\${fmt(p.price)} в месяц</small></button>\${like(p.id)}</div>\`).join('')||empty('heart','Список пока пуст','Сохраняйте тарифы сердечком на карточке.'):(!acc&&!me.admin&&me.orders.length?\`<div class="note">Заказы привязаны к этому браузеру. <button class="plainlink" data-a="profile">Создайте аккаунт</button>, чтобы видеть их с любого устройства.</div>\`:'')+me.orders.map(o=>\`<article class="order"><div class="pair"><b>№ \${num(o)}</b><span class="pill \${o.status}">\${statusName[o.status]}</span></div><small>\${new Date(o.created).toLocaleDateString('ru-RU')} · \${o.paid?'Оплачено с баланса':'Без списания'}\${o.renews?' · Продление':''}</small>\${o.items.map(it=>\`<div class="row">\${logo(get(it.id)?.brand)}<div class="sp">\${esc(it.name)}\${it.qty>1?' × '+it.qty:''}</div><b>\${paid(o,it)}</b></div>\`).join('')}\${steps(o)}\${o.message?\`<div class="delivery"><strong>Сообщение магазина</strong><p>\${esc(o.message)}</p></div>\`:''}<div class="pair"><b>\${show(o.shown??o.total,o.currency||'USD')}</b><span class="order-actions"><button class="btn outline" \${param('receipt',o.id)}>Чек</button>\${(o.status==='new'||o.status==='working')?\`<button class="btn outline" \${param('cancel',o.id)}>Отменить</button>\`:o.items.some(z=>get(z.id))?(o.status==='issued'&&me.account?\`<button class="btn outline" \${param('renew',o.id)}>Продлить</button>\`:\`<button class="btn outline" \${param('repeat',o.id)}>В корзину</button>\`):''}</span></div></article>\`).join('')||empty('receipt','Заказов пока нет','Здесь появятся тестовые заказы из корзины Murr.');
+ const entries=view==='profile'?profile():view==='saved'?me.favorites.map(id=>get(id)).filter(Boolean).map(p=>\`<div class="row">\${mark(p)}<button class="sp" style="text-align:left" \${param('detail',p.id)}><b>\${esc(p.name)}</b><small>\${fmt(p.price)}\${p.period==='once'?'':' в месяц'}</small></button>\${like(p.id)}</div>\`).join('')||empty('heart','Список пока пуст','Сохраняйте товары сердечком на карточке.'):(!acc&&!me.admin&&me.orders.length?\`<div class="note">Заказы привязаны к этому браузеру. <button class="plainlink" data-a="profile">Создайте аккаунт</button>, чтобы видеть их с любого устройства.</div>\`:'')+me.orders.map(o=>\`<article class="order"><div class="pair"><b>№ \${num(o)}</b><span class="pill \${o.status}">\${statusName[o.status]}</span></div><small>\${new Date(o.created).toLocaleDateString('ru-RU')} · \${o.paid?'Оплачено с баланса':'Без списания'}\${o.renews?' · Продление':''}</small>\${o.items.map(it=>\`<div class="row">\${mark(get(it.id))}<div class="sp">\${esc(it.name)}\${it.qty>1?' × '+it.qty:''}</div><b>\${paid(o,it)}</b></div>\`).join('')}\${steps(o)}\${o.message?\`<div class="delivery"><strong>Сообщение магазина</strong><p>\${esc(o.message)}</p></div>\`:''}<div class="pair"><b>\${show(o.shown??o.total,o.currency||'USD')}</b><span class="order-actions"><button class="btn outline" \${param('receipt',o.id)}>Чек</button>\${(o.status==='new'||o.status==='working')?\`<button class="btn outline" \${param('cancel',o.id)}>Отменить</button>\`:o.items.some(z=>get(z.id))?(o.status==='issued'&&me.account&&o.items.some(z=>get(z.id)?.period==='month')?\`<button class="btn outline" \${param('renew',o.id)}>Продлить</button>\`:\`<button class="btn outline" \${param('repeat',o.id)}>В корзину</button>\`):''}</span></div></article>\`).join('')||empty('receipt','Заказов пока нет','Здесь появятся тестовые заказы из корзины Murr.');
  panel(view,'Личный кабинет',tab+entries,'side')
 }
 function receipt(id){
@@ -841,7 +817,7 @@ async function run(btn){
   const fav=me.favorites.includes(id);if(!fav)burst(btn);
   try{await api('favorites',{favorites:fav?me.favorites.filter(k=>k!==id):[...me.favorites,id]});refresh();if(d.open&&mode==='saved')account('saved');else if(d.open&&mode==='detail')detail(itemId);else notify(fav?'Удалено из избранного':'Сохранено в избранном')}finally{fbusy=false}break
  }
- case 'add':await initial;if(!get(id))return notify('Тариф уже недоступен');if(!cart.some(i=>i.id===id)){cart.push({id,qty:get(id).min});pending=''}animateBag();refresh();bag();break;
+ case 'add':await initial;if(!get(id))return notify('Этот товар больше недоступен');if(!cart.some(i=>i.id===id)){cart.push({id,qty:get(id).min});pending=''}animateBag();refresh();bag();break;
  case 'cart':await initial;bag();break;
  case 'remove':cart=cart.filter(it=>it.id!==id);change();break;
  case 'plus':case 'minus':{let it=cart.find(x=>x.id===id);it.qty=Math.min(get(id).max,Math.max(get(id).min,it.qty+(a==='plus'?1:-1)));change();break}
@@ -855,7 +831,7 @@ async function run(btn){
   finally{actionsBusy(false)}break
  }
  case 'cancel':actionsBusy(true);try{await api('cancel',{id});account()}finally{actionsBusy(false)}break;
- case 'repeat':{const o=me.orders.find(o=>o.id===id);for(const q of o.items){if(get(q.id)&&!cart.find(i=>i.id===q.id))cart.push({id:q.id,qty:q.qty})}change();break}
+ case 'repeat':{const o=me.orders.find(o=>o.id===id);for(const q of o.items){if(get(q.id)&&!cart.find(i=>i.id===q.id))cart.push({id:q.id,qty:Math.min(get(q.id).max,Math.max(get(q.id).min,q.qty))})}change();break}
 
  case 'renew':await api('me');renew(id);break;
  case 'renewgo':{
@@ -911,7 +887,7 @@ if(matchMedia('(pointer:fine) and (prefers-reduced-motion:no-preference)').match
  scene.addEventListener('click',()=>{$('.paw').animate([{transform:'rotate(0)'},{transform:'rotate(12deg)'},{transform:'rotate(0)'}],{duration:480});$('.spark>g').animate([{transform:'rotate(0)'},{transform:'rotate(200deg)'}],{duration:760,easing:'ease-out'})})
 }
 async function loadMe(){await api('me');try{let stored=JSON.parse(sessionStorage.getItem(storageKey())||'[]');if(Array.isArray(stored))cart=stored.filter(j=>{const p=get(j?.id);return p&&Number.isInteger(j.qty)&&j.qty>=p.min&&j.qty<=p.max}).map(j=>({id:j.id,qty:j.qty}))}catch{}refresh()}
-$('#cards').innerHTML='<p class="hint">Загружаем тарифы…</p>';
+$('#cards').innerHTML='<p class="hint">Загружаем каталог…</p>';
 const initial=loadMe().then(catalog).then(()=>{if(location.hash==='#orders')account()}).catch(()=>{me=null;$('#cards').innerHTML=empty('bag','Витрина временно недоступна','Проверьте соединение и обновите страницу.','Обновить','reload')});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!working&&me){api('me').then(()=>{refresh();if(d.open&&['user','saved'].includes(mode))account(mode);else if(d.open&&['cart','checkout'].includes(mode))bag()}).catch(()=>{})}});
 
@@ -945,7 +921,7 @@ if(!matchMedia('(prefers-reduced-motion: reduce)').matches){
 <aside><div class="as-head"><a href="/admin" class="brand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 46 44" width="40" height="38" aria-hidden="true"><path fill="#252421" d="M4 23 3 6Q3 2 7 5L16 11Q23 9 30 11L39 4Q43 1 43 7L42 23Q44 41 23 41Q2 41 4 23Z"/><g transform="rotate(-7 23 25)"><ellipse fill="#fff6e2" cx="16" cy="24" rx="5" ry="7"/><ellipse fill="#fff6e2" cx="30" cy="24" rx="5" ry="7"/><ellipse cx="17.4" cy="23" rx="2.4" ry="4.3"/><ellipse cx="31.4" cy="23" rx="2.4" ry="4.3"/><path fill="#e4774a" d="M20 30Q23 28 26 30L23 33Z"/></g><path fill="#d5633e" d="m22 0 1.8 4 4.2 1.4-4.2 1.3L22 11l-1.6-4.3-4.5-1.3L20.4 4Z"/></svg>Murr</a><a href="/" class="to-shop"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10v11h16V10M2 9l2-6h16l2 6a3.3 3.3 0 0 1-6.7 0 3.3 3.3 0 0 1-6.6 0A3.3 3.3 0 0 1 2 9Zm7 12v-6h6v6"/></svg>Витрина</a></div>
 <div class="side-label">Магазин</div>
 <nav id="menu"><a href="#orders"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13 6 4h12l3 9v7H3v-7Zm0 0h5l2 3h4l2-3h5"/></svg><span>Заявки</span><b id="newcount" hidden></b></a>
-<a href="#plans"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h10l9 9-10 10-9-9ZM10 8a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z"/></svg><span>Тарифы</span></a>
+<a href="#plans"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h10l9 9-10 10-9-9ZM10 8a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z"/></svg><span>Каталог</span></a>
 <a href="#analytics"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21V10h3v11zm7 0V3h3v18zm7 0v-7h3v7Z"/></svg><span>Сводка</span></a>
 <a href="#journal"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5v5h5m-5 0a9 9 0 1 1 1 7m8-10v6l3 2"/></svg><span>История</span></a>
 <a href="#support"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4V5Zm4 4.5h8M8 13h5"/></svg><span>Поддержка</span><b id="helpcount" hidden></b></a>
@@ -1025,6 +1001,29 @@ aside{background:#f0eee7;border-right:1px solid #e0ddd3;position:sticky;top:0;he
 #drawer .line-item{padding:10px 0;border-top:1px solid var(--thin)}
 #drawer .line-item>div{flex:1;min-width:0}
 .sheet.people .acts{display:flex;gap:6px;flex-wrap:wrap}
+.cat-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.cat-actions .btn{min-height:40px;padding:9px 16px;font-size:.9rem}
+.cat-actions [hidden]{display:none}
+#drawer .cat-actions .btn{margin:0}
+.cat-empty{padding:18px 0 24px}
+.sec-row{display:flex;align-items:center;gap:16px;border-top:1px solid var(--line);padding:16px 0}
+.mover{display:grid;gap:4px;flex:none}
+.nudge{width:30px;height:24px;border:1px solid var(--thin);border-radius:8px;background:#fff;display:grid;place-items:center;cursor:pointer}
+.nudge:before{content:'';width:7px;height:7px;border:solid var(--ink);border-width:0 1.6px 1.6px 0;transform:translateY(-2px) rotate(45deg)}
+.nudge.up:before{transform:translateY(2px) rotate(225deg)}
+.nudge:disabled{opacity:.3;cursor:default}
+.nudge:not(:disabled):hover{background:var(--soft)}
+.p-info .edit{font-size:.88rem;padding:4px 0 0;cursor:pointer}
+.p-info b{overflow-wrap:anywhere}
+#drawer .field>small{display:block;margin-top:5px}
+#drawer .field .pick{max-width:none}
+#drawer .field .pick select{width:100%}
+.pair-fields{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.shot{display:grid;place-items:center;aspect-ratio:16/9;border:1px dashed #d4d0c6;border-radius:14px;overflow:hidden;background:#fff;margin:6px 0 10px;text-align:center;color:var(--muted);font-size:.9rem}
+.shot span{padding:16px;font-weight:400}
+.shot img{width:100%;height:100%;object-fit:cover}
+@media(max-width:940px){#menu{overflow-x:auto;scrollbar-width:none;margin-inline:-4vw;padding-inline:4vw}#menu a{flex:none}}
+@media(max-width:670px){.price-row{position:relative}.price-row .mover{position:absolute;right:0;top:18px}.price-row .p-info{padding-right:44px}.sec-row{flex-wrap:wrap}.sec-row .p-info{flex:1 1 60%}}
 `],
   "/admin.js":["text/javascript", `'use strict';
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
@@ -1035,7 +1034,7 @@ const rate=(v,digits=2)=>v.toLocaleString('ru-RU',{minimumFractionDigits:digits,
 const stamp=t=>t?new Date(t).toLocaleString('ru-RU',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}):'Архив';
 const label={new:'Новая',working:'В работе',issued:'Выдано',cancelled:'Отменена'};
 const noun={new:'Новые',working:'В работе',issued:'Выдано',cancelled:'Отменены'};
-const views={orders:'Заявки',plans:'Тарифы',analytics:'Сводка',journal:'История',support:'Поддержка',users:'Покупатели'};
+const views={orders:'Заявки',plans:'Каталог',analytics:'Сводка',journal:'История',support:'Поддержка',users:'Покупатели'};
 const short=o=>'№ '+o.id.substring(0,8).toUpperCase();
 const iconPath={inbox:'M3 13 6 4h12l3 9v7H3v-7Zm0 0h5l2 3h4l2-3h5',shop:'M4 10v11h16V10M2 9l2-6h16l2 6a3.3 3.3 0 0 1-6.7 0 3.3 3.3 0 0 1-6.6 0A3.3 3.3 0 0 1 2 9Zm7 12v-6h6v6',stats:'M4 21V10h3v11zm7 0V3h3v18zm7 0v-7h3v7Z',time:'M3 5v5h5m-5 0a9 9 0 1 1 1 7m8-10v6l3 2',user:'M5 21a7 6 0 0 1 14 0M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z',plus:'M4 12h16M12 4v16',tag:'M3 3h10l9 9-10 10-9-9ZM10 8a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z',refresh:'M20 3v6h-6M4 21v-6h6M4 9a8.6 8.6 0 0 1 16-1M20 15a8.6 8.6 0 0 1-16 1',search:'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0ZM16 16l5.5 5.5',down:'M6 9l6 6 6-6',file:'M5 2h10l4 4v16H5ZM14 2v5h5M8 12h8M8 16h6',close:'M5 5l14 14M5 19 19 5',copy:'M8 8h13v13H8zM15 5V2H3v13h2',check:'M4 12l5 5 11-11',pen:'M4 16 17 3l4 4-13 13-5 1Z M14 6l4 4',package:'M3 7l9-5 9 5v10l-9 5-9-5ZM3 7l9 5 9-5M12 12v10m-5-17 9 5'};
 const ic=k=>\`<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="\${iconPath[k]}"/></svg>\`;
@@ -1073,7 +1072,7 @@ const button=(op,title,style='btn outline',other='')=>\`<button data-op="\${op}"
 const field=(name,id,v,limit,extra='')=>\`<label class="field"><span>\${name}</span><textarea rows="3" maxlength="\${limit}" id="\${id}">\${escapeHTML(v)}</textarea>\${extra}</label>\`;
 const actionBtn=(name,id,desc,icon)=>button(name,ic(icon),'round',\`data-id="\${id}" aria-label="\${desc}" title="\${desc}"\`);
 const root=$('#dash'),drawer=$('#drawer');
-let data={orders:[],plans:[]},view='orders',q='',status='all',plan='all',reverse=false,page=1,period=7,orderId='',saving=false,refreshing=false,ack='',toastHandle,newKey='',ready=false;
+let data={orders:[],plans:[],sections:[]},view='orders',q='',status='all',plan='all',reverse=false,page=1,period=7,orderId='',saving=false,refreshing=false,ack='',toastHandle,newKey='',ready=false;
 const planBy=id=>data.plans.find(p=>p.id===id),ticket=id=>data.orders.find(o=>o.id===id);
 const fmtItems=o=>o.items.map(i=>i.name+(i.qty>1?' × '+i.qty:'')).join(', ');
 const toast=t=>{const el=$('#ticker');el.textContent=t;clearTimeout(toastHandle);el.classList.add('show');toastHandle=setTimeout(()=>el.classList.remove('show'),3100)};
@@ -1132,10 +1131,83 @@ function renderRows(){
  $('#rows').innerHTML=block;$('.export').disabled=!list.length;$('.wipe').disabled=!list.length;
 }
 
+const paw='<svg aria-hidden="true" class="mark" viewBox="0 0 64 64"><g fill="#e4774a"><path d="M32 31c-9.5 0-17.5 7.4-17.5 15.6 0 6.2 4.9 9.9 10.6 9.9 3 0 4.9-1.6 6.9-1.6s3.9 1.6 6.9 1.6c5.7 0 10.6-3.7 10.6-9.9C49.5 38.4 41.5 31 32 31Z"/><ellipse cx="11.5" cy="29.5" rx="5.6" ry="7.4" transform="rotate(-24 11.5 29.5)"/><ellipse cx="23.8" cy="16" rx="6.2" ry="8.4" transform="rotate(-8 23.8 16)"/><ellipse cx="40.2" cy="16" rx="6.2" ry="8.4" transform="rotate(8 40.2 16)"/><ellipse cx="52.5" cy="29.5" rx="5.6" ry="7.4" transform="rotate(24 52.5 29.5)"/></g></svg>';
+const thumb=p=>p?.image?\`<img class="mark pic" src="\${escapeHTML(p.image)}" alt="">\`:p?.brand==='claude'?logo():paw;
+const sectionName=id=>data.sections.find(c=>c.id===id)?.name||'Без раздела';
+const terms=p=>sectionName(p.section)+' · '+(p.period==='once'?'разово':'за месяц')+(p.max>1?' · от '+p.min+' до '+p.max+' шт.':'');
+const mover=(kind,id,i,n,name)=>\`<span class="mover">\${button('up','','nudge up',\`type="button" data-kind="\${kind}" data-id="\${escapeHTML(id)}" \${i?'':'disabled'} aria-label="Поднять · \${name}" title="Поднять"\`)}\${button('down','','nudge',\`type="button" data-kind="\${kind}" data-id="\${escapeHTML(id)}" \${i<n-1?'':'disabled'} aria-label="Опустить · \${name}" title="Опустить"\`)}</span>\`;
 function prices(){
- root.innerHTML=\`<div class="box"><div class="box-title"><div><h2>Прайс на месяц</h2><p class="box-sub">Цены в USDT, это единая валюта расчёта. У Team цена указана за одно место.</p></div><a class="plainlink" href="/">Открыть витрину</a></div>
- <div class="list-plan">\${data.plans.map(p=>\`<form class="price-row" data-id="\${p.id}"><div class="p-info">\${logo()}<div><b>\${p.name}</b><small>\${p.min>1?'От двух мест':'Один пользователь'}</small></div></div><div class="p-actions"><label class="edit-price"><input inputmode="decimal" autocomplete="off" name="price" aria-label="Цена \${p.name}" value="\${p.price.toFixed(2).replace('.',',')}">USDT</label><label class="switch"><input type="checkbox" name="available" aria-label="Показывать \${p.name}" \${p.available?'checked':''}><span>\${p.available?'На витрине':'Скрыт'}</span></label><button class="btn dark" disabled>Сохранить</button></div><div role="alert" class="error" hidden></div></form>\`).join('')}</div></div><p class="footnote">Изменения действуют с момента сохранения. В уже оформленных заявках цены останутся прежними.</p><div class="box" id="fxbox"></div>\`;
+ const list=data.plans,parts=data.sections;
+ root.innerHTML=\`<div class="box"><div class="box-title"><div><h2>Товары</h2><p class="box-sub">Цены в USDT, это единая валюта расчёта. Порядок здесь такой же, как на витрине.</p></div><div class="cat-actions"><a class="btn outline" href="/">Витрина</a>\${button('prodnew','Добавить товар','btn accent')}</div></div>
+ <div class="list-plan">\${list.map((p,i)=>{const n=escapeHTML(p.name);return \`<form class="price-row" data-id="\${escapeHTML(p.id)}">\${mover('products',p.id,i,list.length,n)}<div class="p-info">\${thumb(p)}<div><b>\${n}</b><small>\${escapeHTML(terms(p))}</small>\${button('prodedit','Изменить','plainlink edit',\`type="button" data-id="\${escapeHTML(p.id)}" aria-label="Изменить · \${n}"\`)}</div></div><div class="p-actions"><label class="edit-price"><input inputmode="decimal" autocomplete="off" name="price" aria-label="Цена \${n}" value="\${p.price.toFixed(2).replace('.',',')}">USDT</label><label class="switch"><input type="checkbox" name="available" aria-label="Показывать \${n}" \${p.available?'checked':''}><span>\${p.available?'На витрине':'Скрыт'}</span></label><button class="btn dark save" disabled>Сохранить</button></div><div role="alert" class="error" hidden></div></form>\`}).join('')||'<p class="hint cat-empty">Товаров пока нет. Добавьте первый, и он появится на витрине.</p>'}</div></div>
+ <div class="box"><div class="box-title"><div><h2>Разделы</h2><p class="box-sub">Кнопки над каталогом на витрине. Раздел без видимых товаров покупателям не показывается.</p></div>\${button('secnew','Добавить раздел','btn dark')}</div>
+ <div class="list-plan">\${parts.map((c,i)=>{const n=escapeHTML(c.name),count=list.filter(p=>p.section===c.id).length;return \`<div class="sec-row">\${mover('sections',c.id,i,parts.length,n)}<div class="p-info"><div><b>\${n}</b><small>Товаров: \${count}</small></div></div><div class="cat-actions">\${button('secedit','Переименовать','btn outline',\`data-id="\${escapeHTML(c.id)}"\`)}\${button('secdrop','Удалить','btn outline',\`data-id="\${escapeHTML(c.id)}"\`)}</div></div>\`}).join('')||'<p class="hint cat-empty">Разделов пока нет. Без них витрина показывает все товары подряд.</p>'}</div></div>
+ <p class="footnote">Изменения действуют с момента сохранения. В уже оформленных заявках название и цена останутся прежними.</p><div class="box" id="fxbox"></div>\`;
  fxBox();loadFx()
+}
+// ---- product editor
+let draft=null;
+const entry=(name,id,v,limit,extra='',attrs='')=>\`<label class="field"><span>\${name}</span><input id="\${id}" maxlength="\${limit}" autocomplete="off" value="\${escapeHTML(v)}" \${attrs}>\${extra?\`<small>\${extra}</small>\`:''}</label>\`;
+const area=(name,id,v,limit,rows,extra='')=>\`<label class="field"><span>\${name}</span><textarea id="\${id}" rows="\${rows}" maxlength="\${limit}">\${escapeHTML(v)}</textarea>\${extra?\`<small>\${extra}</small>\`:''}</label>\`;
+const shot=()=>draft.image?\`<img src="\${escapeHTML(draft.image)}" alt="Картинка товара">\`:'<span>Картинки нет, на витрине будет значок.</span>';
+function editProduct(id){
+ const p=id?planBy(id):{name:'',note:'',body:'',features:[],price:0,available:true,section:'',period:'month',min:1,max:1,image:''};if(!p)return;
+ draft={id,image:p.image};
+ pop(id?'Изменить товар':'Новый товар',\`\${entry('Название','pname',p.name,80)}
+ <label class="field"><span>Раздел</span>\${pick('psection','Раздел',[['','Без раздела'],...data.sections.map(c=>[c.id,c.name])],p.section)}</label>
+ <div class="field"><span>Картинка</span><div class="shot" id="pshot">\${shot()}</div><div class="cat-actions">\${button('picpick','Загрузить картинку','btn outline')}\${button('picdrop','Убрать','btn outline','id="picdrop" '+(p.image?'':'hidden'))}</div><input type="file" id="pfile" accept="image/png,image/jpeg,image/webp" hidden><small>PNG, JPG или WebP. Лучше горизонтальная, 16 на 9: на карточке края обрезаются.</small></div>
+ \${entry('Короткое описание','pnote',p.note,160,'Одна строка под названием на карточке.')}
+ \${area('Полное описание','pbody',p.body,3000,6,'Видно, когда покупатель открывает товар.')}
+ \${area('Что входит','pfeatures',p.features.join('\\n'),1600,4,'Каждый пункт с новой строки, до 12 пунктов.')}
+ <div class="pair-fields">\${entry('Цена, USDT','pprice',p.price?p.price.toFixed(2).replace('.',','):'',9,'','inputmode="decimal" placeholder="20"')}<label class="field"><span>Оплата</span>\${pick('pperiod','Оплата',[['month','За месяц'],['once','Разовая']],p.period)}</label></div>
+ <div class="pair-fields">\${entry('Минимум в заказе','pmin',p.min,4,'','inputmode="numeric"')}\${entry('Максимум в заказе','pmax',p.max,4,'','inputmode="numeric"')}</div>
+ <label class="switch field"><input type="checkbox" id="pavailable" \${p.available?'checked':''}><span>Показывать на витрине</span></label>
+ <div class="modal-foot">\${button('prodsave',id?'Сохранить':'Добавить товар','btn accent')}</div>\${id?button('proddrop','Удалить товар','subtle','data-id="'+escapeHTML(id)+'"'):''}\`)
+}
+// Pictures are scaled down and re-encoded here, which also strips camera data such as the place a photo was taken.
+async function shrink(file){
+ let bitmap;try{bitmap=await createImageBitmap(file)}catch{throw Error('Не удалось открыть картинку. Подойдут PNG, JPG или WebP.')}
+ const encode=(side,type,quality)=>new Promise(resolve=>{
+  const k=Math.min(1,side/Math.max(bitmap.width,bitmap.height)),canvas=document.createElement('canvas');
+  canvas.width=Math.max(1,Math.round(bitmap.width*k));canvas.height=Math.max(1,Math.round(bitmap.height*k));
+  const pen=canvas.getContext('2d');if(type==='image/jpeg'){pen.fillStyle='#fffefa';pen.fillRect(0,0,canvas.width,canvas.height)}
+  pen.imageSmoothingQuality='high';pen.drawImage(bitmap,0,0,canvas.width,canvas.height);canvas.toBlob(resolve,type,quality)
+ });
+ for(const side of [1200,800]){
+  let blob=await encode(side,'image/webp',.86);if(blob?.type!=='image/webp')blob=await encode(side,'image/jpeg',.86);
+  if(blob&&blob.size<=1400000)return blob
+ }
+ throw Error('Картинка слишком большая. Попробуйте другую.')
+}
+async function usePicture(file){
+ if(!file||!draft)return;const mine=draft,btn=$('[data-op=picpick]');btn.disabled=true;btn.textContent='Загружаем…';
+ try{
+  const blob=await shrink(file),res=await fetch('/api/admin/image',{method:'POST',headers:{'Content-Type':blob.type},body:blob});
+  const out=await res.json().catch(()=>({}));if(!res.ok)throw Error(out.error||'Не удалось загрузить картинку. Попробуйте ещё раз.');
+  if(draft!==mine||!$('#pshot'))return;
+  draft.image=out.image;$('#pshot').innerHTML=shot();$('#picdrop').hidden=false
+ }finally{if(btn.isConnected){btn.disabled=false;btn.textContent='Загрузить картинку';$('#pfile').value=''}}
+}
+async function saveProduct(){
+ const price=parseUSD($('#pprice').value),min=Number($('#pmin').value),max=Number($('#pmax').value),wrong=(id,text)=>{$(id).focus();throw Error(text)};
+ if(!$('#pname').value.trim())wrong('#pname','Укажите название товара.');
+ if(!(price>=.01))wrong('#pprice','Укажите цену от 0,01 до 99 999,99 USDT.');
+ if(!Number.isInteger(min)||min<1)wrong('#pmin','Минимум в заказе: целое число от 1.');
+ if(!Number.isInteger(max)||max<min||max>1000)wrong('#pmax','Максимум в заказе: целое число от минимума до 1000.');
+ const features=$('#pfeatures').value.split('\\n').map(x=>x.trim()).filter(Boolean);
+ if(features.length>12||features.some(x=>x.length>120))wrong('#pfeatures','«Что входит»: до 12 пунктов, каждый до 120 знаков.');
+ await ask('admin/product',{...(draft.id?{id:draft.id}:{}),name:$('#pname').value,note:$('#pnote').value,body:$('#pbody').value,features,price,available:$('#pavailable').checked,section:$('#psection').value,period:$('#pperiod').value,min,max,image:draft.image});
+ await settled(draft.id?'Товар сохранён':'Товар добавлен')
+}
+function editSection(id){
+ const c=id?data.sections.find(x=>x.id===id):{name:''};if(!c)return;draft={id};
+ pop(id?'Переименовать раздел':'Новый раздел',entry('Название','sname',c.name,40,'Например, «Нейросети» или «Для команды».')+\`<div class="modal-foot">\${button('secsave',id?'Сохранить':'Добавить раздел','btn accent')}</div>\`);$('#sname').focus()
+}
+async function settled(text){data=await query();draft=null;drawer.close();updateCounter();render();toast(text)}
+async function move(kind,id,step){
+ const list=data[kind==='products'?'plans':'sections'],ids=list.map(x=>x.id),at=ids.indexOf(id);if(at<0||!ids[at+step])return;
+ [ids[at],ids[at+step]]=[ids[at+step],ids[at]];await ask('admin/arrange',{kind,ids});data=await query();render();
+ const same=$$('.nudge[data-kind="'+kind+'"]').filter(x=>x.dataset.id===id);(same.find(x=>x.dataset.op===(step<0?'up':'down')&&!x.disabled)||same.find(x=>!x.disabled))?.focus()
 }
 let fxInfo=null,threads=[],talk=null,buyers=[];
 async function ask(path,body){
@@ -1204,12 +1276,12 @@ function dirty(row){
  const p=planBy(row.dataset.id),visible=row.elements.available.checked;
  row.querySelector('.switch span').textContent=visible?'На витрине':'Скрыт';
  const changed=parseUSD(row.elements.price.value)!==p.price||visible!==p.available;
- row.classList.toggle('dirty',changed);row.querySelector('button').disabled=!changed;row.querySelector('.error').hidden=true
+ row.classList.toggle('dirty',changed);row.querySelector('.save').disabled=!changed;row.querySelector('.error').hidden=true
 }
 async function savePrice(row){
  if(saving||!row.classList.contains('dirty'))return;
  const id=row.dataset.id,price=parseUSD(row.elements.price.value),available=row.elements.available.checked;
- const err=row.querySelector('.error'),btn=row.querySelector('button');
+ const err=row.querySelector('.error'),btn=row.querySelector('.save');
  if(!Number.isFinite(price)||price<.01||price>99999.99){err.textContent='Укажите цену от 0,01 до 99 999,99 USDT с точностью до цента.';err.hidden=false;return}
  saving=true;row.elements.price.disabled=row.elements.available.disabled=btn.disabled=true;btn.textContent='Сохраняем…';
  try{
@@ -1231,7 +1303,7 @@ function analytics(){
  const planRows=data.plans.map(p=>{const it=selected.filter(o=>o.status!=='cancelled').flatMap(o=>o.items.filter(i=>i.id===p.id));return {p,count:it.length,total:it.reduce((s,i)=>s+i.qty*Math.round(i.price*100),0)/100}}).sort((a,b)=>b.count-a.count);
  root.innerHTML=\`<section class="box"><div class="box-title"><h2>Заявки по дням</h2><div class="period">\${[7,14].map(n=>button('period',n+' дней',period===n?'active':'','data-id="'+n+'"')).join('')}</div></div>
  <div class="metrics"><div><span>Получено</span><strong>\${selected.length}</strong></div><div><span>Выдано</span><strong>\${filled.length}</strong></div><div><span>Сумма выданных</span><strong>\${totals(filled)}</strong></div></div><div class="chart">\${counts.map(c=>\`<div class="column" title="\${c.day} · \${c.count}"><span>\${c.count}</span><i style="height:\${c.count?Math.round(115*c.count/max):2}px"></i><time>\${c.day}</time></div>\`).join('')}</div></section>
- <div class="box"><div class="box-title"><div><h2>Спрос по тарифам</h2><p class="box-sub">Количество заявок и сумма без отменённых заказов.</p></div></div>\${planRows.map(r=>\`<div class="rank"><span>\${r.p.name}</span><div class="track"><div style="width:\${100*r.count/(planRows[0].count||1)}%"></div></div><b>\${r.count}</b><strong>\${money(r.total)}</strong></div>\`).join('')}</div>
+ <div class="box"><div class="box-title"><div><h2>Спрос по тарифам</h2><p class="box-sub">Количество заявок и сумма без отменённых заказов.</p></div></div>\${planRows.map(r=>\`<div class="rank"><span>\${escapeHTML(r.p.name)}</span><div class="track"><div style="width:\${100*r.count/(planRows[0].count||1)}%"></div></div><b>\${r.count}</b><strong>\${money(r.total)}</strong></div>\`).join('')}</div>
  <p class="footnote">Все суммы тестовые. Период определяется по дате создания заявки в вашем часовом поясе.</p>\`
 }
 function pop(title,body,stay=false){
@@ -1241,7 +1313,7 @@ function pop(title,body,stay=false){
 }
 const deliveryText='Тестовая выдача оформлена. Списания и активации подписки не было.';
 const timeline=o=>\`<details class="activity"><summary>История статусов · \${o.history.length}</summary>\${o.history.map(h=>\`<div class="step \${h.status}">\${label[h.status]}<small>\${stamp(h.at)}</small></div>\`).join('')}</details>\`;
-const lines=o=>\`<div class="info"><div class="p-head">\${ic('user')}<span>\${escapeHTML(o.customer||'Не указан')}\${o.contact?' · '+escapeHTML(o.contact):''}</span>\${o.customer?actionBtn('copy',o.id,'Скопировать имя','copy'):''}</div>\${o.items.map(i=>\`<div class="line-item">\${logo()}<div><b>\${escapeHTML(i.name)}</b><small>\${i.qty>1?i.qty+' × '+money(i.price):'1 месяц'}</small></div><strong>\${money(i.price*i.qty)}</strong></div>\`).join('')}<div class="total"><small>\${o.paid?'Оплачено с баланса':'Без списания'}\${o.renews?' · продление № '+o.renews.substring(0,8).toUpperCase():''}\${o.currency!=='USD'?' · покупатель видел '+buyer(o):''}</small><b>\${money(o.total)}</b></div></div>\`;
+const lines=o=>\`<div class="info"><div class="p-head">\${ic('user')}<span>\${escapeHTML(o.customer||'Не указан')}\${o.contact?' · '+escapeHTML(o.contact):''}</span>\${o.customer?actionBtn('copy',o.id,'Скопировать имя','copy'):''}</div>\${o.items.map(i=>\`<div class="line-item">\${thumb(planBy(i.id))}<div><b>\${escapeHTML(i.name)}</b><small>\${i.qty>1?i.qty+' × '+money(i.price):planBy(i.id)?.period==='once'?'Разовая покупка':'1 месяц'}</small></div><strong>\${money(i.price*i.qty)}</strong></div>\`).join('')}<div class="total"><small>\${o.paid?'Оплачено с баланса':'Без списания'}\${o.renews?' · продление № '+o.renews.substring(0,8).toUpperCase():''}\${o.currency!=='USD'?' · покупатель видел '+buyer(o):''}</small><b>\${money(o.total)}</b></div></div>\`;
 function openOrder(id){
  const o=ticket(id);if(!o)return;
  orderId=id;ack='';const active=['new','working'].includes(o.status);
@@ -1268,7 +1340,7 @@ async function saveOrder(next){
 }
 function createOrder(){
  const options=data.plans.filter(p=>p.available);
- if(!options.length){pop('Новая заявка',\`<p class="text">Все тарифы скрыты. Включите хотя бы один на странице тарифов.</p><a class="btn dark" href="#plans" data-op="close">Открыть тарифы</a>\`);return}
+ if(!options.length){pop('Новая заявка',\`<p class="text">Все товары скрыты. Включите хотя бы один в каталоге.</p><a class="btn dark" href="#plans" data-op="close">Открыть каталог</a>\`);return}
  newKey=crypto.randomUUID();
  pop('Новая заявка',\`<p class="hint">Пробный заказ появится в вашем кабинете и в списке заявок магазина.</p>
  <div class="info"><div class="p-head" style="margin-bottom:0">\${ic('user')}<span>\${escapeHTML(data.email)}</span></div></div>
@@ -1301,6 +1373,25 @@ async function run(b){
  if(drawer.open&&$('#problem'))$('#problem').hidden=true;
  switch(op){
  case 'create':createOrder();break;
+ case 'prodnew':editProduct();break;
+ case 'prodedit':editProduct(id);break;
+ case 'secnew':editSection();break;
+ case 'secedit':editSection(id);break;
+ case 'picpick':$('#pfile').click();break;
+ case 'picdrop':draft.image='';$('#pshot').innerHTML=shot();b.hidden=true;break;
+ case 'proddrop':{const p=planBy(id);pop('Удалить товар',\`<div class="note"><strong>Удалить «\${escapeHTML(p.name)}»?</strong><p>Он исчезнет с витрины, вернуть его будет нельзя. Прошлые заявки сохранят название и цену. Чтобы убрать товар на время, выключите «Показывать на витрине».</p></div><div class="modal-foot">\${button('prodedit','Назад','btn outline','data-id="'+escapeHTML(id)+'"')}\${button('proddropgo','Удалить товар','btn bad','data-id="'+escapeHTML(id)+'"')}</div>\`);break}
+ case 'secdrop':{const c=data.sections.find(x=>x.id===id),n=data.plans.filter(p=>p.section===id).length;pop('Удалить раздел',\`<div class="note"><strong>Удалить раздел «\${escapeHTML(c.name)}»?</strong><p>\${n?'Товаров в нём: '+n+'. Они останутся в каталоге без раздела.':'В нём нет товаров.'}</p></div><div class="modal-foot">\${button('close','Отмена','btn outline')}\${button('secdropgo','Удалить раздел','btn bad','data-id="'+escapeHTML(id)+'"')}</div>\`);break}
+ case 'up':case 'down':case 'prodsave':case 'secsave':case 'proddropgo':case 'secdropgo':{
+  if((op==='up'||op==='down')&&$$('.price-row.dirty').length)return toast('Сначала сохраните изменённые цены.');
+  saving=true;b.disabled=true;
+  try{
+   if(op==='up'||op==='down')await move(b.dataset.kind,id,op==='up'?-1:1);
+   else if(op==='prodsave')await saveProduct();
+   else if(op==='proddropgo'){await ask('admin/product/delete',{id});await settled('Товар удалён')}
+   else if(op==='secdropgo'){await ask('admin/section/delete',{id});await settled('Раздел удалён')}
+   else{const name=$('#sname').value.trim();if(!name){$('#sname').focus();throw Error('Укажите название раздела.')}await ask('admin/section',{...(draft.id?{id:draft.id}:{}),name});await settled(draft?.id?'Раздел переименован':'Раздел сохранён')}
+  }finally{saving=false;b.disabled=false}break
+ }
  case 'wallet':wallet=await ask('admin/balance?login='+encodeURIComponent(id));walletBox();break;
  case 'wadd':case 'wtake':{
   const raw=$('#wamount').value.trim().replace(',','.'),value=Number(raw);
@@ -1343,7 +1434,7 @@ async function run(b){
   b.disabled=true;
   try{const out=await ask('admin/users',{login:id});pop('Новый пароль',\`<p class="text">Пароль для <b>\${escapeHTML(out.login)}</b>. Он показывается один раз.</p><div class="info"><div class="p-head"><span class="temp">\${escapeHTML(out.password)}</span></div></div><p class="hint">Передайте его покупателю и попросите сменить в профиле.</p>\${button('close','Готово','btn dark full')}\`)}finally{b.disabled=false}break
  }
- case 'refresh':if($$('.price-row.dirty').length)return toast('Сохраните изменения тарифов перед обновлением.');await reload(true);break;
+ case 'refresh':if($$('.price-row.dirty').length)return toast('Сохраните изменения цен перед обновлением.');await reload(true);break;
  case 'open':openOrder(id);break;
  case 'close':drawer.close();break;
  case 'copy':{const email=ticket(id).customer;try{await navigator.clipboard.writeText(email);b.innerHTML=ic('check');setTimeout(()=>b.innerHTML=ic('copy'),1600)}catch{const r=document.createRange();r.selectNodeContents(b.previousElementSibling);const s=window.getSelection();s.removeAllRanges();s.addRange(r)}break}
@@ -1366,7 +1457,7 @@ async function run(b){
  }
 }
 document.addEventListener('click',e=>{
- if(e.target===drawer&&!saving){const r=drawer.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)drawer.close();return}
+ if(e.target===drawer&&!saving&&!$('#pname')){const r=drawer.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)drawer.close();return}
  const btn=e.target.closest('[data-op]');if(btn)run(btn).catch(showError)
 });
 document.addEventListener('input',e=>{const el=e.target;
@@ -1374,7 +1465,8 @@ document.addEventListener('input',e=>{const el=e.target;
  if(el.closest('.price-row'))dirty(el.closest('.price-row'));
  if(el.id==='seats')updateNew(false)
 });
-document.addEventListener('change',e=>{const el=e.target;if(el.id==='aion'){ask('admin/assistant',{enabled:el.checked}).then(out=>{aiInfo=out;aiBox();toast(out.enabled?'Автоответчик включён':'Автоответчик выключен')}).catch(err=>{showError(err);aiBox()});return}if(el.id==='status'||el.id==='plan'){status=$('#status').value;plan=$('#plan').value;page=1;inbox()}if(el.id==='newPlan')updateNew(true)});
+document.addEventListener('change',e=>{const el=e.target;if(el.id==='pfile'){usePicture(el.files[0]).catch(showError);return}if(el.id==='aion'){ask('admin/assistant',{enabled:el.checked}).then(out=>{aiInfo=out;aiBox();toast(out.enabled?'Автоответчик включён':'Автоответчик выключен')}).catch(err=>{showError(err);aiBox()});return}if(el.id==='status'||el.id==='plan'){status=$('#status').value;plan=$('#plan').value;page=1;inbox()}if(el.id==='newPlan')updateNew(true)});
+document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='sname'){e.preventDefault();$('[data-op=secsave]').click()}});
 document.addEventListener('submit',e=>{if(e.target.matches('.price-row')){e.preventDefault();savePrice(e.target).catch(showError)}if(e.target.id==='fxform'){e.preventDefault();saveFx().catch(err=>{const el=$('#fxerr');if(el){el.textContent=err.message;el.hidden=false}})}if(e.target.id==='aiform'){e.preventDefault();ask('admin/assistant',{notes:$('#ainotes').value}).then(out=>{aiInfo=out;aiBox();toast('Сведения сохранены')}).catch(showError)}});
 drawer.addEventListener('cancel',e=>{if(saving)e.preventDefault()});
 window.addEventListener('hashchange',()=>{if(drawer.open)drawer.close();render();window.scrollTo(0,0)});

@@ -1,12 +1,14 @@
 // Automatic first replies in the support chat, through OpenRouter. It stays off until OPENROUTER_API_KEY is set.
 // The assistant only writes chat messages. It cannot change orders, accounts or prices.
 
+import {productList,productOf} from './catalog.mjs';
+
 const DAY=24*3600*1000,HALF_HOUR=30*60*1000;
 const HANDOVER=/\[\s*(?:ОПЕРАТОР|OPERATOR)\s*\]/gi;
 const statusName={new:'Новая заявка',working:'В работе',issued:'Выдано',cancelled:'Отменено'};
 const DEFAULT_NOTES='Магазин работает в тестовом режиме: оплата на сайте не списывается, подписка автоматически не активируется. '+
   'Заявку обрабатывает оператор. Статус и сообщение магазина видны в личном кабинете.';
-const RULES=`Ты автоматический помощник поддержки магазина Murr (murr.ac). Murr продаёт подписки Claude. Ты отвечаешь покупателям в чате на сайте.
+const RULES=`Ты автоматический помощник поддержки магазина Murr (murr.ac). Murr продаёт подписки и другие цифровые товары, их список есть ниже. Ты отвечаешь покупателям в чате на сайте.
 
 Правила:
 - Отвечай коротко и по делу, обычным текстом без разметки, на языке покупателя. Не больше шести предложений.
@@ -18,7 +20,7 @@ const RULES=`Ты автоматический помощник поддержк
 
 Как устроен магазин:
 - Чтобы купить, нужен аккаунт и деньги на балансе аккаунта. Баланс ведётся в USDT и виден в личном кабинете. Баланс пополняет оператор после получения оплаты: для этого покупатель пишет в поддержку.
-- Покупатель выбирает тариф в каталоге, кладёт его в корзину и оформляет заявку. Стоимость сразу списывается с баланса. Заявка появляется в личном кабинете во вкладке «Заказы».
+- Покупатель выбирает товар в каталоге, кладёт его в корзину и оформляет заявку. Стоимость сразу списывается с баланса. Заявка появляется в личном кабинете во вкладке «Заказы».
 - Подписку продлевают кнопкой «Продлить» у выданной заявки, стоимость тоже списывается с баланса.
 - Статусы заявки: «Новая заявка», «В работе», «Выдано», «Отменено». Когда заявка выдана, в ней появляется сообщение магазина. У каждой заявки есть чек.
 - Пока заявка новая или в работе, покупатель может отменить её в кабинете, деньги вернутся на баланс.
@@ -31,7 +33,7 @@ const clip=(value,limit)=>String(value??'').replace(/[\u0000-\u0008\u000b-\u001f
 const number=value=>value.toLocaleString('ru-RU').replace(/[\u00a0\u202f]/g,' ');
 const amount=(value,currency)=>currency==='RUB'?number(value)+' ₽':(currency==='EUR'?'€':'$')+number(value);
 
-export function createAssistant({DB,key='',model,base,plans,dailyLimit=1000,threadLimit=20,log=()=>{},notifier=null}){
+export function createAssistant({DB,key='',model,base,dailyLimit=1000,threadLimit=20,log=()=>{},notifier=null}){
   const q=(sql,...args)=>args.length?DB.prepare(sql).bind(...args):DB.prepare(sql);
   const run=(...statements)=>DB.batch(statements);
   // The key leaves this process only for OpenRouter, over HTTPS. The local address is for tests.
@@ -66,20 +68,17 @@ export function createAssistant({DB,key='',model,base,plans,dailyLimit=1000,thre
 
   // Everything the model is told: fixed rules, live prices, the owner's notes and this buyer's own orders.
   function brief({prices,account,orders,balance}){
-    const live=new Map(prices.map(row=>[row.id,row]));
-    const catalog=plans.map(plan=>{
-      const row=live.get(plan.id);
-      if(row&&Number(row.available)!==1)return '';
-      const price=row?Number(row.price_cents)/100:plan.price;
-      return '- '+plan.name+': '+number(price)+' USDT'+(plan.min>1?' за одно место, от '+plan.min+' мест':'')+'. '+plan.note+'. '+plan.features.join('; ')+'.';
-    }).filter(Boolean).join('\n');
+    const catalog=clip(prices.map(productOf).filter(plan=>plan.available).map(plan=>
+      '- '+plan.name+': '+number(plan.price)+' USDT'+(plan.max>1?(plan.period==='once'?' за штуку':' за одно место в месяц')+', от '+plan.min+' до '+plan.max:
+        plan.period==='once'?' разово':' в месяц')+'. '+[plan.note,clip(plan.body.replace(/\s+/g,' '),400),plan.features.join('; ')].filter(Boolean).join('. ')+'.'
+    ).join('\n'),16000);
     const mine=orders.map(row=>{
       let items=[];try{items=JSON.parse(row.items)}catch{}
       const sum=amount((Number(row.shown_cents)||Number(row.total_cents))/100,row.currency||'USD');
       return '- № '+String(row.id).slice(0,8).toUpperCase()+' от '+String(row.created).slice(0,10)+', статус «'+(statusName[row.progress]||row.progress)+'», '+
         items.map(item=>clip(item.name,60)+' × '+item.qty).join(', ')+', '+sum+(row.message?'. Сообщение магазина: '+clip(row.message,300):'');
     }).join('\n');
-    return RULES+'\n\nТарифы, цена за месяц:\n'+catalog+
+    return RULES+'\n\nТовары в каталоге:\n'+(catalog||'- Сейчас товаров нет.')+
       '\n\nСведения от владельца магазина:\n'+(notes||'Дополнительных сведений нет.')+
       '\n\nПокупатель в этом чате:\n- '+(account?'Аккаунт с логином '+clip(account.login,40)+(account.name?', имя '+clip(account.name,60):''):'Гость без аккаунта')+
       (balance===null?'':'\n- Баланс покупателя: '+number(balance)+' USDT')+
@@ -103,7 +102,7 @@ export function createAssistant({DB,key='',model,base,plans,dailyLimit=1000,thre
     const statements=[
       q('SELECT seq,author,label,body,created FROM murr_messages WHERE thread=? ORDER BY seq DESC LIMIT 14',thread),
       q("SELECT SUM(CASE WHEN thread=? THEN 1 ELSE 0 END) AS mine,COUNT(*) AS everyone FROM murr_messages WHERE author='staff' AND label LIKE 'bot%' AND created>?",thread,since),
-      q('SELECT id,price_cents,available FROM murr_plans'),
+      q(productList),
       q("SELECT id,items,total_cents,created,(CASE WHEN status='cancelled' THEN 'cancelled' ELSE progress END) AS progress,message,currency,shown_cents "+
         'FROM cabinet_orders WHERE user_id=? ORDER BY created DESC LIMIT 5',thread)
     ];
