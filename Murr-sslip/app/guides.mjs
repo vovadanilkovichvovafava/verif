@@ -270,6 +270,10 @@ const pageCSS=`
 .read .more{padding:22px 0 0}.read .more small{display:block;margin:10px 0 0;color:var(--muted)}
 .read .btn{white-space:normal;max-width:100%;text-align:center}
 .read.wide{max-width:980px}
+.read .library-links{display:flex;align-items:center;gap:12px 20px;flex-wrap:wrap;margin-top:18px}
+.read .library-links a{display:inline-flex;align-items:center;gap:7px;min-height:42px;padding:0 14px;border:1px solid #d6cec2;border-radius:22px;font:500 .94rem/1.35 system-ui;color:#883e22}
+.read .library-links a:hover{background:#eeebe2}
+.read .library-links a:focus-visible{outline:2px solid #a34a31;outline-offset:3px}
 .read header{gap:16px;flex-wrap:wrap}
 .read header nav,.read header>a:not(.brand){font-size:.92rem;color:#963d25}
 .read header nav{flex:1;padding-left:10px}
@@ -377,7 +381,7 @@ export const copyScript='('+copyExamples.toString()+')();';
 
 const pathOf=g=>'/materials/'+g.key;
 const paths=['/guides', ...lessons.map(g=>g.path), ...notes.map(pathOf)];
-export const pageNames=new Map([['/guides','Справочник Murr'],...lessons.map(g=>[g.path,g.label]),...notes.map(g=>[pathOf(g),g.name])]);
+export const pageNames=new Map([['/','Главная'],['/guides','Справочник Murr'],...lessons.map(g=>[g.path,g.label]),...notes.map(g=>[pathOf(g),g.name])]);
 const entryPaths=new Set(['/',...paths,...paths.map(path=>'/en'+path)]);
 export const knownLanding=path=>entryPaths.has(path)?path:null;
 
@@ -398,25 +402,65 @@ async function listings(DB){
   return new Map(found.results.map(p=>[p.slug,{id:p.id,cents:Number(p.price_cents)}]));
 }
 const locales=(base,path)=>({ru:base+path,en:base+'/en'+path});
+// Dates of editorial changes in the site history, in Minsk time.
+// Metadata, page chrome and a new crawl do not change the date of a lesson.
+const edited=new Map([
+  ['/guides',{ru:'2026-12-26',en:'2026-12-26'}],
+  ...['csv-duplicates','code-first-project','login-support','plans','team-seats','identity']
+    .map(slug=>['/guides/claude-'+slug,{ru:'2026-12-25',en:'2026-12-26'}]),
+  ...['compare-pdf','meeting-notes','excel-ads','md','usage-limits','projects']
+    .map(slug=>['/guides/claude-'+slug,{ru:'2026-12-26',en:'2026-12-26'}])
+]);
 export async function guideMap(base,DB){
   const active=await listings(DB);
   const pages=['/guides',...lessons.map(g=>g.path),...notes.filter(g=>active.has(g.key)).map(pathOf)];
   return '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n'+
-    pages.flatMap(path=>{
+    '<url><loc>'+esc(base)+'/</loc></url>\n'+pages.flatMap(path=>{
       const urls=locales(base,path);
       const alternates=Object.entries(urls).map(([lang,url])=>'<xhtml:link rel="alternate" hreflang="'+lang+'" href="'+esc(url)+'"/>').join('');
-      return Object.values(urls).map(url=>'<url><loc>'+esc(url)+'</loc>'+alternates+'</url>');
+      return Object.entries(urls).map(([lang,url])=>{
+        const date=edited.get(path)?.[lang];
+        return '<url><loc>'+esc(url)+'</loc>'+(date?'<lastmod>'+date+'</lastmod>':'')+alternates+'</url>';
+      });
     }).join('\n')+'\n</urlset>\n';
 }
 const money=(n,en)=>(n/100).toLocaleString(en?'en-US':'ru-RU',{maximumFractionDigits:2})+' USDT';
 const schema=value=>'<script type="application/ld+json">'+JSON.stringify(value).replaceAll('<','\\u003c')+'</script>';
 const localLessons=lessons.map(g=>({...g,...(enExtras.get(g.key)||englishLessons[g.key]),path:'/en'+g.path}));
+const hubPath=en=>en?'/en/guides':'/guides';
+const feedPath=en=>hubPath(en)+'/feed.xml';
+const feedTitle=en=>en?'Murr · Claude guides':'Murr · Гайды по Claude';
+// Only public lessons enter the feed. A commit timestamp is not a release time.
+export function guideFeed(base,en=false){
+  const origin=new URL(base).origin;
+  const items=(en?localLessons:lessons).map(g=>{
+    const url=esc(origin+g.path);
+    return `<item>
+<title>${esc(g.title)}</title>
+<link>${url}</link>
+<guid isPermaLink="true">${url}</guid>
+<description>${esc(g.description)}</description>
+</item>`;
+  });
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+<channel>
+<title>${esc(feedTitle(en))}</title>
+<link>${esc(origin+hubPath(en))}</link>
+<atom:link href="${esc(origin+feedPath(en))}" rel="self" type="application/rss+xml"/>
+<description>${en?'Claude exercises with sample data, prompts and worked answers.':'Практика с Claude. Примеры, запросы и задания с разбором ответов.'}</description>
+<language>${en?'en':'ru'}</language>
+${items.join('\n')}
+</channel>
+</rss>
+`;
+}
 const langSwitch=(lang,href)=>'<a class="read-lang" lang="'+lang+'" hreflang="'+lang+'" href="'+esc(href)+'">'+(lang==='en'?'English':'Русский')+'</a>';
 function render({base,path,en,title,description,label,lead,content,kind,calc=false,exercise=false,sectionId,ads=false}){
   const index=kind==='CollectionPage',material=kind==='ItemPage';
-  const lang=en?'en':'ru',urls=locales(base,path),url=urls[lang],root=en?'/en/guides':'/guides';
+  const lang=en?'en':'ru',urls=locales(base,path),url=urls[lang],root=hubPath(en);
   const markup={'@context':'https://schema.org','@type':kind,url,name:title,description,inLanguage:lang};
-  if(kind==='Article')Object.assign(markup,{headline:title,mainEntityOfPage:url});
+  if(kind==='Article')Object.assign(markup,{headline:title,mainEntityOfPage:url,dateModified:edited.get(path)?.[lang]});
   const hubLabel=en?'Guides':'Справочник';
   const section=sectionId||(material?'pdf':exercise?'practice':'reference');
   const sectionLabel=section==='workflows'?(en?'Claude setup':'Настройка Claude'):material?(en?'PDFs in Russian':'Учебные PDF'):exercise?(en?'Exercises':'Задания и примеры'):(en?'Plans and security':'Тарифы и безопасность');
@@ -424,7 +468,7 @@ function render({base,path,en,title,description,label,lead,content,kind,calc=fal
   const crumbs=index?'':schema({'@context':'https://schema.org','@type':'BreadcrumbList',itemListElement:trail.map(([name,link],i)=>({
     '@type':'ListItem',position:i+1,name,item:i===2?url:base+link
   }))});
-  const nav=index?'<a href="#practice">'+(en?'Try an exercise ↓':'К упражнениям ↓')+'</a>':
+  const nav=index?'':
     '<nav aria-label="'+(en?'Breadcrumb':'Навигация по справочнику')+'">'+
     trail.slice(0,2).map(([name,href])=>'<a href="'+esc(href)+'">'+esc(name)+'</a>').join('<span aria-hidden="true"> / </span>')+'</nav>';
   return `<!doctype html>
@@ -434,6 +478,8 @@ function render({base,path,en,title,description,label,lead,content,kind,calc=fal
 <link rel="canonical" href="${esc(url)}">
 <link rel="alternate" hreflang="ru" href="${esc(urls.ru)}">
 <link rel="alternate" hreflang="en" href="${esc(urls.en)}">
+<link rel="alternate" type="application/rss+xml" title="${esc(feedTitle(en))}" href="${esc(base+feedPath(en))}">
+<meta property="og:locale" content="${en?'en_US':'ru_RU'}"><meta property="og:locale:alternate" content="${en?'ru_RU':'en_US'}">
 <meta property="og:url" content="${esc(url)}"><meta property="og:type" content="${kind==='Article'?'article':'website'}">
 <meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(description)}">
 <link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css"><style>${pageCSS}${ads?adDemoCSS:''}</style>
@@ -464,8 +510,12 @@ function hub(context,active){
     lead:'Выберите задачу, скопируйте пример и сверьте ответ. Статьи и калькуляторы открываются без регистрации.',
     content:'<details open><summary>Клод, Клауд и Антропик — в чём разница?</summary><p>«Клод» и «Клауд» встречаются в русскоязычных запросах об одном помощнике — Claude. Anthropic («Антропик») — компания, которая его разработала. Для разговора с помощником откройте <a href="https://claude.ai/">claude.ai</a>. Для работы с файлами проекта в терминале есть <a href="/guides/claude-code-first-project">Claude Code</a>. Если вам нужно приложение, выберите устройство на <a href="https://claude.com/download">официальной странице загрузки Claude</a>.</p></details>'
   };
+  const shortcuts=`<nav class="library-links" aria-label="${en?'Guide links':'Ссылки справочника'}">
+<a href="#practice">${en?'Try an exercise ↓':'К упражнениям ↓'}</a>
+<a href="${feedPath(en)}" type="application/rss+xml"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="3" cy="13" r="1.6" fill="currentColor"/><path d="M2 7a7 7 0 0 1 7 7M2 2a12 12 0 0 1 12 12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>${en?'RSS feed':'RSS-лента'}</a>
+</nav>`;
   return render({...context,...intro,kind:'CollectionPage',
-    content:intro.content+group(en?'Exercises':'Задания и примеры',list.filter(g=>g.name||g.section==='practice'),'practice')+
+    content:shortcuts+intro.content+group(en?'Exercises':'Задания и примеры',list.filter(g=>g.name||g.section==='practice'),'practice')+
       group(en?'Claude setup':'Настройка Claude',list.filter(g=>g.section==='workflows'),'workflows')+
       group(en?'Plans and security':'Тарифы и безопасность',list.filter(g=>!g.name&&!g.section),'reference')+
       (items.length?group(en?'PDFs in Russian':'Учебные PDF',items,'pdf'):'')});

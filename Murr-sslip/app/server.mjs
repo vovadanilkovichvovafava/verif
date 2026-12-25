@@ -5,7 +5,7 @@ import {randomBytes,timingSafeEqual,scrypt,createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 import {join} from 'node:path';
 import worker from './worker.mjs';
-import {ensureGuideLinks,guideMap,guidePage,costScript,adDemoScript,copyScript,duplicatesCsv,booksDemoScript} from './guides.mjs';
+import {ensureGuideLinks,guideMap,guidePage,guideFeed,costScript,adDemoScript,copyScript,duplicatesCsv,booksDemoScript} from './guides.mjs';
 import {createSearch} from './seo-sync.mjs';
 import {googleFlow} from './seo-auth.mjs';
 import {livePage,liveScript,returnScript} from './seo-live.mjs';
@@ -301,8 +301,13 @@ async function handle(req,res){
    if(!open)return send(res,404,'Не найдено');
    if(path==='/team-cost.js')return send(res,200,method==='HEAD'?'':costScript,'text/javascript; charset=utf-8');
    if(path==='/sitemap.xml')return send(res,200,method==='HEAD'?'':await guideMap(origin.origin,DB),'application/xml; charset=utf-8');
-   const html=await guidePage(path,origin.origin,DB);
+   if(path==='/guides/feed.xml'||path==='/en/guides/feed.xml'){
+    return send(res,200,method==='HEAD'?'':guideFeed(origin.origin,path.startsWith('/en/')),'application/rss+xml; charset=utf-8');
+   }
+   const canonical=path.replace(/\/+$/,'');
+   const html=await guidePage(canonical,origin.origin,DB);
    if(html===null)return send(res,404,'Не найдено');
+   if(path!==canonical)return send(res,308,'','text/plain; charset=utf-8',{Location:canonical+url.search});
    // The page runs independently of the storefront. Reuse its visitor cookie.
    if(method==='GET'&&!/^[a-f0-9]{64}$/.test(readCookie(req,guestName))&&!((sessions.get(sessionKey(req))||0)>Date.now()))
      res.setHeader('Set-Cookie',guestCookie(randomBytes(32).toString('hex')));

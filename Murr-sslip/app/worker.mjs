@@ -452,11 +452,11 @@ async function cabinet(request, env) {
 
 const files = {
   "/":["text/html", `<!doctype html>
-<html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#f8f6f0"><title>Murr — подписки Claude</title><link rel="icon" href="/icon.svg"><link rel="apple-touch-icon" href="/icon-192.png"><link rel="manifest" href="/manifest.webmanifest"><link rel="stylesheet" href="/style.css"></head>
+<html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#f8f6f0"><title>Murr — подписки Claude</title><meta name="description" content="Сравните тарифы Claude для работы и команды. В открытых гайдах Murr есть примеры для таблиц, PDF и Claude Code с заданиями и ответами."><link rel="icon" href="/icon.svg"><link rel="apple-touch-icon" href="/icon-192.png"><link rel="manifest" href="/manifest.webmanifest"><link rel="stylesheet" href="/style.css"></head>
 <body>
 <header><div class="wrap bar">
-<a class="brand" href="#" aria-label="Murr, главная"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 46 44" width="40" height="38" aria-hidden="true"><path fill="#252421" d="M4 23 3 6Q3 2 7 5L16 11Q23 9 30 11L39 4Q43 1 43 7L42 23Q44 41 23 41Q2 41 4 23Z"/><g transform="rotate(-7 23 25)"><ellipse fill="#fff6e2" cx="16" cy="24" rx="5" ry="7"/><ellipse fill="#fff6e2" cx="30" cy="24" rx="5" ry="7"/><ellipse cx="17.4" cy="23" rx="2.4" ry="4.3"/><ellipse cx="31.4" cy="23" rx="2.4" ry="4.3"/><path fill="#e4774a" d="M20 30Q23 28 26 30L23 33Z"/></g><path fill="#d5633e" d="m22 0 1.8 4 4.2 1.4-4.2 1.3L22 11l-1.6-4.3-4.5-1.3L20.4 4Z"/></svg>Murr</a>
-<nav><a href="#catalog">Каталог</a><a href="#how">Как купить</a><a href="#faq">Вопросы</a></nav>
+<a class="brand" href="#" aria-label="Murr, главная"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 46 44" width="40" height="38" aria-hidden="true"><path fill="#252421" d="M4 23 3 6Q3 2 7 5L16 11Q23 9 30 11L39 4Q43 1 43 7L42 23Q44 41 23 41Q2 41 4 23Z"/><g transform="rotate(-7 23 25)"><ellipse fill="#fff6e2" cx="16" cy="24" rx="5" ry="7"/><ellipse fill="#fff6e2" cx="30" cy="24" rx="5" ry="7"/><ellipse cx="17.4" cy="23" rx="2.4" ry="4.3"/><ellipse cx="31.4" cy="23" rx="2.4" ry="4.3"/><path fill="#e4774a" d="M20 30Q23 28 26 30L23 33Z"/></g><path fill="#d5633e" d="m22 0 1.8 4 4.2 1.4-4.2 1.3L22 11l-1.6-4.3-4.5-1.3L20.4 4Z"/></svg><span>Murr</span></a>
+<nav aria-label="Основная навигация"><a href="#catalog">Каталог</a><a href="/guides" class="guide-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" width="18" height="18" aria-hidden="true"><path d="M12 6c-3-2-6-2-10-1v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1Zm0 0v14"/></svg>Гайды</a><a href="#how">Как купить</a><a href="#faq">Вопросы</a></nav>
 <section class="actions"><a id="manage" hidden href="/admin" title="Управление магазином" aria-label="Админка" class="round"><i data-i="manage"></i></a>
 <label class="cur" hidden><select id="currency" aria-label="Валюта цен"></select></label>
 <button class="round fav-header" data-a="saved" aria-label="Избранное"><i data-i="heart"></i><b id="nfav" hidden></b></button>
@@ -568,7 +568,12 @@ ${studyCSS}
 [hidden]{display:none!important}.wrap{max-width:1220px;width:86%;margin:auto}
 header{border-bottom:1px solid var(--line);position:relative;z-index:3}.bar,nav,.brand,.actions,.btn,.user,.ctas,.tools,.filters,.row,.foot,footer .wrap,.badges,.line,.tabs{display:flex;align-items:center}
 .bar{height:82px;justify-content:space-between}.brand{gap:9px;font-size:1.9rem;font-weight:650;line-height:1;letter-spacing:-.06em}.brand svg{transition:transform .7s cubic-bezier(.2,.8,.2,1)}.brand:hover svg{transform:rotate(-14deg)}
-nav{gap:36px;margin-left:6%}nav a,footer button{font-size:.96rem;position:relative;font-weight:500;transition:color .2s}nav a:after,footer button:after{content:'';position:absolute;bottom:-4px;left:0;right:0;height:1.5px;background:var(--accent);transform:scaleX(0);transition:transform .24s;transform-origin:left}nav a:hover:after,footer button:hover:after{transform:scaleX(1)}
+nav{gap:clamp(20px,2.4vw,36px);margin-left:2%}
+.bar nav a{white-space:nowrap;display:inline-flex;align-items:center;min-height:44px}
+.bar nav a:after{bottom:7px}
+.bar .guide-link{gap:6px;color:#963d25}
+.bar .guide-link svg{color:var(--accent)}
+nav a,footer button{font-size:.96rem;position:relative;font-weight:500;transition:color .2s}nav a:after,footer button:after{content:'';position:absolute;bottom:-4px;left:0;right:0;height:1.5px;background:var(--accent);transform:scaleX(0);transition:transform .24s;transform-origin:left}nav a:hover:after,footer button:hover:after{transform:scaleX(1)}
 i{display:inline-flex;font-style:normal}svg{display:block;flex-shrink:0}.ico{height:21px;width:21px;flex-shrink:0}
 .actions{gap:5px}.user{background:var(--ink);color:var(--paper);margin-left:14px;gap:8px;font-size:.96rem;font-weight:500;border-radius:999px;height:43px;padding:0 20px;transition:background .25s,transform .25s}.user .ico,.btn .ico{width:19px;height:19px}.user:hover,.dark:hover{background:#494640;transform:translateY(-2px)}
 .round{position:relative;display:grid;place-items:center;min-width:42px;width:42px;aspect-ratio:1;border-radius:50%;transition:background .2s,transform .25s,color .2s}.round:hover,.compare:hover,.qty button:hover{background:var(--soft)}.actions .round:hover{transform:translateY(-2px)}.round b{font-size:12px;line-height:18px;position:absolute;min-width:18px;padding:0 3px;color:white;background:var(--accent);font-weight:550;top:0;right:0;border-radius:40px}.mobile{display:none}
@@ -687,7 +692,8 @@ footer .mail{color:var(--ink);font-weight:500;text-decoration:underline;text-und
 @media(min-width:1450px){.hero{min-height:526px}}
 @media(max-width:1180px){.wrap{width:90%}.catalog{column-gap:18px}.filters button{padding:10px 13px}.grid{gap:16px}.card{padding:22px}.foot .btn{padding:10px 14px}.hero{min-height:396px}.bar{height:76px}.ctas{margin-top:24px}.faq{grid-template-columns:34% 1fr}.price{font-size:1.35rem}.price small{font-size:.85rem}}
 @media(max-width:1000px){.hero{grid-template-columns:54% 46%;min-height:362px}h1{font-size:clamp(3.2rem,6.1vw,3.8rem)}.wide{display:none}.ctas .btn{padding:11px 16px;font-size:.94rem}.ctas .compare{padding:11px}.ctas{gap:8px}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.bar nav{gap:20px;margin-left:12px}.catalog{row-gap:18px;grid-template-columns:auto 1fr auto}.card .mark{width:42px;height:42px}.waves{max-width:220px}.intro p{max-width:96%}footer .wrap{gap:20px;flex-wrap:wrap}.filters{grid-area:2/1/3/4;justify-self:start}.catalog #find{grid-row:3}.filters button{padding:9px 17px}.filters button:not(.active){border:1px solid var(--line)}.filters{gap:8px}.faq{grid-template-columns:1fr;gap:14px}.how article{gap:3%}}
-@media(max-width:780px){.bar nav,.fav-header{display:none}.mobile{display:grid}.bar{height:70px}.brand{font-size:1.62rem;gap:7px}.brand svg{width:32px}.actions{gap:2px}.user{margin:0 2px;padding:0 14px;height:39px}.ctas .btn{font-size:.9rem}.ctas .compare{padding:10px}.hero{grid-template-columns:56% 44%}.scene .etch{width:111%;transform:translateX(-1%)}h1{font-size:5.95vw}.hero{min-height:334px}.intro p{font-size:1rem}.hero .ctas{margin-top:20px;gap:3px}.how article{grid-template-columns:1fr;gap:25px;margin-top:24px}.how h3{margin:4px 0}.how article>div{display:grid;grid-template-columns:40px 1fr;gap:2px}.how article i{grid-row:span 2;align-self:start;margin-top:4px}.how article p{grid-column:2}.faq,.how{padding:36px 0 42px}.card .foot{flex-wrap:wrap}.catalog{padding:28px 0 40px}.card{padding:18px}}
+@media(max-width:950px){.bar nav a:not(.guide-link),.fav-header{display:none}.bar nav{margin-left:0}.mobile{display:grid}}
+@media(max-width:780px){.bar{height:70px}.brand{font-size:1.62rem;gap:7px}.brand svg{width:32px}.actions{gap:2px}.user{margin:0 2px;padding:0 14px;height:39px}.ctas .btn{font-size:.9rem}.ctas .compare{padding:10px}.hero{grid-template-columns:56% 44%}.scene .etch{width:111%;transform:translateX(-1%)}h1{font-size:5.95vw}.hero{min-height:334px}.intro p{font-size:1rem}.hero .ctas{margin-top:20px;gap:3px}.how article{grid-template-columns:1fr;gap:25px;margin-top:24px}.how h3{margin:4px 0}.how article>div{display:grid;grid-template-columns:40px 1fr;gap:2px}.how article i{grid-row:span 2;align-self:start;margin-top:4px}.how article p{grid-column:2}.faq,.how{padding:36px 0 42px}.card .foot{flex-wrap:wrap}.catalog{padding:28px 0 40px}.card{padding:18px}}
 @media(max-width:670px){html{scrollbar-gutter:auto}.hero{display:flex;flex-direction:column;text-align:center;gap:10px;padding:42px 0 16px}.intro{width:100%}h1{font-size:clamp(2rem,10.8vw,4.1rem);letter-spacing:-.052em;line-height:1.01;margin-bottom:16px}.intro p{max-width:340px;margin:auto;font-size:1rem;line-height:1.44}.ctas{justify-content:center}.hero .ctas{gap:8px;margin-top:22px}.ctas .btn{gap:7px;min-height:45px;padding:10px 14px}.scene{width:min(95%,370px);margin:2px auto 0}.scene .etch{width:100%;transform:none}.grid{grid-template-columns:1fr;gap:14px}.card{padding:21px 22px}.card h3{margin-top:16px}.card p{margin-bottom:20px}.card .foot{padding-top:15px}.card .foot .btn{padding:10px 18px}.filters{gap:5px;width:100%;justify-content:space-between}.filters button{font-size:.89rem;padding:9px 0;flex:1 1 auto}.catalog{gap:18px 0}.catalog h2{font-size:clamp(1.54rem,6.8vw,2rem)}.tools{gap:6px}.tools button.round{width:36px;min-width:36px}.tools .ico{width:18px}.how,.faq{font-size:1rem}.faq summary{font-size:1rem}.faq h2,.how h2{font-size:1.88rem}.panel-body{padding:0 18px 24px}.panel-top{padding:18px}.panel-top h2{font-size:1.72rem}.panel-top .round{min-width:36px;width:36px}.compare-grid{column-gap:8px}.compare-grid section{padding:12px 8px}.compare-grid .features{font-size:.92rem;overflow-wrap:anywhere}.compare-grid .features li{gap:5px}.compare-grid .features .ico{display:none}.compare-grid .price small{display:block;margin-left:0}.compare-grid .selectBox select{font-size:.92rem}.compare-grid .mark{width:34px;height:34px}.panel-body .row{gap:10px}.compare-grid .btn{font-size:.9rem}dialog.side{border-radius:0}footer .wrap{flex-direction:column;align-items:flex-start;gap:15px}footer .brand{margin:0}.row{flex-wrap:wrap}.row .sp{min-width:86px}.row .round{width:35px;min-width:35px}}
 @media(max-width:375px){.user span{display:none}.user{width:38px;justify-content:center;padding:0}.hero .ctas{gap:4px}.ctas .btn{font-size:.87rem;padding:10px 12px}.ctas .btn .ico{width:16px}.compare .ico{display:none}.hero{padding-top:32px}.hero .intro p{font-size:.94rem}.card{padding:18px}.filters button{font-size:.83rem}.catalog h2{font-size:1.42rem}}
 @media(prefers-reduced-motion:reduce){*,*:after,*:before{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
@@ -700,6 +706,17 @@ footer .mail{color:var(--ink);font-weight:500;text-decoration:underline;text-und
 @media(max-width:870px){.actions .fav-header{display:none}.bar nav{gap:16px;margin-left:0}}
 @media(max-width:430px){.user{padding:0 10px}.actions .round{min-width:36px;width:36px}.filters button{padding-inline:6px;font-size:.875rem}}
 @media(max-width:375px){.filters button{font-size:.84rem}.brand{gap:4px}.actions .round{min-width:34px;width:34px}.bar .actions{gap:0}.actions .user{padding:0}.manage-link{font-size:.92rem}}
+@media(max-width:550px){
+ .bar{width:calc(100% - 24px)}
+ .bar .user{width:38px;justify-content:center;padding:0}
+ .bar .user span{display:none}
+ .bar .guide-link{font-size:.92rem}
+ .bar .guide-link svg{display:none}
+ .bar .cur{margin-right:0}
+}
+@media(max-width:430px){.bar:has(#manage:not([hidden])) .brand span{display:none}}
+@media(max-width:365px){.bar .brand span{display:none}}
+
 `],
   // Installed to an iPhone's home screen, the site may send notifications there too.
   "/manifest.webmanifest":["application/manifest+json", JSON.stringify({name:'Murr',short_name:'Murr',lang:'ru',start_url:'/',display:'standalone',background_color:'#f8f6f0',theme_color:'#f8f6f0',
@@ -992,7 +1009,7 @@ async function run(btn){
  if(working)return;
  const change=()=>{pending='';refresh();bag()};
  switch(a){
- case 'menu':panel('menu','Меню','<div class="menu"><a href="#catalog">Каталог</a><a href="#how">Как купить</a><a href="#faq">Вопросы</a><button data-a="saved">Избранное</button><button data-a="compare">Сравнение</button><button data-a="user">Личный кабинет</button>'+(me?.account?'<button data-a="messages">Сообщения'+(me.inbox?' · '+me.inbox:'')+'</button>':'')+'<button data-a="support">Поддержка</button></div>','side');break;
+ case 'menu':panel('menu','Меню','<div class="menu"><a href="#catalog">Каталог</a><a href="/guides">Гайды</a><a href="#how">Как купить</a><a href="#faq">Вопросы</a><button data-a="saved">Избранное</button><button data-a="compare">Сравнение</button><button data-a="user">Личный кабинет</button>'+(me?.account?'<button data-a="messages">Сообщения'+(me.inbox?' · '+me.inbox:'')+'</button>':'')+'<button data-a="support">Поддержка</button></div>','side');break;
  case 'reload':location.reload();break;
  case 'user':case 'saved':case 'profile':await initial;await api('me');account(a);break;
  case 'messages':await initial;await api('me');if(me.account)await messages();else account('profile');break;
@@ -1842,7 +1859,7 @@ export default {async fetch(request,env){
  const [mime,content]=files[path];
  // Public property verification tags belong only on the canonical Murr homepage.
  const body=path==='/'&&new URL(request.url).origin==='https://murr.ac'
-  ?content.replace('</head>','<meta name="google-site-verification" content="9gI5JB-yTOqkYeo2Juah834SYsg0WxsidbqbJr4GkKM"><meta name="yandex-verification" content="889dd538f9a0bee2"></head>')
+  ?content.replace('</head>','<link rel="canonical" href="https://murr.ac/"><meta property="og:url" content="https://murr.ac/"><meta property="og:site_name" content="Murr"><script type="application/ld+json">{"@context":"https://schema.org","@type":"WebSite","name":"Murr","url":"https://murr.ac/"}</script><meta property="og:title" content="Murr — подписки и гайды по Claude"><meta property="og:type" content="website"><meta property="og:image" content="https://murr.ac/icon-512.png"><meta name="google-site-verification" content="9gI5JB-yTOqkYeo2Juah834SYsg0WxsidbqbJr4GkKM"><meta name="yandex-verification" content="889dd538f9a0bee2"></head>')
   :content;
  return new Response(request.method==='HEAD'?null:body,{headers:{
  'content-type':mime+'; charset=utf-8','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','cache-control':'private, no-store',

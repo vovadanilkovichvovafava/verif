@@ -96,7 +96,13 @@ function checkArticle(html,path,active){
 function checkIndex(html,path,active){
  const targets=links(html,path),prefix=prefixOf(path);
  for(const article of paths)assert(targets.includes(prefix+article),path+' missing '+article);
- if(path==='/')assert(targets.includes('/en/guides'));
+ if(path==='/'){
+  assert(targets.includes('/en/guides'));
+  const nav=staticHtml(html).match(/<header>.*?<nav\b[^>]*>(.*?)<\/nav>.*?<\/header>/s)?.[1];
+  assert(nav,'missing storefront header navigation');
+  assert.deepEqual(links(nav,'/'),['/#catalog','/guides','/#how','/#faq']);
+  assert.match(nav,/<a href="\/guides"[^>]*>.*?Гайды<\/a>/);
+ }
  if(path===prefix+'/guides'){
   const sales=targets.filter(href=>href.includes('/materials/'));
   assert.deepEqual([...new Set(sales)].sort(),active.map(key=>prefix+material(key)).sort(),path+' material links');
@@ -116,7 +122,8 @@ function checkHead(html,path){
  const prefix=prefixOf(path),plain=path.slice(prefix.length);
  assert.equal(knownLanding(path),path);
  assert.equal(attr(tags(clean,'html')[0],'lang'),prefix?'en':'ru');
- const alternates=tags(head,'link').filter(tag=>attr(tag,'rel')==='alternate');
+ const alternates=tags(head,'link').filter(tag=>attr(tag,'rel')==='alternate'&&attr(tag,'hreflang'));
+ assert.deepEqual(tags(head,'link').filter(tag=>attr(tag,'type')==='application/rss+xml').map(tag=>attr(tag,'href')),[origin+prefix+'/guides/feed.xml']);
  assert.deepEqual(alternates.map(tag=>[attr(tag,'hreflang'),attr(tag,'href')]),[['ru',origin+plain],['en',origin+'/en'+plain]]);
  assert(links(html,path).includes(prefix?plain:'/en'+plain),path+' missing language switch');
  const nodes=Array.from(html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g),m=>JSON.parse(m[1]));
@@ -180,15 +187,21 @@ async function checkPages(active,full=false){
  const sitemap=await samePage('/sitemap.xml');
  assert.match(sitemap.headers.get('content-type')||'',/^(application|text)\/xml\b/i);
  const urls=Array.from(sitemap.text.matchAll(/<loc>\s*([^<]+?)\s*<\/loc>/gi),m=>m[1]);
- assert.deepEqual(urls.sort(),available.map(path=>origin+path).sort());
+ assert.deepEqual(urls.sort(),['/',...available].map(path=>origin+path).sort());
  for(const [,block] of sitemap.text.matchAll(/<url>(.*?)<\/url>/g)){
   const page=block.match(/<loc>(.*?)<\/loc>/)[1].slice(origin.length).replace(/^\/en\//,'/');
+  if(page==='/'){assert.equal(tags(block,'xhtml:link').length,0);continue}
   assert.deepEqual(tags(block,'xhtml:link').map(t=>[attr(t,'hreflang'),attr(t,'href')]),[['ru',origin+page],['en',origin+'/en'+page]]);
  }
 }
 try{
  const publicHome=await (await worker.fetch(new Request('https://murr.ac/'),{})).text();
  const head=publicHome.split('</head>')[0];
+ assert(head.includes('<link rel="canonical" href="https://murr.ac/">'));
+ assert(head.includes('<meta name="description"'));
+ assert.deepEqual(JSON.parse(head.match(/<script type="application\/ld\+json">(.+?)<\/script>/)[1]),{
+  '@context':'https://schema.org','@type':'WebSite',name:'Murr',url:'https://murr.ac/'
+ });
  for(const tag of ['google-site-verification','yandex-verification']){
   assert.equal(head.split('name="'+tag+'"').length,2);
   assert(!(await (await worker.fetch(new Request('https://example.test/'),{})).text()).includes(tag));
@@ -196,6 +209,18 @@ try{
  await start('public');
  assert.match((await call('/team-cost.js')).text,/function teamCost/);
  await checkPages([]);
+ for(const prefix of ['', '/en']){
+  const path=prefix+'/guides/feed.xml';
+  const feed=await samePage(path);
+  assert.match(feed.headers.get('content-type'),/^application\/rss\+xml/);
+  assert.equal(tags(feed.text,'item').length,paths.length);
+  await call(path,200,'HEAD');
+  for(const p of [prefix+'/guides',prefix+'/guides/claude-projects']){
+   const redir=await call(p+'/?utm_source=x',308);
+   assert.equal(redir.headers.get('location'),p+'?utm_source=x');
+  }
+  await call(prefix+'/guides/missing/',404);
+ }
  for(const path of localized(['/guides/no-such-guide','/materials/cp','/materials/unknown'])){
   for(const method of ['GET','HEAD'])await call(path,404,method);
  }
@@ -253,7 +278,7 @@ try{
  const closed=(await samePage('/robots.txt')).text;
  assert.match(closed,/^Disallow:\s*\/\s*$/im);
  assert.doesNotMatch(closed,/^Sitemap:/im);
- for(const path of ['/sitemap.xml','/team-cost.js','/examples/duplicates.csv','/books-demo.js',...localized([...free,...keys.map(material)])]){
+ for(const path of ['/sitemap.xml','/guides/feed.xml','/en/guides/feed.xml','/team-cost.js','/examples/duplicates.csv','/books-demo.js',...localized([...free,...keys.map(material)])]){
   for(const agent of agents)await call(path,[401,404],'GET',agent);
   await call(path,[401,404],'HEAD');
  }

@@ -85,11 +85,11 @@ function listing(urls){
  const paths=urls.map(url=>new URL(url).pathname);
  const rows=paths.filter(path=>!path.startsWith('/en/')).map(path=>{
   const en='/en'+path;
-  return `<tr><td>${esc(pageNames.get(path)||path)}<small>${path.startsWith('/materials/')?'Карточка PDF':path==='/guides'?'Оглавление':'Статья'}</small></td>
+  return `<tr><td>${esc(pageNames.get(path)||path)}<small>${path==='/'?'Витрина':path.startsWith('/materials/')?'Карточка PDF':path==='/guides'?'Оглавление':'Статья'}</small></td>
    <td><a href="${esc(path)}" target="_blank" rel="noopener">${esc(path)} ↗</a></td>
    <td>${paths.includes(en)?`<a href="${esc(en)}" target="_blank" rel="noopener">${esc(en)} ↗</a>`:'—'}</td></tr>`;
  }).join('');
- return `<div class="row"><a href="/sitemap.xml" target="_blank" rel="noopener">Карта сайта ↗</a><a href="/admin/seo/index">Проверить индексацию →</a></div>
+ return `<div class="row"><a href="/sitemap.xml" target="_blank" rel="noopener">Карта сайта ↗</a><a href="/guides/feed.xml">RSS на русском ↗</a><a href="/en/guides/feed.xml">RSS in English ↗</a><a href="/admin/seo/index">Проверить индексацию →</a></div>
  <section><div class="row"><h2>Опубликовано · ${paths.length} URL</h2><a href="/admin#plans">Управлять товарами</a></div>
  ${text('У статей и карточек есть русская и английская версии. Сами PDF на русском. Карточка привязана к номеру товара и сохраняет адрес при переименовании.')}
  ${table(['Материал','Русская версия','English'],rows,'В карте сайта пока нет страниц.')}</section>`;
