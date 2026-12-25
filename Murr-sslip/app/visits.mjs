@@ -16,7 +16,7 @@ export function deviceOf(ua,{touch=0,model=''}={}){
   const tablet=/iPad/.test(ua)||(/Macintosh/.test(ua)&&touch>1),android=/Android/.test(ua);
   const os=/Windows/.test(ua)?'Windows':/iPhone|iPod/.test(ua)?'iOS':tablet?'iPadOS':android?'Android':/CrOS/.test(ua)?'ChromeOS':/Mac OS X/.test(ua)?'macOS':/Linux/.test(ua)?'Linux':'Другая';
   const device=/SmartTV|SMART-TV|AppleTV|Android TV|\bTV\b/.test(ua)?'Телевизор':os==='iOS'||(android&&/Mobile/.test(ua))||/Windows Phone/.test(ua)?'Телефон':os==='iPadOS'||android?'Планшет':'Компьютер';
-  const named=[[/Telegram/i,'Telegram'],[/Instagram/,'Instagram'],[/FBAN|FBAV/,'Facebook'],[/musical_ly|BytedanceWebview|TikTok/i,'TikTok'],[/VKAndroidApp|VKClient|vkShare/i,'ВКонтакте'],
+  const named=[[/Telegram/i,'Telegram'],[/Barcelona/,'Threads'],[/Instagram/,'Instagram'],[/FBAN|FBAV/,'Facebook'],[/musical_ly|BytedanceWebview|TikTok/i,'TikTok'],[/VKAndroidApp|VKClient|vkShare/i,'ВКонтакте'],
     [/YaBrowser|YaApp_|YaSearch/,'Яндекс Браузер'],[/OPR\/|Opera|OPT\//,'Opera'],[/Edg(e|A|iOS)?\//,'Edge'],[/SamsungBrowser/,'Samsung Internet'],[/MiuiBrowser/,'Mi Browser'],[/HuaweiBrowser/,'Huawei Browser'],
     [/Vivaldi/,'Vivaldi'],[/DuckDuckGo/,'DuckDuckGo'],[/; wv\)/,'Встроенный браузер'],[/FxiOS|Firefox/,'Firefox'],[/CriOS|Chrome\//,'Chrome'],[/Version\/[\d.]+.*Safari/,'Safari'],[/AppleWebKit/,'Встроенный браузер']];
   // Recent Android browsers replace the model with the letter K and tell the real one only to the page's script.
@@ -24,21 +24,25 @@ export function deviceOf(ua,{touch=0,model=''}={}){
   return {device,os,browser:named.find(([sign])=>sign.test(ua))?.[1]||'Другой',model:clean(model,60)||(/^(K|wv|U|Mobile|Tablet)$/.test(written)?'':clean(written,60))};
 }
 
-const brands=[[/^(tg|telegram)$|^t\.me$|(^|\.)telegram\.(org|me)$|^org\.telegram\./,'Telegram'],[/^(ig|instagram)$|(^|\.)instagram\.com$|^com\.instagram\./,'Instagram'],[/^(fb|facebook)$|(^|\.)(facebook|fb)\.com$|^com\.facebook\./,'Facebook'],
+// Threads comes before Instagram: its Android application is called com.instagram.barcelona.
+const brands=[[/^threads$|(^|\.)threads\.(net|com)$|^com\.instagram\.barcelona$/,'Threads'],[/^(tg|telegram)$|^t\.me$|(^|\.)telegram\.(org|me)$|^org\.telegram\./,'Telegram'],[/^(ig|instagram|ig_(web|embed)[a-z_]*)$|(^|\.)instagram\.com$|^com\.instagram\./,'Instagram'],[/^(fb|facebook)$|(^|\.)(facebook|fb)\.com$|^com\.facebook\./,'Facebook'],
   [/^(vk|vkontakte)$|(^|\.)vk\.(com|ru|cc)$|^com\.vkontakte\./,'ВКонтакте'],[/^(yt|youtube)$|(^|\.)youtube\.com$|^youtu\.be$/,'YouTube'],[/^(tt|tiktok)$|(^|\.)tiktok\.com$/,'TikTok'],
-  [/^(x|twitter)$|^t\.co$|(^|\.)(twitter|x)\.com$/,'X (Twitter)'],[/^threads$|(^|\.)threads\.(net|com)$/,'Threads'],[/^reddit$|(^|\.)reddit\.com$/,'Reddit'],[/^discord$|(^|\.)discord\.com$/,'Discord'],
-  [/^whatsapp$|(^|\.)whatsapp\.com$|^wa\.me$/,'WhatsApp'],[/^dzen$|(^|\.)dzen\.ru$/,'Дзен'],[/^(ya|yandex)$|(^|\.)(yandex\.[a-z.]{2,6}|ya\.ru)$/,'Яндекс'],[/^google$|(^|\.)google\.[a-z.]{2,6}$|^com\.google\./,'Google'],
+  [/^(x|twitter)$|^t\.co$|(^|\.)(twitter|x)\.com$/,'X (Twitter)'],[/^reddit$|(^|\.)reddit\.com$/,'Reddit'],[/^discord$|(^|\.)discord\.com$/,'Discord'],
+  [/^whatsapp$|(^|\.)whatsapp\.com$|^wa\.me$/,'WhatsApp'],[/^dzen$|(^|\.)dzen\.ru$/,'Дзен'],[/^(yandex\.[a-z.]{2,6}|ya\.ru|ru\.yandex\.searchplugin)$/,'Яндекс, поиск'],[/^(ya|yandex)$|(^|\.)(yandex\.[a-z.]{2,6}|ya\.ru)$|^(com|ru)\.yandex\./,'Яндекс'],
+  [/^(google\.[a-z.]{2,6}|com\.google\.android\.googlequicksearchbox)$/,'Google, поиск'],[/^mail\.google\.com$|^com\.google\.android\.gm$/,'Почта Gmail'],[/^google$|(^|\.)google\.[a-z.]{2,6}$|^com\.google\./,'Google'],
   [/^bing$|(^|\.)bing\.com$/,'Bing'],[/^duckduckgo$|(^|\.)duckduckgo\.com$/,'DuckDuckGo'],[/^mail\.?ru$|(^|\.)mail\.ru$/,'Mail.ru'],[/^chatgpt$|(^|\.)(chatgpt|openai)\.com$/,'ChatGPT'],[/^claude$|(^|\.)claude\.ai$/,'Claude'],[/(^|\.)perplexity\.ai$/,'Perplexity']];
 const named=value=>brands.find(([sign])=>sign.test(value.toLowerCase()))?.[1]||value;
-const ads={gclid:'Google, реклама',yclid:'Яндекс Директ',fbclid:'Facebook и Instagram',ttclid:'TikTok, реклама'};
-// A label in the link wins, then an advertising click, then the page the visitor came from.
+const ads={gclid:'Google, реклама',gbraid:'Google, реклама',wbraid:'Google, реклама',yclid:'Яндекс Директ',ttclid:'TikTok, реклама'};
+// These marks are added to ordinary links too, and stay in a link that is copied and passed on. They decide last.
+const marks={ysclid:'Яндекс, поиск',srsltid:'Google, поиск',fbclid:'Instagram, Threads или Facebook'};
+const apps=['Telegram','Instagram','Threads','Facebook','TikTok','ВКонтакте'];
+// A label in the link wins, then an advertising click, the page the visitor came from and the application the site is open in.
 export function sourceOf({source='',click='',referrer='',site='',browser=''}){
   let host='';
   try{const from=new URL(referrer);host=from.host.toLowerCase().replace(/^www\./,'').slice(0,100)}catch{}
   if(host===site.toLowerCase().replace(/^www\./,''))host='';
   const label=clean(source,60);
-  return {referrer:clean(host,100),source:label?named(label):click!=='fbclid'&&Object.hasOwn(ads,click)?ads[click]:host?named(host):click==='fbclid'?ads.fbclid:
-    ['Telegram','Instagram','Facebook','TikTok','ВКонтакте'].includes(browser)?browser:NONE};
+  return {referrer:clean(host,100),source:label?named(label):Object.hasOwn(ads,click)?ads[click]:host?named(host):apps.includes(browser)?browser:Object.hasOwn(marks,click)?marks[click]:NONE};
 }
 
 export function createVisits({DB,site,zone='Europe/Moscow',log=()=>{}}){
@@ -50,6 +54,8 @@ export function createVisits({DB,site,zone='Europe/Moscow',log=()=>{}}){
   try{clock=form(zone)}catch{zone='Europe/Moscow';clock=form(zone)}
   const local=at=>{const part=Object.fromEntries(clock.formatToParts(at).map(item=>[item.type,item.value]));return {day:part.year+'-'+part.month+'-'+part.day,hour:Number(part.hour)}};
   const shift=(day,days)=>new Date(Date.parse(day+'T00:00:00Z')+days*DAY).toISOString().slice(0,10);
+  // The moment the shop's day begins, whatever its time zone.
+  const begins=day=>{let low=Date.parse(day+'T00:00:00Z')-16*3600000,high=low+32*3600000;while(high-low>1){const middle=Math.floor((low+high)/2);if(local(middle).day>=day)high=middle;else low=middle}return high};
   const CURRENT='(SELECT id FROM murr_visits WHERE visitor=? AND last>? ORDER BY last DESC LIMIT 1)';
 
   // Continues the session of this browser: its clock, its account and one more step.
@@ -96,12 +102,18 @@ export function createVisits({DB,site,zone='Europe/Moscow',log=()=>{}}){
     return {again:false};
   }
 
+  // How the client found the shop: the first known source of this browser. It stays with the account when old visits are removed.
+  const remember=(key,user)=>{
+    const first=name=>'(SELECT '+name+' FROM murr_visits WHERE visitor=? ORDER BY CASE WHEN source=? THEN 1 ELSE 0 END,started LIMIT 1)';
+    return q("UPDATE murr_users SET source=COALESCE("+first('source')+",''),campaign=COALESCE("+first('campaign')+",'') WHERE id=? AND source=''",key,NONE,key,NONE,user);
+  };
+
   // Something the server itself has seen: an account, a sign-in, an order, a message.
   async function mark(key,kind,{user='',login='',detail=''}={}){
     if(!key)return;
     try{
       if(!user&&login)user=(await run(q('SELECT id FROM murr_users WHERE login=?',login)))[0].results[0]?.id||'';
-      await run(...step(key,user,kind,detail,Date.now()));
+      await run(...step(key,user,kind,detail,Date.now()),...(kind==='signup'&&user?[remember(key,user)]:[]));
     }catch(err){log('mark '+kind+': '+err.message)}
   }
 
@@ -126,13 +138,16 @@ export function createVisits({DB,site,zone='Europe/Moscow',log=()=>{}}){
     if(STEPS.includes(search.get('step'))){where.push('EXISTS (SELECT 1 FROM murr_visit_events e WHERE e.visit=v.id AND e.kind=?)');args.push(search.get('step'))}
     if(/^[a-z0-9-]{1,64}$/i.test(search.get('product')||'')){where.push("EXISTS (SELECT 1 FROM murr_visit_events e WHERE e.visit=v.id AND e.kind='product' AND e.detail=?)");args.push(search.get('product'))}
     const page=Math.min(10000,Math.max(1,Math.trunc(Number(search.get('page')))||1)),fits=' FROM murr_visits v WHERE '+where.join(' AND ');
-    const unit=days===1?'hour':'day';
-    const [live,sum,line,steps,products,count,list,...groups]=await run(
+    const unit=days===1?'hour':'day',from=new Date(begins(since)).toISOString();
+    const [live,sum,line,steps,products,clients,sales,count,list,...groups]=await run(
       q('SELECT COUNT(DISTINCT visitor) AS n FROM murr_visits WHERE last>?',Date.now()-LIVE),
       q('SELECT COUNT(*) AS sessions,COUNT(DISTINCT visitor) AS visitors,CAST(COALESCE(SUM(fresh),0) AS BIGINT) AS fresh,CAST(COALESCE(SUM(active),0) AS BIGINT) AS active FROM murr_visits WHERE day>=?',since),
       q('SELECT '+unit+' AS slot,COUNT(*) AS sessions,COUNT(DISTINCT visitor) AS visitors FROM murr_visits WHERE day>=? GROUP BY '+unit,since),
       q('SELECT e.kind,COUNT(DISTINCT e.visit) AS n FROM murr_visit_events e JOIN murr_visits v ON v.id=e.visit WHERE v.day>=? GROUP BY e.kind',since),
       q("SELECT e.detail,COUNT(DISTINCT e.visit) AS n,(SELECT p.name FROM murr_products p WHERE p.id=e.detail) AS name FROM murr_visit_events e JOIN murr_visits v ON v.id=e.visit WHERE v.day>=? AND e.kind='product' AND e.detail<>'' GROUP BY e.detail ORDER BY n DESC,e.detail LIMIT 50",since),
+      q('SELECT source AS name,COUNT(*) AS n FROM murr_users WHERE created>=? GROUP BY source',from),
+      // Orders and money by the source of the client who paid, not of the visit in which the order was made.
+      q("SELECT u.source AS name,COUNT(*) AS n,CAST(COALESCE(SUM(o.paid_cents),0) AS BIGINT) AS cents FROM cabinet_orders o JOIN murr_users u ON o.user_id='user-'||u.id WHERE o.created>=? AND o.paid_cents>0 AND o.status<>'cancelled' GROUP BY u.source",from),
       q('SELECT COUNT(*) AS n'+fits,...args),
       q('SELECT v.*,(SELECT u.login FROM murr_users u WHERE u.id=v.user_id) AS login'+fits+' ORDER BY v.started DESC,v.id LIMIT ? OFFSET ?',...args,PAGE,(page-1)*PAGE),
       ...GROUPS.map(name=>q('SELECT '+name+' AS name,COUNT(*) AS n FROM murr_visits WHERE day>=? GROUP BY '+name+' ORDER BY n DESC,name LIMIT 50',since)));
@@ -144,7 +159,11 @@ export function createVisits({DB,site,zone='Europe/Moscow',log=()=>{}}){
     const slots=new Map(line.results.map(row=>[String(row.slot),{sessions:Number(row.sessions),visitors:Number(row.visitors)}]));
     const names=days===1?Array.from({length:24},(_,hour)=>String(hour)):Array.from({length:days},(_,index)=>shift(since,index));
     const total=sum.results[0],sessions=Number(total.sessions),tally=new Map(steps.results.map(row=>[row.kind,Number(row.n)]));
-    return {days,zone,keep:KEEP,live:Number(live.results[0].n),sessions,visitors:Number(total.visitors),fresh:Number(total.fresh),average:sessions?Math.round(Number(total.active)/sessions):0,
+    const origins=new Map(),origin=name=>{if(!origins.has(name))origins.set(name,{name,sessions:0,clients:0,orders:0,paid:0});return origins.get(name)};
+    for(const row of groups[0].results)origin(row.name).sessions=Number(row.n);
+    for(const row of clients.results)origin(row.name).clients=Number(row.n);
+    for(const row of sales.results)Object.assign(origin(row.name),{orders:Number(row.n),paid:Number(row.cents)/100});
+    return {origins:[...origins.values()].sort((a,b)=>b.paid-a.paid||b.clients-a.clients||b.sessions-a.sessions),days,zone,keep:KEEP,live:Number(live.results[0].n),sessions,visitors:Number(total.visitors),fresh:Number(total.fresh),average:sessions?Math.round(Number(total.active)/sessions):0,
       line:names.map(slot=>({slot,...(slots.get(slot)||{sessions:0,visitors:0})})),steps:STEPS.map(kind=>({kind,n:tally.get(kind)||0})),
       products:products.results.map(row=>({id:row.detail,name:row.name||'',n:Number(row.n)})),
       groups:Object.fromEntries(GROUPS.map((name,index)=>[name,groups[index].results.map(row=>({name:row.name,n:Number(row.n)}))])),

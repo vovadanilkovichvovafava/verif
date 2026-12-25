@@ -26,8 +26,12 @@ assert.deepEqual(kind('Mozilla/5.0 (Linux; Android 14; SM-X710 Build/UP1A) Apple
 assert.deepEqual(kind('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 YaBrowser/25.12 Safari/537.36').slice(1,3),['Windows','Яндекс Браузер']);
 const from=(input,site='murr.ac')=>sourceOf({site,...input}).source;
 assert.equal(from({referrer:'https://t.me/'}),'Telegram');
-assert.equal(from({referrer:'https://www.google.com/'}),'Google');
-assert.equal(from({referrer:'https://yandex.ru/search?text=x'}),'Яндекс');
+for(const [input,name] of [[{referrer:'https://www.google.com/'},'Google, поиск'],[{referrer:'https://www.google.co.uk/'},'Google, поиск'],[{referrer:'android-app://com.google.android.googlequicksearchbox/'},'Google, поиск'],
+ [{referrer:'https://mail.google.com/'},'Почта Gmail'],[{referrer:'https://yandex.ru/search?text=x'},'Яндекс, поиск'],[{referrer:'https://ya.ru/'},'Яндекс, поиск'],[{click:'ysclid'},'Яндекс, поиск'],[{click:'yclid',referrer:'https://yandex.ru/'},'Яндекс Директ'],
+ [{click:'ysclid',referrer:'https://t.me/'},'Telegram'],[{click:'ysclid',browser:'Telegram'},'Telegram'],[{referrer:'https://l.instagram.com/',click:'fbclid'},'Instagram'],[{source:'ig'},'Instagram'],[{source:'ig_web_copy_link'},'Instagram'],
+ [{browser:'Instagram',click:'fbclid'},'Instagram'],[{referrer:'https://l.threads.com/',click:'fbclid'},'Threads'],[{referrer:'android-app://com.instagram.barcelona/'},'Threads'],[{referrer:'android-app://com.instagram.android/'},'Instagram'],
+ [{source:'Threads'},'Threads'],[{browser:'Threads'},'Threads'],[{click:'fbclid'},'Instagram, Threads или Facebook'],[{click:'gbraid'},'Google, реклама']])assert.equal(from(input),name,JSON.stringify(input));
+assert.equal(deviceOf('Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/22C152 Barcelona 361.0.0.30.109 (iPhone14,5; iOS 18_2)').browser,'Threads');
 assert.equal(from({referrer:'https://evil-google.example/'}),'evil-google.example');
 assert.equal(from({referrer:'https://murr.ac/terms'}),'Прямой заход');
 assert.equal(from({referrer:'https://t.me/',source:'blogger_anna'}),'blogger_anna');
@@ -126,6 +130,32 @@ try{
  await owner('/api/admin/visits?id='+'0'.repeat(24),404);await owner('/api/admin/visits?id=1',404);
  await phone('/api/admin/visits',401);
 
+ // The client keeps the source of the first visit, and orders are counted for it.
+ const client=async login=>(await owner('/api/admin/users')).users.find(u=>u.login===login);
+ assert.deepEqual([(await client('visitor_one')).source,(await client('visitor_one')).campaign],['Telegram','winter']);
+ const billed=(await owner('/api/admin')).orders.find(o=>o.id===placed.orders[0].id);assert.deepEqual([billed.source,billed.campaign],['Telegram','winter']);
+ assert.ok(!('source' in placed.orders[0]),'the buyer is not shown the source');
+ const table=async()=>(await look()).origins;
+ assert.deepEqual(await table(),[{name:'Telegram',sessions:1,clients:1,orders:1,paid:20},{name:'Прямой заход',sessions:1,clients:0,orders:0,paid:0}]);
+ // A direct visit first, a search later: the search is what is known about the client. An account without any visit has no source.
+ const seeker=browser(agents.mac);await seeker('/');await seeker('/api/visit',200,{kind:'open'});
+ await sql("UPDATE murr_visits SET last=last-3600000,started=started-3600000 WHERE os='macOS'");
+ await seeker('/api/visit',200,{kind:'open',referrer:'https://www.google.com/'});
+ await sql("UPDATE murr_visits SET last=last-3600000,started=started-1800000 WHERE os='macOS'");
+ await seeker('/api/visit',200,{kind:'open',referrer:'https://l.instagram.com/'});
+ await seeker('/api/account/register',200,{login:'visitor_two',password:'long enough password'});
+ assert.equal((await client('visitor_two')).source,'Google, поиск');
+ const blind=browser();await blind('/');await blind('/api/account/register',200,{login:'visitor_three',password:'long enough password'});
+ assert.equal((await client('visitor_three')).source,'');
+ // A cancelled order brings no money.
+ await owner('/api/admin/balance',200,{login:'visitor_two',amount:20});
+ const undone=await seeker('/api/orders',200,{...bill,requestId:randomUUID()});
+ assert.equal((await table()).find(r=>r.name==='Google, поиск').paid,20);
+ await seeker('/api/cancel',200,{id:undone.orders[0].id});
+ assert.deepEqual((await table()).find(r=>r.name==='Google, поиск'),{name:'Google, поиск',sessions:1,clients:1,orders:0,paid:0});
+ assert.deepEqual((await table()).find(r=>r.name===''),{name:'',sessions:0,clients:1,orders:0,paid:0});
+ await sql("DELETE FROM murr_visit_events WHERE visit IN (SELECT id FROM murr_visits WHERE os='macOS')");await sql("DELETE FROM murr_visits WHERE os='macOS'");
+
  // Neither the address, nor the full link, nor what was typed is stored.
  const stored=JSON.stringify([await sql('SELECT * FROM murr_visits'),await sql('SELECT * FROM murr_visit_events')]);
  for(const secret of [phone.address,desk.address,'secret=1','Секретный','long enough','Mozilla'])assert.ok(!stored.includes(secret),secret);
@@ -161,5 +191,6 @@ try{
  assert.equal((await sql("SELECT * FROM murr_visits WHERE id='"+row.id+"'")).length,0);
  assert.equal((await sql("SELECT * FROM murr_visit_events WHERE visit='"+row.id+"'")).length,0);
  assert.equal((await sql('SELECT * FROM murr_visits')).length,2);
+ assert.equal((await sql("SELECT source FROM murr_users WHERE login='visitor_one'"))[0].source,'Telegram','the client keeps the source when the visit is gone');
  console.log('PASS visits');
 }finally{await stop();rmSync(dir,{recursive:true,force:true})}

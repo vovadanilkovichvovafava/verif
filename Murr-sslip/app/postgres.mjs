@@ -193,6 +193,11 @@ CREATE INDEX murr_visit_events_by_visit ON murr_visit_events (visit, seq);
 `,`
 UPDATE cabinet_orders SET message='Заказ выполнен.' WHERE message='Тестовая выдача оформлена. Списания и активации подписки не было.';
 UPDATE murr_settings SET value=TRIM(REPLACE(value,'Магазин работает в тестовом режиме: оплата на сайте не списывается, подписка автоматически не активируется.','')) WHERE key='ai_notes';
+`,`
+ALTER TABLE murr_users ADD COLUMN source TEXT NOT NULL DEFAULT '';
+ALTER TABLE murr_users ADD COLUMN campaign TEXT NOT NULL DEFAULT '';
+UPDATE murr_visits SET source='Google, поиск' WHERE source='Google' AND referrer LIKE 'google.%';
+UPDATE murr_visits SET source='Яндекс, поиск' WHERE source='Яндекс' AND (referrer LIKE 'yandex.%' OR referrer='ya.ru');
 `];
 
 // The worker writes SQLite placeholders. Number them, leaving quoted text alone.

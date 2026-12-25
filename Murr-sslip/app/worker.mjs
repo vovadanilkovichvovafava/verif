@@ -336,7 +336,7 @@ async function cabinet(request, env) {
     if (!manage) {
       if (uid.startsWith("user-")) {
         extra.account = statements.length;
-        statements.push(sql("SELECT login,name,contact,telegram FROM murr_users WHERE id=?", uid.slice(5)));
+        statements.push(sql("SELECT login,name,contact,telegram,source,campaign FROM murr_users WHERE id=?", uid.slice(5)));
       }
       if (buyerId) {
         extra.inbox = statements.length;
@@ -356,7 +356,8 @@ async function cabinet(request, env) {
       statements.push(sql(fileList));
     }
     statements.push(sql(sectionList), products(), manage
-      ? sql("SELECT " + fields + ",customer,note,(SELECT contact FROM murr_users WHERE 'user-'||murr_users.id=cabinet_orders.user_id) AS contact " +
+      ? sql("SELECT " + fields + ",customer,note,(SELECT contact FROM murr_users WHERE 'user-'||murr_users.id=cabinet_orders.user_id) AS contact," +
+            "(SELECT source FROM murr_users WHERE 'user-'||murr_users.id=cabinet_orders.user_id) AS source,(SELECT campaign FROM murr_users WHERE 'user-'||murr_users.id=cabinet_orders.user_id) AS campaign " +
             "FROM cabinet_orders " + newest + " LIMIT 1000")
       : sql("SELECT " + fields + ",request_id FROM cabinet_orders WHERE user_id=? " + newest + " LIMIT 200", uid));
     const batch = await db.batch(statements);
@@ -399,11 +400,13 @@ async function cabinet(request, env) {
       }
       // A newly stored order is announced to the shop's team. A repeated request is not.
       if (batch[0].meta.changes === 1 && typeof env.onOrder === "function") {
+        const from = extra.account < 0 ? null : batch[extra.account].results[0];
         for (const row of stored) try {
           const items = JSON.parse(row.items);
           env.onOrder({ id: row.id, user: buyerId, auto: items[0].auto === true, customer: admin ? "Администратор" : login || "Гость " + uid.slice(-6), items,
             total: row.total_cents / 100, currency: row.currency, shown: (row.shown_cents || row.total_cents) / 100, method: row.method,
-            paid: Number(row.paid_cents || 0) / 100, renews: row.renews || "" });
+            paid: Number(row.paid_cents || 0) / 100, renews: row.renews || "",
+            source: [from?.source, from?.campaign].filter(Boolean).join(", ") });
         } catch {}
       }
     }
@@ -412,7 +415,7 @@ async function cabinet(request, env) {
       method: r.method, status: r.progress, message: r.message, updated: r.updated,
       currency: r.currency, shown: (r.shown_cents || r.total_cents) / 100, history: JSON.parse(r.history),
       paid: Number(r.paid_cents || 0) / 100, renews: r.renews || "",
-      ...(manage ? { customer: r.customer, note: r.note, contact: r.contact || "" } : {})
+      ...(manage ? { customer: r.customer, note: r.note, contact: r.contact || "", source: r.source || "", campaign: r.campaign || "" } : {})
     }));
     // Hidden products are the owner's business. Only the admin page receives them.
     const files = manage ? batch[extra.files].results : [];
@@ -946,7 +949,7 @@ const tell=data=>fetch('/api/visit',{method:'POST',headers:{'Content-Type':'appl
 async function arrival(){
  const link=new URLSearchParams(location.search),read=make=>{try{return make()||''}catch{return ''}};
  let model='';try{model=(await navigator.userAgentData?.getHighEntropyValues(['model']))?.model||''}catch{}
- return {kind:'open',referrer:document.referrer,source:link.get('utm_source')||'',campaign:link.get('utm_campaign')||'',click:['gclid','yclid','ttclid','fbclid'].find(k=>link.has(k))||'',
+ return {kind:'open',referrer:document.referrer,source:link.get('utm_source')||'',campaign:link.get('utm_campaign')||'',click:['gclid','gbraid','wbraid','yclid','ttclid','ysclid','srsltid','fbclid'].find(k=>link.has(k))||'',
   zone:read(()=>Intl.DateTimeFormat().resolvedOptions().timeZone),language:navigator.language||'',screen:screen.width+'×'+screen.height,touch:navigator.maxTouchPoints||0,model}
 }
 // One report at a time, so the steps keep their order. A session that has ended is opened again first.
@@ -1055,7 +1058,7 @@ async function run(btn){
   actionsBusy(true);try{await ask('account/password',{current,next});await resume();account('profile');flash('Пароль изменён. На других устройствах нужно войти заново.')}finally{actionsBusy(false)}break
  }
  case 'sources':panel(a,'О тарифах',\`<p class="text">Murr — независимый магазин подписок Claude, он не связан с Anthropic. Цены на витрине задаёт магазин. Для сравнения функций и лимитов посмотрите описание тарифов у Anthropic.</p>\${link(companies.claude.site,'Тарифы на сайте Anthropic','btn dark full')}\`);break;
- case 'privacy':panel(a,'Данные и конфиденциальность',\`<p class="text">Данные хранятся на сервере магазина. Без аккаунта кабинет привязан к этому браузеру через cookie. К кабинету относятся избранные товары, заказы с составом, суммой, валютой, датой, статусом и способом оплаты, а также переписка с поддержкой и сообщения магазина в кабинете. На сообщения в чате поддержки может отвечать автоматический помощник. Для этого текст переписки и сведения о ваших заказах передаются внешнему сервису обработки текста. Новые заявки, обращения и ваши сообщения сотрудники магазина получают в рабочем чате в мессенджере. Если вы включили уведомления, магазин хранит адрес вашего браузера в службе уведомлений или номер чата с ботом в Telegram.</p><p class="text">Магазин ведёт учёт посещений: откуда пришли, страна, устройство, браузер и действия на витрине. IP-адрес и введённый текст в него не попадают, сторонних счётчиков нет, записи хранятся 180 дней.</p><p class="text">Если вы создали аккаунт, магазин хранит логин, имя и контакт из профиля. Пароль хранится только в виде хеша. Валюта цен определяется по стране, из которой открыт сайт, и её можно сменить в шапке.</p><p class="text">Полные условия: <a class="plainlink" href="/terms" target="_blank" rel="noopener">Пользовательское соглашение</a> и <a class="plainlink" href="/privacy" target="_blank" rel="noopener">Политика конфиденциальности</a>.</p><p class="text">По вопросам о данных и заказах пишите на <a class="plainlink" href="mailto:support@murr.ac">support@murr.ac</a>.</p><p class="text">Содержимое корзины хранится в текущей вкладке. Позиции удаляются в корзине, а заказ, который ещё не выдан, можно отменить в кабинете. Отменённые заказы остаются в истории.</p><p class="text">Магазин не запрашивает реквизиты карт и данные для входа в Claude. Ссылки на Anthropic открываются в отдельной вкладке.</p>\`);break;
+ case 'privacy':panel(a,'Данные и конфиденциальность',\`<p class="text">Данные хранятся на сервере магазина. Без аккаунта кабинет привязан к этому браузеру через cookie. К кабинету относятся избранные товары, заказы с составом, суммой, валютой, датой, статусом и способом оплаты, а также переписка с поддержкой и сообщения магазина в кабинете. На сообщения в чате поддержки может отвечать автоматический помощник. Для этого текст переписки и сведения о ваших заказах передаются внешнему сервису обработки текста. Новые заявки, обращения и ваши сообщения сотрудники магазина получают в рабочем чате в мессенджере. Если вы включили уведомления, магазин хранит адрес вашего браузера в службе уведомлений или номер чата с ботом в Telegram.</p><p class="text">Магазин ведёт учёт посещений: откуда пришли, страна, устройство, браузер и действия на витрине. IP-адрес и введённый текст в него не попадают, сторонних счётчиков нет, записи хранятся 180 дней. Источник первого перехода сохраняется в аккаунте.</p><p class="text">Если вы создали аккаунт, магазин хранит логин, имя и контакт из профиля. Пароль хранится только в виде хеша. Валюта цен определяется по стране, из которой открыт сайт, и её можно сменить в шапке.</p><p class="text">Полные условия: <a class="plainlink" href="/terms" target="_blank" rel="noopener">Пользовательское соглашение</a> и <a class="plainlink" href="/privacy" target="_blank" rel="noopener">Политика конфиденциальности</a>.</p><p class="text">По вопросам о данных и заказах пишите на <a class="plainlink" href="mailto:support@murr.ac">support@murr.ac</a>.</p><p class="text">Содержимое корзины хранится в текущей вкладке. Позиции удаляются в корзине, а заказ, который ещё не выдан, можно отменить в кабинете. Отменённые заказы остаются в истории.</p><p class="text">Магазин не запрашивает реквизиты карт и данные для входа в Claude. Ссылки на Anthropic открываются в отдельной вкладке.</p>\`);break;
  }
 }
 document.addEventListener('click',e=>{
@@ -1195,8 +1198,8 @@ aside{background:#f0eee7;border-right:1px solid #e0ddd3;position:sticky;top:0;he
 #drawer .line-item{padding:10px 0;border-top:1px solid var(--thin)}
 #drawer .line-item>div{flex:1;min-width:0}
 .sheet.people .acts{display:flex;gap:6px;flex-wrap:wrap}
-@media(max-width:720px){.sheet.people tbody tr{display:block;cursor:default}.sheet.people tbody tr td,.sheet.people tbody tr td:first-child,.sheet.people tbody tr td:last-child{display:block;position:static;text-align:left;margin:0 0 5px}.sheet.people tbody tr td:last-child{display:flex;margin:12px 0 0}.sheet.people td:nth-child(3):before{content:"Контакт: "}.sheet.people td:nth-child(4):before{content:"Баланс: "}.sheet.people td:nth-child(5):before{content:"Заказы: "}.sheet.people td:nth-child(6):before{content:"Создан: "}.sheet.people td:nth-child(2):before{content:"Имя: "}.sheet.people td:before{color:var(--muted);font-weight:400}}
-@media(min-width:721px){.sheet.people th:nth-child(1){width:14%}.sheet.people th:nth-child(2){width:13%}.sheet.people th:nth-child(3){width:15%}.sheet.people th:nth-child(4){width:12%}.sheet.people th:nth-child(5){width:10%}.sheet.people th:nth-child(6){width:11%}.sheet.people th:nth-child(7){width:25%}.sheet.people td,.sheet.people th{padding-inline:10px}.sheet.people td:first-child,.sheet.people th:first-child{padding-left:23px}}
+@media(max-width:720px){.sheet.people tbody tr{display:block;cursor:default}.sheet.people tbody tr td,.sheet.people tbody tr td:first-child,.sheet.people tbody tr td:last-child{display:block;position:static;text-align:left;margin:0 0 5px}.sheet.people tbody tr td:last-child{display:flex;margin:12px 0 0}.sheet.people td:nth-child(3):before{content:"Контакт: "}.sheet.people td:nth-child(4):before{content:"Баланс: "}.sheet.people td:nth-child(5):before{content:"Заказы: "}.sheet.people td:nth-child(6):before{content:"Создан: "}.sheet.people td:nth-child(2):before{content:"Откуда: "}.sheet.people td:before{color:var(--muted);font-weight:400}}
+@media(min-width:721px){.sheet.people th:nth-child(1){width:16%}.sheet.people th:nth-child(2){width:13%}.sheet.people th:nth-child(3){width:13%}.sheet.people th:nth-child(4){width:12%}.sheet.people th:nth-child(5){width:10%}.sheet.people th:nth-child(6){width:11%}.sheet.people th:nth-child(7){width:25%}.sheet.people td,.sheet.people th{padding-inline:10px}.sheet.people td:first-child,.sheet.people th:first-child{padding-left:23px}}
 .cat-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .cat-actions .btn{min-height:40px;padding:9px 16px;font-size:.9rem}
 .cat-actions [hidden]{display:none}
@@ -1251,6 +1254,8 @@ em.live:before{content:'';display:inline-block;width:8px;height:8px;margin-right
 .split-row .track{grid-column:1/-1;display:block;height:6px}.split-row .track u{display:block;height:100%;border-radius:5px;background:#cf7858}
 button.split-row:hover{background:#fbf4eb}button.split-row[aria-pressed=true]{background:#f8e3d6}
 .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.92em;overflow-wrap:anywhere;user-select:all}
+.origins{width:100%;border-collapse:collapse;font-size:.95rem;font-variant-numeric:tabular-nums}.origins th,.origins td{padding:11px 10px;text-align:right;border-top:1px solid var(--thin)}.origins th{font-weight:500;font-size:.88rem;color:#656156;background:#f6f4ee}.origins th:first-child,.origins td:first-child{text-align:left;padding-left:24px;overflow-wrap:anywhere}.origins th:last-child,.origins td:last-child{padding-right:24px}.origins td:first-child button{text-align:left;font-weight:560}.origins td:first-child button:hover,.origins td button[aria-pressed=true]{color:var(--accent)}.origins tbody tr:hover{background:#fbf4eb}
+.promo{padding:18px 24px 22px;border-top:1px solid var(--thin)}.promo h3{margin:0 0 5px;font-family:inherit;font-weight:600;font-size:1rem;letter-spacing:0}.promo p{margin:0 0 12px;color:var(--muted);font-size:.9rem}.promo div{display:flex;flex-wrap:wrap;gap:7px}.promo .tag{color:var(--ink);background:#f3efe7}.promo .tag:hover{background:#f8e3d6}.promo .mono{margin:12px 0 0}.footnote.pad{padding:0 24px 18px}.came{margin:6px 0 13px;color:var(--muted);font-size:.9rem}
 .tags{display:flex;gap:7px;flex-wrap:wrap}.tag{display:inline-flex;align-items:center;gap:7px;border-radius:20px;padding:7px 12px;font-size:.88rem;background:#f8e3d6;color:#983d1c}.tag .ico{width:12px;height:12px}
 .log .chip{flex:none}#visitlist .log .chip{min-width:140px}
 .facts{margin:14px 0 18px;padding:4px 16px;background:var(--sheet);border:1px solid var(--thin);border-radius:15px}
@@ -1263,7 +1268,7 @@ button.split-row:hover{background:#fbf4eb}button.split-row[aria-pressed=true]{ba
 .trail li.good:before{background:#63885b}.trail time{flex:none;color:var(--muted);font-size:.86rem;font-variant-numeric:tabular-nums}.trail .plainlink{font-size:inherit}
 .others .log{padding:12px 0}
 @media(max-width:900px){.splits{grid-template-columns:1fr}}
-@media(max-width:720px){.metrics.four{grid-template-columns:1fr 1fr}.metrics.four>div{grid-column:auto}.flow{padding-inline:16px}.period button{padding:7px 9px}#visitlist .log{flex-wrap:wrap;gap:8px 12px}#visitlist .log div{order:3;flex:1 0 100%}#visitlist .log time{margin-left:auto}#visitlist .log .chip{min-width:0}}
+@media(max-width:720px){.origins{font-size:.88rem;table-layout:fixed}.origins th{font-size:.7rem;font-weight:500;vertical-align:bottom}.origins th:first-child{width:33%}.origins th:nth-child(3){width:18%}.origins th:last-child{width:22%}.origins th,.origins td{padding:10px 5px}.origins th:first-child,.origins td:first-child{padding-left:16px}.origins th:last-child,.origins td:last-child{padding-right:16px}.promo{padding-inline:16px}.metrics.four{grid-template-columns:1fr 1fr}.metrics.four>div{grid-column:auto}.flow{padding-inline:16px}.period button{padding:7px 9px}#visitlist .log{flex-wrap:wrap;gap:8px 12px}#visitlist .log div{order:3;flex:1 0 100%}#visitlist .log time{margin-left:auto}#visitlist .log .chip{min-width:0}}
 @media(max-width:670px){.price-row{position:relative}.price-row .mover{position:absolute;right:0;top:18px}.price-row .p-info{padding-right:44px}.sec-row{flex-wrap:wrap}.sec-row .p-info{flex:1 1 60%}}
 `],
   "/admin.js":["text/javascript", `'use strict';
@@ -1533,7 +1538,7 @@ function openThread(stay){
 }
 async function loadUsers(){try{buyers=(await ask('admin/users')).users;if(view==='users'&&!drawer.open)people()}catch(e){if(ready)toast(e.message)}}
 function people(){
- root.innerHTML=\`<div class="box"><div class="box-title"><div><h2>Покупатели</h2><p class="box-sub">Аккаунты, созданные на витрине. Гости без аккаунта сюда не попадают.</p></div></div>\${buyers.length?\`<table class="sheet people"><thead><tr><th>Логин</th><th>Имя</th><th>Контакт</th><th>Баланс</th><th>Заказы</th><th>Создан</th><th></th></tr></thead><tbody>\${buyers.map(u=>\`<tr><td><b>\${escapeHTML(u.login)}</b></td><td>\${escapeHTML(u.name||'Не указано')}</td><td>\${escapeHTML(u.contact||'Не указан')}</td><td class="money">\${money(u.balance)}</td><td>\${u.orders}</td><td>\${stamp(u.created)}</td><td class="acts">\${button('write','Написать','btn dark','data-id="'+escapeHTML(u.login)+'"')}\${button('wallet','Баланс','btn outline','data-id="'+escapeHTML(u.login)+'"')}\${button('newpass','Новый пароль','btn outline','data-id="'+escapeHTML(u.login)+'"')}</td></tr>\`).join('')}</tbody></table>\`:\`<div class="blank">\${letter}<h2>Аккаунтов пока нет</h2><p>Покупатель создаёт аккаунт сам, в профиле на витрине.</p></div>\`}</div><p class="footnote">Пароли хранятся в виде хеша, увидеть их нельзя. Если покупатель забыл пароль, выдайте новый и передайте его лично.</p>\`
+ root.innerHTML=\`<div class="box"><div class="box-title"><div><h2>Покупатели</h2><p class="box-sub">Аккаунты, созданные на витрине. Откуда пришёл покупатель, запоминается при регистрации.</p></div></div>\${buyers.length?\`<table class="sheet people"><thead><tr><th>Логин</th><th>Откуда</th><th>Контакт</th><th>Баланс</th><th>Заказы</th><th>Создан</th><th></th></tr></thead><tbody>\${buyers.map(u=>\`<tr><td><b>\${escapeHTML(u.login)}</b>\${u.name?'<small>'+escapeHTML(u.name)+'</small>':''}</td><td>\${escapeHTML(u.source||'Нет данных')}\${u.campaign?'<small>'+escapeHTML(u.campaign)+'</small>':''}</td><td>\${escapeHTML(u.contact||'Не указан')}</td><td class="money">\${money(u.balance)}</td><td>\${u.orders}</td><td>\${stamp(u.created)}</td><td class="acts">\${button('write','Написать','btn dark','data-id="'+escapeHTML(u.login)+'"')}\${button('wallet','Баланс','btn outline','data-id="'+escapeHTML(u.login)+'"')}\${button('newpass','Новый пароль','btn outline','data-id="'+escapeHTML(u.login)+'"')}</td></tr>\`).join('')}</tbody></table>\`:\`<div class="blank">\${letter}<h2>Аккаунтов пока нет</h2><p>Покупатель создаёт аккаунт сам, в профиле на витрине.</p></div>\`}</div><p class="footnote">Пароли хранятся в виде хеша, увидеть их нельзя. Если покупатель забыл пароль, выдайте новый и передайте его лично.</p>\`
 }
 const parseUSD=t=>/^\\d{1,5}([.,]\\d{1,2})?$/.test(t.trim())?Number(t.trim().replace(',','.')):NaN;
 function dirty(row){
@@ -1593,6 +1598,14 @@ function split(by,rows,all,hint=''){
  return \`<section class="box split"><h2>\${by==='product'?'Какие товары смотрели':groupTitle[by]}</h2>\${top.map(r=>line(by==='product'?r.name||'Удалённый товар':valueName(by,r.name),r.n,\`data-by="\${by}" data-id="\${escapeHTML(by==='product'?r.id:r.name)}" aria-pressed="\${narrow[by]===(by==='product'?r.id:r.name)}"\`)).join('')||'<p class="footnote">Пока нет данных.</p>'}\${rest?line('Остальные',rest,''):''}\${hint?\`<p class="footnote">\${hint}</p>\`:''}</section>\`
 }
 const visitRow=v=>\`<button class="log" data-op="visit" data-id="\${v.id}">\${v.reached?far(v):''}<div><b>\${escapeHTML(visitName(v))}</b>\${v.live?'<em class="live">сейчас на сайте</em>':v.fresh?'<em>впервые</em>':''}<small>\${escapeHTML([v.source,place(v),gadget(v)].join(' · '))}</small><small>\${spent(v.active)} на сайте · \${plural(v.events,'действие','действия','действий')}</small></div><time>\${stamp(v.started)}</time></button>\`;
+const promo=[['instagram','Instagram'],['threads','Threads'],['telegram','Telegram'],['tiktok','TikTok'],['youtube','YouTube'],['vk','ВКонтакте']];
+function origins(t){
+ const top=t.origins.slice(0,12),rest=t.origins.slice(12),count=n=>n.toLocaleString('ru-RU');
+ if(rest.length)top.push(rest.reduce((sum,r)=>({...sum,sessions:sum.sessions+r.sessions,clients:sum.clients+r.clients,orders:sum.orders+r.orders,paid:sum.paid+r.paid}),{name:'Остальные',rest:true,sessions:0,clients:0,orders:0,paid:0}));
+ const name=r=>r.rest||!r.sessions?\`<span>\${escapeHTML(r.name||'Нет данных')}</span>\`:button('vpick',escapeHTML(r.name),'',\`data-by="source" data-id="\${escapeHTML(r.name)}" aria-pressed="\${narrow.source===r.name}"\`);
+ return \`<section class="box"><div class="box-title"><div><h2>Откуда приходят клиенты</h2><p class="box-sub">Аккаунты и оплаченные заказы за выбранный период. Заказ относится к источнику, с которого покупатель пришёл впервые.</p></div></div>\${top.length?\`<table class="origins"><thead><tr><th>Источник</th><th>Сессии</th><th>Аккаунты</th><th>Заказы</th><th>Оплачено, USDT</th></tr></thead><tbody>\${top.map(r=>\`<tr><td>\${name(r)}</td><td>\${count(r.sessions)}</td><td>\${count(r.clients)}</td><td>\${count(r.orders)}</td><td>\${count(r.paid)}</td></tr>\`).join('')}</tbody></table>\`:'<p class="footnote pad">Пока нет данных.</p>'}
+ <div class="promo"><h3>Ссылки для соцсетей</h3><p>Поставьте в профиль и посты ссылку с меткой: приложения часто не сообщают, откуда человек пришёл. Google и Яндекс определяются сами.</p><div>\${promo.map(([id,title])=>button('promo',ic('copy')+title,'tag',\`data-id="\${id}" aria-label="Скопировать ссылку для \${title}"\`)).join('')}</div><p class="mono" id="promolink">\${escapeHTML(location.origin)}/?utm_source=instagram</p></div></section>\`
+}
 function visitors(){
  const t=traffic;
  if(!t){root.innerHTML='<div class="loading">Загружаем посещения…</div>';return}
@@ -1605,7 +1618,8 @@ function visitors(){
  <div class="metrics four"><div><span>Сессии</span><strong>\${t.sessions.toLocaleString('ru-RU')}</strong></div><div><span>Посетители</span><strong>\${t.visitors.toLocaleString('ru-RU')}</strong></div><div><span>Из них впервые</span><strong>\${t.fresh.toLocaleString('ru-RU')}</strong></div><div><span>Среднее время</span><strong>\${spent(t.average)}</strong></div></div>
  <div class="flow" role="group" aria-label="Сессии \${hours?'по часам':'по дням'}"><div class="flow-top"><span>\${max.toLocaleString('ru-RU')}</span></div><div class="flow-bars">\${t.line.map((c,i)=>\`<div class="slot\${i<t.line.length*.25?' left':i>t.line.length*.75?' right':''}" tabindex="0" aria-label="\${name(c)}: \${plural(c.sessions,'сессия','сессии','сессий')}, \${plural(c.visitors,'посетитель','посетителя','посетителей')}" data-tip="\${name(c)} · \${plural(c.sessions,'сессия','сессии','сессий')} · \${plural(c.visitors,'посетитель','посетителя','посетителей')}"><i style="height:\${c.sessions?Math.max(2,100*c.sessions/max):0}%"></i></div>\`).join('')}</div><div class="flow-days">\${t.line.map((c,i)=>\`<span>\${(hours?i:t.line.length-1-i)%every===0?name(c):''}</span>\`).join('')}</div></div></section>
  <section class="box split wide"><h2>Путь к покупке</h2>\${order.map(kind=>{const n=steps.find(x=>x.kind===kind)?.n||0,tagName=kind==='open'?'div':'button';return \`<\${tagName} \${kind==='open'?'':\`data-op="vpick" data-by="step" data-id="\${kind}" aria-pressed="\${narrow.step===kind}"\`} class="split-row"><span>\${word[kind]}</span><b>\${n.toLocaleString('ru-RU')}</b><small>\${share(n,first)}</small><i class="track"><u style="width:\${first?100*n/first:0}%"></u></i></\${tagName}>\`}).join('')}</section>
- <div class="splits">\${split('source',t.groups.source,first,\`Чтобы видеть, какая реклама работает, добавляйте к ссылке метку: <span class="mono">\${escapeHTML(location.host)}/?utm_source=telegram</span>\`)}\${split('country',t.groups.country,first)}\${split('device',t.groups.device,first)}\${split('os',t.groups.os,first)}\${split('browser',t.groups.browser,first)}\${split('product',t.products,first)}\${t.groups.campaign.some(r=>r.name)?split('campaign',t.groups.campaign,first):''}</div>
+ \${origins(t)}
+ <div class="splits">\${split('country',t.groups.country,first)}\${split('device',t.groups.device,first)}\${split('os',t.groups.os,first)}\${split('browser',t.groups.browser,first)}\${split('product',t.products,first)}\${t.groups.campaign.some(r=>r.name)?split('campaign',t.groups.campaign,first):''}</div>
  <section class="box" id="visitlist"><div class="box-title"><div><h2>Список сессий</h2><p class="box-sub">\${tags?\`Подходит: \${t.found.toLocaleString('ru-RU')}\`:'Нажмите на строку в разделах выше, чтобы отобрать сессии.'}</p></div>\${tags?\`<div class="tags">\${tags}</div>\`:''}</div>\${t.list.map(visitRow).join('')||\`<div class="blank">\${ic('eye')}<h2>\${tags?'Ничего не найдено':'Посещений пока нет'}</h2><p>\${tags?'Уберите одно из условий.':'Они появятся, когда кто-нибудь откроет витрину. Ваши заходы под паролем администратора не считаются.'}</p></div>\`}\${t.pages>1?\`<div class="sheet-foot"><span>\${t.page} из \${t.pages}</span><span>\${button('vprev','Назад','',t.page===1?'disabled':'')}\${button('vnext','Далее','',t.page===t.pages?'disabled':'')}</span></div>\`:''}</section>
  <p class="footnote">Сессия заканчивается после 30 минут без действий. Посетитель считается по браузеру: один человек с телефона и компьютера даёт двух. Дни идут по часовому поясу \${escapeHTML(t.zone)}, данные хранятся \${t.keep} дней.</p>\`
 }
@@ -1623,7 +1637,7 @@ function pop(title,body,stay=false){
 }
 const deliveryText='Заказ выполнен. Спасибо за покупку!';
 const timeline=o=>\`<details class="activity"><summary>История статусов · \${o.history.length}</summary>\${o.history.map(h=>\`<div class="step \${h.status}">\${label[h.status]}<small>\${stamp(h.at)}</small></div>\`).join('')}</details>\`;
-const lines=o=>\`<div class="info"><div class="p-head">\${ic('user')}<span>\${escapeHTML(o.customer||'Не указан')}\${o.contact?' · '+escapeHTML(o.contact):''}</span>\${o.customer?actionBtn('copy',o.id,'Скопировать имя','copy'):''}</div>\${o.items.map(i=>\`<div class="line-item">\${thumb(planBy(i.id))}<div><b>\${escapeHTML(i.name)}</b><small>\${i.qty>1?i.qty+' × '+money(i.price):i.auto?'Автовыдача'+(i.files.length?': '+escapeHTML(i.files.map(f=>f.name).join(', ')):''):planBy(i.id)?.period==='once'?'Разовая покупка':'1 месяц'}</small></div><strong>\${money(i.price*i.qty)}</strong></div>\`).join('')}<div class="total"><small>\${o.paid?'Оплачено с баланса':'Без списания'}\${o.renews?' · продление № '+o.renews.substring(0,8).toUpperCase():''}\${o.currency!=='USD'?' · покупатель видел '+buyer(o):''}</small><b>\${money(o.total)}</b></div></div>\`;
+const lines=o=>\`<div class="info"><div class="p-head">\${ic('user')}<span>\${escapeHTML(o.customer||'Не указан')}\${o.contact?' · '+escapeHTML(o.contact):''}</span>\${o.customer?actionBtn('copy',o.id,'Скопировать имя','copy'):''}</div>\${o.source?\`<p class="came">Откуда пришёл: \${escapeHTML([o.source,o.campaign].filter(Boolean).join(', '))}</p>\`:''}\${o.items.map(i=>\`<div class="line-item">\${thumb(planBy(i.id))}<div><b>\${escapeHTML(i.name)}</b><small>\${i.qty>1?i.qty+' × '+money(i.price):i.auto?'Автовыдача'+(i.files.length?': '+escapeHTML(i.files.map(f=>f.name).join(', ')):''):planBy(i.id)?.period==='once'?'Разовая покупка':'1 месяц'}</small></div><strong>\${money(i.price*i.qty)}</strong></div>\`).join('')}<div class="total"><small>\${o.paid?'Оплачено с баланса':'Без списания'}\${o.renews?' · продление № '+o.renews.substring(0,8).toUpperCase():''}\${o.currency!=='USD'?' · покупатель видел '+buyer(o):''}</small><b>\${money(o.total)}</b></div></div>\`;
 function openOrder(id){
  const o=ticket(id);if(!o)return;
  orderId=id;ack='';const active=['new','working'].includes(o.status);
@@ -1673,7 +1687,7 @@ async function sendOrder(){
 
 function download(){
  const safe=v=>{let s=String(v??'');if(/^\\s*[=+\\-@]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"'};
- const table=[['Номер','Дата UTC','Клиент','Контакт','Тариф','Сумма USDT','Валюта покупателя','Сумма покупателя','Статус','Тип'],...filtered().map(o=>[o.id,o.created,o.customer,o.contact,fmtItems(o),o.total.toFixed(2),o.currency,o.shown.toFixed(2),label[o.status],o.paid?'Оплачено с баланса':'Без списания с баланса'])];
+ const table=[['Номер','Дата UTC','Клиент','Контакт','Тариф','Сумма USDT','Валюта покупателя','Сумма покупателя','Статус','Тип','Источник','Кампания'],...filtered().map(o=>[o.id,o.created,o.customer,o.contact,fmtItems(o),o.total.toFixed(2),o.currency,o.shown.toFixed(2),label[o.status],o.paid?'Оплачено с баланса':'Без списания с баланса',o.source,o.campaign])];
  const file=URL.createObjectURL(new Blob(['\\uFEFF'+table.map(row=>row.map(safe).join(';')).join('\\r\\n')],{type:'text/csv;charset=utf-8'}));
  const a=document.createElement('a');a.href=file;a.download='murr-orders-'+new Date().toISOString().slice(0,10)+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(file),2500)
 }
@@ -1756,6 +1770,7 @@ async function run(b){
  case 'period':period=Number(id);analytics();break;
  case 'vspan':span=Number(id);leaf=1;await loadVisits();break;
  case 'vpick':{const by=b.dataset.by;if(narrow[by]===id)delete narrow[by];else narrow[by]=id;leaf=1;await loadVisits();$('#visitlist')?.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'});break}
+ case 'promo':{const url=location.origin+'/?utm_source='+id;$('#promolink').textContent=url;try{await navigator.clipboard.writeText(url);toast('Ссылка скопирована')}catch{const r=document.createRange();r.selectNodeContents($('#promolink'));const s=getSelection();s.removeAllRanges();s.addRange(r)}break}
  case 'vdrop':delete narrow[b.dataset.by];leaf=1;await loadVisits();break;
  case 'vprev':case 'vnext':leaf+=op==='vnext'?1:-1;await loadVisits();$('#visitlist')?.scrollIntoView({block:'start'});break;
  case 'visit':visit=await ask('admin/visits?id='+encodeURIComponent(id));openVisit();break;

@@ -191,10 +191,10 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
   async function users(ctx,body){
     if(!ctx.owner)return fail(401,'Войдите в Murr ещё раз.');
     if(ctx.read){
-      const [list]=await run(q('SELECT u.login,u.name,u.contact,u.created,'+
+      const [list]=await run(q('SELECT u.login,u.name,u.contact,u.created,u.source,u.campaign,'+
         '(SELECT CAST(COALESCE(SUM(l.amount_cents),0) AS BIGINT) FROM murr_ledger l WHERE l.user_id=u.id) AS balance,'+
         "(SELECT COUNT(*) FROM cabinet_orders o WHERE o.user_id='user-'||u.id) AS orders FROM murr_users u ORDER BY u.created DESC LIMIT 500"));
-      return ok({users:list.results.map(row=>({login:row.login,name:row.name,contact:row.contact,created:row.created,orders:Number(row.orders),
+      return ok({users:list.results.map(row=>({login:row.login,name:row.name,contact:row.contact,created:row.created,source:row.source,campaign:row.campaign,orders:Number(row.orders),
         balance:Number(row.balance)/100}))});
     }
     const login=loginOf(body.login);
