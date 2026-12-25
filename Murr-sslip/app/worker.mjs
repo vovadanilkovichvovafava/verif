@@ -1644,7 +1644,7 @@ function split(by,rows,all,hint=''){
 }
 const tape=v=>{const sum=k=>v.recordings.reduce((n,r)=>n+r[k],0);return button('film',ic('play')+'<span>Смотреть запись экрана<small>'+spent(sum('length'))+' · '+plural(sum('taps'),'нажатие','нажатия','нажатий')+'</small></span>','btn dark full film')};
 const visitRow=v=>\`<button class="log" data-op="visit" data-id="\${v.id}">\${v.reached?far(v):''}<div><b>\${escapeHTML(visitName(v))}</b>\${v.live?'<em class="live">сейчас на сайте</em>':v.fresh?'<em>впервые</em>':''}<small>\${escapeHTML([v.source,place(v),gadget(v)].join(' · '))}</small><small>\${spent(v.active)} на сайте · \${plural(v.events,'действие','действия','действий')}\${v.filmed?' · <span class="filmed">'+ic('play')+'есть запись</span>':''}</small></div><time>\${stamp(v.started)}</time></button>\`;
-const promo=[['instagram','Instagram'],['threads','Threads'],['telegram','Telegram'],['tiktok','TikTok'],['youtube','YouTube'],['vk','ВКонтакте']];
+const promo=[['instagram','Instagram'],['threads','Threads'],['x','X (Twitter)'],['telegram','Telegram'],['tiktok','TikTok'],['youtube','YouTube'],['vk','ВКонтакте']];
 function origins(t){
  const top=t.origins.slice(0,12),rest=t.origins.slice(12),count=n=>n.toLocaleString('ru-RU');
  if(rest.length)top.push(rest.reduce((sum,r)=>({...sum,sessions:sum.sessions+r.sessions,clients:sum.clients+r.clients,orders:sum.orders+r.orders,paid:sum.paid+r.paid}),{name:'Остальные',rest:true,sessions:0,clients:0,orders:0,paid:0}));
