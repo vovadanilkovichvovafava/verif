@@ -1,5 +1,5 @@
 // Shared navigation for the native shop console and the independent reports.
-export const toolPaths=['index','costs','competitors','ctr','telegram','pages'];
+export const toolPaths=['index','audit','costs','competitors','ctr','telegram','pages'];
 const shop=[
  ['Заявки','orders','M3 13 6 4h12l3 9v7H3z M3 13h5l2 3h4l2-3h5'],
  ['Каталог','plans','M3 3h10l9 9-10 10-9-9ZM8 7v2h2V7Z'],
@@ -16,6 +16,7 @@ const seo=[
  ['Прибыль','#profit','M12 2v20M17 7c0-4-10-4-10 1s10 2 10 8c0 5-10 5-10 1'],
  ['Себестоимость','/costs','M5 3h14v18H5zM8 7h8M9 12h1m4 0h1m-6 4h1m4 0h1'],
  ['Индексация','/index','M15 4H4v16h16V11M8 11l4 4 9-10'],
+ ['Аудит сайта','/audit','M3 4h18v16H3z M3 9h18 M7 14l3 3 6-5'],
  ['Позиции и клики','/positions','M10 3a7 7 0 1 1-.01 0M15 15l6 6M7 11l3-3 3 2'],
  ['Google','/positions?source=google','M20 7A9 9 0 1 0 21 12h-9'],
  ['Яндекс','/positions?source=yandex','M17 21V3h-5a5 5 0 0 0 0 10h3M12 13l-6 8'],

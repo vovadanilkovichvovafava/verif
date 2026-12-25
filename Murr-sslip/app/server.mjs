@@ -20,6 +20,7 @@ import {seoDashboard} from './seo-dashboard.mjs';
 import {frame,navScript,toolPaths} from './seo-nav.mjs';
 import {createSeoTools,toolsScript} from './seo-tools.mjs';
 import {createIndexMonitor} from './seo-index.mjs';
+import {createPublisher} from './seo-publish.mjs';
 import {createRanks} from './seo-ranks.mjs';
 import {createSeoDigest} from './seo-digest.mjs';
 
@@ -153,7 +154,9 @@ const getUrls=async()=>[...(await guideMap('https://murr.ac',DB)).matchAll(/<loc
 const monitor=search&&visits?createIndexMonitor({DB,getToken:search.getToken,getUrls}):null;
 const ranks=search&&visits?createRanks({DB,sealRankKey:search.sealRankKey,openRankKey:search.openRankKey}):null;
 const digest=search&&visits?createSeoDigest({DB,notifier,visits,monitor,site:origin.origin,approved:production}):null;
-const seoTools=search&&visits?createSeoTools({DB,monitor,search,ranks,digest,zone:process.env.MURR_TIMEZONE||'Europe/Moscow'}):null;
+const publisher=createPublisher({DB,getUrls,enabled:production&&open});
+if(production&&open)await publisher.init().catch(()=>console.error('[seo] Не удалось включить аудит страниц.'));
+const seoTools=search&&visits?createSeoTools({DB,monitor,search,ranks,digest,publisher,zone:process.env.MURR_TIMEZONE||'Europe/Moscow'}):null;
 const toolPages=new Map(toolPaths.map(name=>['/admin/seo/'+name,name]));
 const refreshIndex=()=>{
  if(production&&monitor)monitor.tick().catch(()=>console.error('[seo] Не удалось проверить индексацию.'));
@@ -188,6 +191,10 @@ if(shop){
    refreshIndex();
    ranks.tick().catch(()=>console.error('[seo] Не удалось проверить позиции.'));
   };
+  // Let the public router switch to this version before the first live crawl.
+  const checkPublicPages=()=>publisher.sync().catch(()=>console.error('[seo] Не удалось проверить страницы.'));
+  setTimeout(checkPublicPages,45_000).unref();
+  setInterval(checkPublicPages,15*60_000).unref();
   setImmediate(tick).unref();
   setInterval(tick,30*60_000).unref();
  }
@@ -288,6 +295,10 @@ async function handle(req,res){
  if(!open||path==='/login'||path==='/logout'||path==='/admin'||path.startsWith('/admin/')||path.startsWith('/api/'))
    res.setHeader('X-Robots-Tag','noindex, nofollow');
  // The edge may prepend its own rules. Do not override them with a blanket Allow.
+ if(open&&read&&path.endsWith('.txt')){
+  const key=publisher.keyFor(path);
+  if(key)return send(res,200,method==='HEAD'?'':key,'text/plain; charset=utf-8',{'X-Robots-Tag':'noindex'});
+ }
  if(read&&path==='/robots.txt'){
    const rules=open?'Sitemap: '+origin.origin+'/sitemap.xml\n':'User-agent: *\nDisallow: /\n';
    return send(res,200,method==='HEAD'?'':rules);
@@ -306,7 +317,15 @@ async function handle(req,res){
    }
    const canonical=path.replace(/\/+$/,'');
    const html=await guidePage(canonical,origin.origin,DB);
-   if(html===null)return send(res,404,'Не найдено');
+   if(html===null){
+    if(method==='GET')publisher.missing(canonical);
+    const en=path.startsWith('/en/'),title=en?'Page not found':'Страница не найдена';
+    const page404=`<!doctype html><html lang="${en?'en':'ru'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title} · Murr</title><link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css"></head>
+<body><main class="wrap" style="padding-block:12vh"><a href="/" class="brand"><img src="/icon.svg" width="38" alt="">Murr</a><p style="margin-top:5em">404</p><h1>${title}</h1>
+<p style="margin:1em 0 2em">${en?'This link may be out of date. Browse the current Claude exercises.':'Возможно, ссылка устарела. Все актуальные примеры и упражнения по Claude собраны в гайдах.'}</p>
+<a class="btn dark" href="${en?'/en':''}/guides">${en?'Browse guides':'Открыть гайды'} →</a></main></body></html>`;
+    return send(res,404,method==='HEAD'?'':page404,'text/html; charset=utf-8',{'X-Robots-Tag':'noindex'});
+   }
    if(path!==canonical)return send(res,308,'','text/plain; charset=utf-8',{Location:canonical+url.search});
    // The page runs independently of the storefront. Reuse its visitor cookie.
    if(method==='GET'&&!/^[a-f0-9]{64}$/.test(readCookie(req,guestName))&&!((sessions.get(sessionKey(req))||0)>Date.now()))

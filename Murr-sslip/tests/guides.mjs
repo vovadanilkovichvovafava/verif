@@ -219,7 +219,9 @@ try{
    const redir=await call(p+'/?utm_source=x',308);
    assert.equal(redir.headers.get('location'),p+'?utm_source=x');
   }
-  await call(prefix+'/guides/missing/',404);
+  const missing=await call(prefix+'/guides/missing/',404);
+  assert.equal(missing.headers.get('x-robots-tag'),'noindex');
+  assert(links(missing.text,prefix+'/guides/missing/').includes(prefix+'/guides'));
  }
  for(const path of localized(['/guides/no-such-guide','/materials/cp','/materials/unknown'])){
   for(const method of ['GET','HEAD'])await call(path,404,method);

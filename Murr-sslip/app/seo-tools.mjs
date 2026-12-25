@@ -3,7 +3,7 @@ import {pageNames} from './guides.mjs';
 // Owner-only reports. Never put API keys into the HTML, URLs, or responses.
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const sources={google:'Google',yandex:'Яндекс'};
-const names={index:'Индексация',pages:'Страницы RU / EN',costs:'Себестоимость',ctr:'Низкий CTR',competitors:'Конкуренты',telegram:'Отчёт в Telegram'};
+const names={audit:'Аудит сайта',index:'Индексация',pages:'Страницы RU / EN',costs:'Себестоимость',ctr:'Низкий CTR',competitors:'Конкуренты',telegram:'Отчёт в Telegram'};
 const num=v=>v==null?'—':Number(v).toLocaleString('ru-RU',{maximumFractionDigits:2});
 const money=v=>v==null?'—':(Number(v)/100).toFixed(2);
 const date=d=>d?esc(d.slice(0,10).split('-').reverse().join('.')):'—';
@@ -16,6 +16,8 @@ const submit=(label,disabled=false)=>`<button type="submit"${disabled?' disabled
 const detail=(label,value)=>`<div><span class="sub">${esc(label)}</span><strong>${esc(value)}</strong></div>`;
 function invalid(message){throw Object.assign(new Error('Invalid settings'),{publicError:message})}
 const style=`
+details{margin-top:16px;overflow-wrap:anywhere}summary{cursor:pointer;color:#954627}details p{margin-block:5px}
+
 *{box-sizing:border-box}
 body{margin:0;color:#282620;background:#f8f7f2;font:15px/1.53 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;font-variant-numeric:tabular-nums}
 main{padding-block:clamp(34px,6vh,76px) 90px}
@@ -81,6 +83,33 @@ function actions(){
 }
 export const toolsScript='('+actions.toString()+')();';
 
+function auditView(state,stamp){
+ const {enabled,rows,checked,busy,notice,submitted}=state;
+ const bad=rows.filter(r=>r.issues.length);
+ const line=r=>`<tr><td><a href="${esc(r.path)}" target="_blank" rel="noopener">${esc(r.path)} ↗</a><small>${esc(r.title)}</small></td>
+ <td>${r.status||'—'}</td><td>${r.incoming}</td>
+ <td>${r.issues.length?r.issues.map(x=>`<div class="warn">${esc(x)}</div>`).join(''):tag('В порядке','ok')}</td></tr>`;
+ const message=!enabled?'Проверка включается только на murr.ac.':busy?'Проверка выполняется. Обновите страницу через пару минут.':
+  checked?'Последний обход · '+stamp(checked)+' · Следующий по расписанию с '+stamp(state.next):'Ожидаем первую проверку.';
+ const cols=['Страница','HTTP','Ссылаются, стр.','Проверка'];
+ const accepted=submitted?.status===202?'Заявка на проверке ключа':'Получено IndexNow';
+ return `<div class="row"><a href="/admin/seo/pages">Страницы и RSS ↗</a><a href="/admin/seo/index">Статус в поиске →</a></div>
+ <section><div class="row"><h2>Проверка страниц</h2>
+ <form data-tool="audit"><input type="hidden" name="action" value="sync">${submit('Проверить сейчас',!enabled||busy)}</form></div>
+ ${text(message)}${error(state.error)}
+ <div class="stats">${detail('Проверено',rows.length)}${detail('Без ошибок',rows.length-bad.length)}${detail('С ошибками',bad.length)}${detail('В ответе HTTP 200',rows.filter(r=>r.status===200).length)}</div>
+ ${text('Раз в 6 часов проверяем доступность страниц карты сайта, заголовки, описания, разрешение на индексацию, основные адреса, языковые версии и ссылки внутри справочника.')}
+ ${bad.length?table(cols,bad.map(line).join('')):''}</section>
+ <section><div class="row"><h2>IndexNow</h2>${notice?tag(notice.status?'HTTP '+notice.status:'Ошибка сети',notice.ok?'ok':''):tag('Нет отправок')}</div>
+ ${text('Автоматически сообщаем об изменениях в открытых статьях и оглавлениях. Получение URL поисковиком ещё не гарантирует показ в выдаче.')}
+ ${notice&&!notice.ok?error(stamp(notice.at)+' · '+notice.count+' адресов. '+notice.message):''}
+ ${submitted?`<details><summary>${accepted} · ${submitted.paths.length} URL · ${stamp(submitted.at)}</summary>${submitted.paths.map(p=>`<p><a href="${esc(p)}" target="_blank" rel="noopener">${esc(p)}</a></p>`).join('')}</details>`:''}</section>
+ <section><h2>Запросы к отсутствующим гайдам</h2>
+ ${text('До 20 самых частых адресов с ошибкой 404 на этом сервере с '+stamp(state.started)+'. Считаем запросы к статьям /guides/claude-… на обоих языках. Запросы роботов тоже учитываются.')}
+ ${table(['Адрес','Запросы'],(state.lost||[]).map(([path,n])=>`<tr><td>${esc(path)}</td><td>${num(n)}</td></tr>`).join(''),'Таких запросов пока не было.')}</section>
+ <section><h2>Страницы без ошибок</h2>${text('В колонке «Ссылаются» указано, сколько разных страниц ведут на этот адрес внутри справочника. Ссылки на саму страницу не учитываем.')}
+ ${table(cols,rows.filter(r=>!r.issues.length).map(line).join(''),'Здесь появятся проверенные страницы.')}</section>`;
+}
 function listing(urls){
  const paths=urls.map(url=>new URL(url).pathname);
  const rows=paths.filter(path=>!path.startsWith('/en/')).map(path=>{
@@ -89,7 +118,7 @@ function listing(urls){
    <td><a href="${esc(path)}" target="_blank" rel="noopener">${esc(path)} ↗</a></td>
    <td>${paths.includes(en)?`<a href="${esc(en)}" target="_blank" rel="noopener">${esc(en)} ↗</a>`:'—'}</td></tr>`;
  }).join('');
- return `<div class="row"><a href="/sitemap.xml" target="_blank" rel="noopener">Карта сайта ↗</a><a href="/guides/feed.xml">RSS на русском ↗</a><a href="/en/guides/feed.xml">RSS in English ↗</a><a href="/admin/seo/index">Проверить индексацию →</a></div>
+ return `<div class="row"><a href="/sitemap.xml" target="_blank" rel="noopener">Карта сайта ↗</a><a href="/guides/feed.xml">RSS на русском ↗</a><a href="/en/guides/feed.xml">RSS in English ↗</a><a href="/admin/seo/audit">Аудит сайта →</a><a href="/admin/seo/index">Проверить индексацию →</a></div>
  <section><div class="row"><h2>Опубликовано · ${paths.length} URL</h2><a href="/admin#plans">Управлять товарами</a></div>
  ${text('У статей и карточек есть русская и английская версии. Сами PDF на русском. Карточка привязана к номеру товара и сохраняет адрес при переименовании.')}
  ${table(['Материал','Русская версия','English'],rows,'В карте сайта пока нет страниц.')}</section>`;
@@ -197,11 +226,12 @@ function rankView(r,stamp){
  <label class="check"><input type="checkbox" name="enabled"${r.enabled?' checked':''}> Включить проверки через SerpApi</label>
  <div class="actions">${submit('Сохранить настройки')}</div></form></section>`;
 }
-export function createSeoTools({DB,monitor,search,ranks,digest,zone}){
+export function createSeoTools({DB,monitor,search,ranks,digest,publisher,zone}){
  const stamp=d=>d&&Number.isFinite(Date.parse(d))?new Date(d).toLocaleString('ru-RU',{timeZone:zone,dateStyle:'short',timeStyle:'short'}):'—';
  const q=(sql,...args)=>DB.prepare(sql).bind(...args);
  async function page(name,params=new URLSearchParams()){
   switch(name){
+   case 'audit':return template(name,auditView(await publisher.read(),stamp));
    case 'pages':return template(name,listing((await monitor.read()).urls));
    case 'index':return template(name,indexView(await monitor.read(),stamp,(await search.read(7)).providers));
    case 'ctr':return template(name,await ctrView(search,params));
@@ -220,6 +250,10 @@ export function createSeoTools({DB,monitor,search,ranks,digest,zone}){
  async function action(name,data){
   if(!data||typeof data!=='object'||Array.isArray(data))invalid('Проверьте поля.');
   switch(name){
+   case 'audit':
+    if(data.action!=='sync')invalid('Неизвестное действие.');
+    if(!await publisher.sync(true))invalid('Проверка уже идёт или недоступна. Запускайте не чаще раза в 10 минут.');
+    break;
    case 'index':await monitor.sync(data.provider);break;
    case 'costs':{
     const {amount,since,productId}=data;

@@ -78,7 +78,7 @@ async function checkTools(guest,db){
  // The tools and Search Console share a per-session POST quota.
  const owner=browser();
  assert.equal(await owner('/login?next=costs','password='+password,303),'/admin/seo/costs');
- const pages=['index','competitors','costs','pages','telegram','ctr'];
+ const pages=['index','audit','competitors','costs','pages','telegram','ctr'];
  for(const page of pages){
   const path='/admin/seo/'+page;
   const redirect=await guest(path,undefined,303);
