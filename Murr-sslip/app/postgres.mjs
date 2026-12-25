@@ -252,6 +252,19 @@ CREATE TABLE murr_seo_jobs (
  status TEXT NOT NULL DEFAULT '',
  next_run BIGINT NOT NULL DEFAULT 0
 );
+`,`
+CREATE TABLE murr_replays (
+  visit TEXT NOT NULL,
+  part TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  at BIGINT NOT NULL,
+  lasts INTEGER NOT NULL,
+  taps INTEGER NOT NULL DEFAULT 0,
+  size INTEGER NOT NULL,
+  body BYTEA NOT NULL,
+  PRIMARY KEY (visit, part, n)
+);
+CREATE INDEX murr_replays_by_time ON murr_replays (at);
 `];
 
 // The worker writes SQLite placeholders. Number them, leaving quoted text alone.

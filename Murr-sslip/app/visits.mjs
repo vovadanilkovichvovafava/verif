@@ -1,7 +1,9 @@
 // Visits to the storefront, for the owner's «Посещения» page: sessions, where they came from, the device and the steps taken.
 // One session is one browser without a pause longer than thirty minutes. The IP address and typed text are never stored.
+// Screen recordings of the same sessions are in replay.mjs.
 import {randomBytes} from 'node:crypto';
 import {knownLanding} from './guides.mjs';
+import {FILMED} from './replay.mjs';
 
 const DAY=86400000,GAP=30*60000,STEP=45000,KEEP=180,LIMIT=300,PAGE=25,LIVE=75000;
 // What the site's own script may report. Orders, accounts and messages are recorded by the server when they really happen.
@@ -215,7 +217,7 @@ function searchPurchases(payments,visits,costs,local,registrations,from){
   funnel:{signups:signups.size,funded:funded.size,paid:paid.size}};
 }
 
-export function createVisits({DB,site,zone='Europe/Moscow',log=()=>{}}){
+export function createVisits({DB,site,zone='Europe/Moscow',recordings=async()=>[],log=()=>{}}){
   const q=(sql,...args)=>args.length?DB.prepare(sql).bind(...args):DB.prepare(sql);
   const run=(...statements)=>DB.batch(statements);
   // Days and hours are the shop's own, in the same time zone as the evening digest.
@@ -227,6 +229,9 @@ export function createVisits({DB,site,zone='Europe/Moscow',log=()=>{}}){
   // The moment the shop's day begins, whatever its time zone.
   const begins=day=>{let low=Date.parse(day+'T00:00:00Z')-16*3600000,high=low+32*3600000;while(high-low>1){const middle=Math.floor((low+high)/2);if(local(middle).day>=day)high=middle;else low=middle}return high};
   const CURRENT='(SELECT id FROM murr_visits WHERE visitor=? AND last>? ORDER BY last DESC LIMIT 1)';
+
+  // The session this browser is in now, or nothing after a long pause.
+  const current=async key=>(await run(q('SELECT id FROM murr_visits WHERE id='+CURRENT,key,Date.now()-GAP)))[0].results[0]?.id||'';
 
   // Continues the session of this browser: its clock, its account and one more step.
   // Time counts only between two signals close to each other, so a forgotten tab adds nothing.
@@ -302,7 +307,7 @@ export function createVisits({DB,site,zone='Europe/Moscow',log=()=>{}}){
     }catch(err){log('mark '+kind+': '+err.message)}
   }
 
-  const plainRow=row=>({id:row.id,visitor:row.visitor.slice(-6).toUpperCase(),login:row.login||'',started:Number(row.started),last:Number(row.last),active:Number(row.active),fresh:Number(row.fresh)===1,events:Number(row.events),
+  const plainRow=row=>({id:row.id,visitor:row.visitor.slice(-6).toUpperCase(),login:row.login||'',started:Number(row.started),last:Number(row.last),active:Number(row.active),fresh:Number(row.fresh)===1,events:Number(row.events),filmed:Number(row.filmed||0),
     source:row.source,campaign:row.campaign,referrer:row.referrer,country:row.country,city:row.city,zone:row.zone,language:row.language,device:row.device,model:row.model,os:row.os,browser:row.browser,screen:row.screen});
 
   async function one(id){
@@ -311,8 +316,8 @@ export function createVisits({DB,site,zone='Europe/Moscow',log=()=>{}}){
       q("SELECT e.kind,e.detail,e.at,(SELECT p.name FROM murr_products p WHERE p.id=e.detail AND e.kind IN ('product','cart')) AS name FROM murr_visit_events e WHERE e.visit=? ORDER BY e.seq LIMIT 400",id));
     const row=found.results[0];if(!row)return null;
     // Earlier visits of the same browser, or of the same account on another device.
-    const [others]=await run(q("SELECT v.*,u.login FROM murr_visits v LEFT JOIN murr_users u ON u.id=v.user_id WHERE v.id<>? AND (v.visitor=? OR (v.user_id<>'' AND v.user_id=?)) ORDER BY v.started DESC LIMIT 20",id,row.visitor,row.user_id));
-    return {...plainRow(row),live:Number(row.last)>Date.now()-LIVE,steps:steps.results.map(item=>({kind:item.kind,detail:item.detail,name:item.name||'',at:Number(item.at)})),others:others.results.map(plainRow)};
+    const [others]=await run(q("SELECT v.*,"+FILMED+" AS filmed,u.login FROM murr_visits v LEFT JOIN murr_users u ON u.id=v.user_id WHERE v.id<>? AND (v.visitor=? OR (v.user_id<>'' AND v.user_id=?)) ORDER BY v.started DESC LIMIT 20",id,row.visitor,row.user_id));
+    return {...plainRow(row),live:Number(row.last)>Date.now()-LIVE,steps:steps.results.map(item=>({kind:item.kind,detail:item.detail,name:item.name||'',at:Number(item.at)})),recordings:await recordings(id),others:others.results.map(plainRow)};
   }
 
   async function overview(search){
@@ -334,7 +339,7 @@ export function createVisits({DB,site,zone='Europe/Moscow',log=()=>{}}){
       // Orders and money by the source of the client who paid, not of the visit in which the order was made.
       q("SELECT "+ORIGIN+" AS name,COUNT(*) AS n,CAST(COALESCE(SUM(o.paid_cents),0) AS BIGINT) AS cents FROM cabinet_orders o JOIN murr_users u ON o.user_id='user-'||u.id WHERE o.created>=? AND o.paid_cents>0 AND o.status<>'cancelled' GROUP BY "+ORIGIN,from),
       q('SELECT COUNT(*) AS n'+fits,...args),
-      q('SELECT v.*,(SELECT u.login FROM murr_users u WHERE u.id=v.user_id) AS login'+fits+' ORDER BY v.started DESC,v.id LIMIT ? OFFSET ?',...args,PAGE,(page-1)*PAGE),
+      q('SELECT v.*,'+FILMED+' AS filmed,(SELECT u.login FROM murr_users u WHERE u.id=v.user_id) AS login'+fits+' ORDER BY v.started DESC,v.id LIMIT ? OFFSET ?',...args,PAGE,(page-1)*PAGE),
       ...GROUPS.map(name=>q('SELECT '+name+' AS name,COUNT(*) AS n FROM murr_visits WHERE day>=? GROUP BY '+name+' ORDER BY n DESC,name LIMIT 50',since)));
     const ids=list.results.map(row=>row.id),reached=new Map();
     if(ids.length){
@@ -427,5 +432,5 @@ export function createVisits({DB,site,zone='Europe/Moscow',log=()=>{}}){
     catch(err){log('tidy: '+err.message)}
   }
   async function start(){await tidy();setInterval(tidy,DAY).unref()}
-  return {start,report,mark,view,seo,salesFor};
+  return {start,report,mark,view,seo,salesFor,current};
 }

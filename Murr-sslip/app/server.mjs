@@ -3,6 +3,7 @@ import {createServer} from 'node:http';
 import {readFileSync,writeFileSync,mkdirSync,renameSync} from 'node:fs';
 import {randomBytes,timingSafeEqual,scrypt,createHash} from 'node:crypto';
 import {promisify} from 'node:util';
+import {gzip} from 'node:zlib';
 import {join} from 'node:path';
 import worker from './worker.mjs';
 import {ensureGuideLinks,guideMap,guidePage,guideFeed,costScript,adDemoScript,copyScript,duplicatesCsv,booksDemoScript} from './guides.mjs';
@@ -23,6 +24,7 @@ import {createIndexMonitor} from './seo-index.mjs';
 import {createPublisher} from './seo-publish.mjs';
 import {createRanks} from './seo-ranks.mjs';
 import {createSeoDigest} from './seo-digest.mjs';
+import {createReplays} from './replay.mjs';
 
 process.umask(0o077);
 // PUBLIC_ORIGIN is the only address the site answers on. Outside the local test address it must be HTTPS.
@@ -88,7 +90,7 @@ if(databaseUrl){
   const {DatabaseSync}=await import('node:sqlite');
   const db=new DatabaseSync(join(data,'murr.sqlite'));
   db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;');
-  const migrations=['0000_cabinet.sql','0001_management.sql','0002_shop.sql','0003_feedback.sql','0004_balance.sql','0005_catalog.sql','0006_delivery.sql','0007_visits.sql','0008_wording.sql','0009_sources.sql','0010_heard.sql','0011_seo.sql','0012_search.sql','0013_seo_tools.sql'];
+  const migrations=['0000_cabinet.sql','0001_management.sql','0002_shop.sql','0003_feedback.sql','0004_balance.sql','0005_catalog.sql','0006_delivery.sql','0007_visits.sql','0008_wording.sql','0009_sources.sql','0010_heard.sql','0011_seo.sql','0012_search.sql','0013_seo_tools.sql','0014_replays.sql'];
   const version=db.prepare('PRAGMA user_version').get().user_version;
   if(version>migrations.length)throw Error('Schema is newer than this version');
   const transaction=fn=>{db.exec('BEGIN IMMEDIATE');try{const result=fn();db.exec('COMMIT');return result}catch(err){db.exec('ROLLBACK');throw err}};
@@ -149,7 +151,7 @@ const reachActions={};
 const reach=open?createReach({DB,site:origin.origin,local,notifier,actions:reachActions,log:line=>console.log('[reach] '+line)}):null;
 const shop=open?createShop({DB,secure:!local,fixed:process.env.MURR_FX_FIXED||'',log:line=>console.log('[security] '+line),assistant,notifier,reach}):null;
 // How the storefront is used. The owner's own visits are not counted.
-const visits=open?createVisits({DB,site:origin.host,zone:process.env.MURR_TIMEZONE||'Europe/Moscow',log:line=>console.error('[visits] '+line)}):null;
+const visits=open?createVisits({DB,recordings:id=>replays.recordings(id),site:origin.host,zone:process.env.MURR_TIMEZONE||'Europe/Moscow',log:line=>console.error('[visits] '+line)}):null;
 const getUrls=async()=>[...(await guideMap('https://murr.ac',DB)).matchAll(/<loc>([^<]+)<\/loc>/g)].map(m=>m[1]);
 const monitor=search&&visits?createIndexMonitor({DB,getToken:search.getToken,getUrls}):null;
 const ranks=search&&visits?createRanks({DB,sealRankKey:search.sealRankKey,openRankKey:search.openRankKey}):null;
@@ -161,8 +163,11 @@ const toolPages=new Map(toolPaths.map(name=>['/admin/seo/'+name,name]));
 const refreshIndex=()=>{
  if(production&&monitor)monitor.tick().catch(()=>console.error('[seo] Не удалось проверить индексацию.'));
 };
+// Screen recordings of those visits. MURR_REPLAY_MB is the room they may take in the database, 0 turns recording off.
+const room=/^\d{1,6}$/.test(process.env.MURR_REPLAY_MB||'')?Number(process.env.MURR_REPLAY_MB):300;
+const replays=open?createReplays({DB,current:visits.current,limit:room*1048576,log:line=>console.error('[replay] '+line)}):null;
 if(shop){
- await visits.start();await assistant.start();await shop.start();await reach.start();env.FX=shop.fx;env.REACH=reach.state;
+ await visits.start();await replays.start();await assistant.start();await shop.start();await reach.start();env.FX=shop.fx;env.REACH=reach.state;
  reachActions.write=async(user,text)=>(await shop.write(user,text))?.body.error||'';
  // The team chat acts with the owner's rights, through the same order rules as the admin page.
  const asOwner=async(path,body)=>{
@@ -213,14 +218,14 @@ function bucket(address){
 const clientOf=req=>bucket(String(req.headers['cf-connecting-ip']||(req.headers['x-forwarded-for']||req.socket.remoteAddress||'').split(',').at(-1)).trim().slice(0,64));
 // Counters per ten-minute window. spend() takes one unit and says whether the budget still had room.
 const budgets=new Map();
-function spend(key,limit,span=600000){
+function spend(key,limit,span=600000,cost=1){
  const now=Date.now();let budget=budgets.get(key);
  if(!budget||budget.until<=now){
   if(!budget&&budgets.size>=60000)return false;
   budget={count:0,until:now+span};budgets.set(key,budget);
  }
  if(budget.count>=limit)return false;
- budget.count++;return true;
+ budget.count+=cost;return true;
 }
 // Security events go to the container log. An address may add three lines per window, so a flood cannot fill it.
 const note=(event,req,detail='')=>{
@@ -402,7 +407,7 @@ async function handle(req,res){
   if(read&&api&&!spend('read:'+clientOf(req),900))return limited();
   // Pages and scripts are the same for everyone, so only API calls look the session up in the database.
   user=api?await shop.identify(req):null;
-  if(!read&&path!=='/api/visit'&&!mayWrite(req,path,user)){note('write-limit',req,path);return limited()}
+  if(!read&&path!=='/api/visit'&&path!=='/api/replay'&&!mayWrite(req,path,user)){note('write-limit',req,path);return limited()}
   let token=readCookie(req,guestName);
   const known=/^[a-f0-9]{64}$/.test(token);
   if(known)guest='guest-'+sha(token).slice(0,32);
@@ -531,6 +536,25 @@ async function handle(req,res){
   if(method==='HEAD')return send(res,200,'',type);
   const report=await visits.seo(url.searchParams);
   return send(res,200,html?frame(seoDashboard(report)):JSON.stringify(report),type);
+ }
+ // Pieces of a screen recording. They belong to the visit this browser is in.
+ if(path==='/api/replay'){
+  if(read)return send(res,405);
+  if((req.headers['content-type']||'').split(';')[0].trim().toLowerCase()!=='application/json')return send(res,415);
+  const who=clientOf(req);
+  if(!replays||auth||!seat)return send(res,200,'{"stop":true}',json);
+  if(!spend('replay:'+who,900)||!spend('replay-size:'+who,24*1048576,600000,Number(req.headers['content-length'])||1048576))return send(res,429,'{}',json);
+  const bytes=await getBytes(req,1048576);
+  let told;try{told=JSON.parse(bytes.toString('utf8'))}catch{return send(res,400)}
+  const out=await replays.accept({key:seat,may:()=>spend('replay-new:'+who,60)},told);
+  return out?send(res,200,JSON.stringify(out),json):send(res,400);
+ }
+ if(path==='/api/admin/replay'){
+  if(!read)return send(res,405);
+  const out=replays?await replays.view(url.searchParams):{status:404,body:{error:'Записи ведутся только на открытой витрине.'}};
+  const text=JSON.stringify(out.body);
+  if(!/\bgzip\b/.test(String(req.headers['accept-encoding']||'')))return send(res,out.status,text,json);
+  return send(res,out.status,await promisify(gzip)(text),json,{'Content-Encoding':'gzip'});
  }
  if(path==='/api/admin/visits'){
   if(!read)return send(res,405);
