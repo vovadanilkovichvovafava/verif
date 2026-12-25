@@ -60,7 +60,7 @@ try{
  await owner('/login?next=admin',303,'password='+encodeURIComponent(password),true);
  let desk=await owner('/api/admin/assistant');
  assert.equal(desk.configured,true);assert.equal(desk.enabled,true);assert.equal(desk.model,'qwen/qwen3-235b-a22b-2507');assert.equal(desk.today,0);
- assert.match(desk.notes,/тестовом режиме/);
+ assert.match(desk.notes,/^Заявку обрабатывает оператор/);
  await buyer('/api/admin/assistant',401);
 
  // A buyer with an order asks a question. The assistant answers in the chat within seconds.
@@ -79,7 +79,7 @@ try{
  assert.equal(calls[0].body.model,'qwen/qwen3-235b-a22b-2507');assert.equal(calls[0].body.max_tokens,400);
  const brief=calls[0].body.messages[0];
  assert.equal(brief.role,'system');
- for(const part of ['Claude Pro: 20 USDT','Claude Team Standard: 25 USDT за одно место','тестовом режиме','Аккаунт с логином asker_1','Баланс покупателя: 30 USDT','деньги на балансе','№ '+placed.id.slice(0,8).toUpperCase(),'1 800 ₽','[ОПЕРАТОР]'])assert(brief.content.includes(part),'нет в инструкции: '+part);
+ for(const part of ['Claude Pro: 20 USDT','Claude Team Standard: 25 USDT за одно место','Заявку обрабатывает оператор','Аккаунт с логином asker_1','Баланс покупателя: 30 USDT','деньги на балансе','№ '+placed.id.slice(0,8).toUpperCase(),'1 800 ₽','[ОПЕРАТОР]'])assert(brief.content.includes(part),'нет в инструкции: '+part);
  assert.deepEqual(calls[0].body.messages.slice(1),[{role:'user',content:'Сколько стоит Claude Pro?'}]);
  // An answered question does not wait for the owner.
  let threads=(await owner('/api/admin/support')).threads;
@@ -113,7 +113,7 @@ try{
  await second('/api/support',200,{body:'Как быстро выдают?'});
  await settled(second,2);
  assert(calls[2].body.messages[0].content.includes('Выдача занимает до 15 минут.'));
- assert(!calls[2].body.messages[0].content.includes('тестовом режиме'));
+ assert(!calls[2].body.messages[0].content.includes('Заявку обрабатывает оператор'));
  const third=browser();
  await third('/api/support',200,{body:'Тут будет сбой'});
  await pause(700);
