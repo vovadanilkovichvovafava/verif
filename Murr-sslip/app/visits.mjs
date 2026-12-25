@@ -1,6 +1,7 @@
 // Visits to the storefront, for the owner's «Посещения» page: sessions, where they came from, the device and the steps taken.
 // One session is one browser without a pause longer than thirty minutes. The IP address and typed text are never stored.
 import {randomBytes} from 'node:crypto';
+import {knownLanding} from './guides.mjs';
 
 const DAY=86400000,GAP=30*60000,STEP=45000,KEEP=180,LIMIT=300,PAGE=25,LIVE=75000;
 // What the site's own script may report. Orders, accounts and messages are recorded by the server when they really happen.
@@ -37,7 +38,7 @@ const brands=[[/^threads$|(^|\.)threads\.(net|com)$|^com\.instagram\.barcelona$/
   [/^(google\.[a-z.]{2,6}|com\.google\.android\.googlequicksearchbox)$/,'Google, поиск'],[/^mail\.google\.com$|^com\.google\.android\.gm$/,'Почта Gmail'],[/^google$|(^|\.)google\.[a-z.]{2,6}$|^com\.google\./,'Google'],
   [/^bing$|(^|\.)bing\.com$/,'Bing'],[/^duckduckgo$|(^|\.)duckduckgo\.com$/,'DuckDuckGo'],[/^mail\.?ru$|(^|\.)mail\.ru$/,'Mail.ru'],[/^chatgpt$|(^|\.)(chatgpt|openai)\.com$/,'ChatGPT'],[/^claude$|(^|\.)claude\.ai$/,'Claude'],[/(^|\.)perplexity\.ai$/,'Perplexity']];
 const named=value=>brands.find(([sign])=>sign.test(value.toLowerCase()))?.[1]||value;
-const ads={gclid:'Google, реклама',gbraid:'Google, реклама',wbraid:'Google, реклама',yclid:'Яндекс Директ',ttclid:'TikTok, реклама'};
+const ads={msclkid:'Bing, реклама',dclid:'Google, реклама',gad_source:'Google, реклама',gad_campaignid:'Google, реклама',gclid:'Google, реклама',gbraid:'Google, реклама',wbraid:'Google, реклама',yclid:'Яндекс Директ',ttclid:'TikTok, реклама'};
 // These marks are added to ordinary links too, and stay in a link that is copied and passed on. They decide last.
 const marks={ysclid:'Яндекс, поиск',srsltid:'Google, поиск',fbclid:'Instagram, Threads или Facebook'};
 const apps=['Telegram','Instagram','Threads','Facebook','TikTok','ВКонтакте'];
@@ -48,6 +49,63 @@ export function sourceOf({source='',click='',referrer='',site='',browser=''}){
   if(host===site.toLowerCase().replace(/^www\./,''))host='';
   const label=clean(source,60);
   return {referrer:clean(host,100),source:label?named(label):Object.hasOwn(ads,click)?ads[click]:host?named(host):apps.includes(browser)?browser:Object.hasOwn(marks,click)?marks[click]:NONE};
+}
+
+// Shared by the storefront and the independent reading pages. Send only the
+// referring origin and the name of a click marker, never the ID or search query.
+export function entrySignal(restart=false){
+  const tags=new URLSearchParams();
+  if(!restart)for(const [k,v] of new URLSearchParams(location.search))tags.append(k.toLowerCase(),v.trim());
+  let referrer='';
+  if(!restart)try{
+    const url=new URL(document.referrer);
+    if(['https:','http:','android-app:'].includes(url.protocol))referrer=url.protocol+'//'+url.host;
+  }catch{}
+  const click=['gclid','gbraid','wbraid','dclid','gad_source','gad_campaignid','msclkid','yclid','ttclid','fbclid','twclid','ysclid','srsltid'].find(k=>tags.has(k))||'';
+  const tagged=['utm_source','utm_medium','utm_campaign'].some(k=>tags.getAll(k).length>1);
+  return {kind:'open',landing:location.pathname,referrer,click,tagged,source:(tags.get('utm_source')||'').slice(0,60),
+    medium:(tags.get('utm_medium')||'').slice(0,40),campaign:(tags.get('utm_campaign')||'').slice(0,80)};
+}
+
+// Standalone pages need just one open event. The shop already records further
+// steps against the same HttpOnly guest cookie when the reader moves on.
+export const readingScript='(()=>{'+entrySignal.toString()+`
+  const send=()=>{
+    const data={...entrySignal(),language:navigator.language,touch:navigator.maxTouchPoints};
+    fetch('/api/visit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),keepalive:true,referrerPolicy:'origin'}).catch(()=>{});
+  };
+  if(document.prerendering)document.addEventListener('prerenderingchange',send,{once:true});else send();
+})();`;
+
+const engines=new Map();
+for(const [engine,list] of [
+  ['Google','google.com google.ru google.by google.kz google.com.ua google.am google.az google.ge google.kg google.uz google.md google.co.uk google.de google.fr google.pl google.lt google.lv google.ee google.it google.es google.ca google.com.br google.com.tr google.com.au google.co.in google.co.jp google.com.hk google.nl google.ch google.at google.fi google.se google.co.il google.ae google.co.id google.com.mx google.ro google.cz google.rs google.sk google.pt google.co.nz google.co.za'],
+  ['Яндекс','ya.ru yandex.ru yandex.by yandex.com yandex.kz yandex.uz yandex.com.tr'],
+  ['Bing','bing.com'],['DuckDuckGo','duckduckgo.com html.duckduckgo.com lite.duckduckgo.com'],
+  ['Yahoo','search.yahoo.com search.yahoo.co.jp'],['Brave','search.brave.com'],
+  ['Ecosia','ecosia.org'],['Mail.ru','go.mail.ru'],['Baidu','baidu.com m.baidu.com']
+])for(const host of list.split(' '))engines.set(host,engine);
+
+export function organicEngine(body,site=''){
+  // Keep the first impression immutable, even when the general traffic report
+  // later attributes a direct session to an ad or a questionnaire answer.
+  if(body.tagged||body.click&&!['ysclid','srsltid'].includes(body.click))return '';
+  const medium=clean(body.medium,40).toLowerCase(),source=clean(body.source,60).toLowerCase();
+  if(medium&&!['organic','seo'].includes(medium))return '';
+  if(!medium&&(source||clean(body.campaign,80)))return '';
+  let u;
+  try{u=new URL(clean(body.referrer,500))}catch{return ''}
+  const host=u.hostname.toLowerCase().replace(/^www\./,'');
+  if(!host||host===site.toLowerCase().split(':')[0].replace(/^www\./,'')||u.username||u.password||u.port)return '';
+  let engine='';
+  if(u.protocol==='android-app:'){
+    if(host==='com.google.android.googlequicksearchbox')engine='Google';
+    if(host==='ru.yandex.searchplugin')engine='Яндекс';
+  }else if(['http:','https:'].includes(u.protocol))engine=engines.get(host)||'';
+  if(!engine)return '';
+  if(source&&source!==engine.toLowerCase()&&engines.get(source)!==engine&&!(engine==='Яндекс'&&['ya','yandex'].includes(source)))return '';
+  if(body.click==='ysclid'&&engine!=='Яндекс'||body.click==='srsltid'&&engine!=='Google')return '';
+  return engine;
 }
 
 export function createVisits({DB,site,zone='Europe/Moscow',log=()=>{}}){
@@ -96,10 +154,14 @@ export function createVisits({DB,site,zone='Europe/Moscow',log=()=>{}}){
       const {day,hour}=local(now);
       const land=/^[A-Z][A-Z0-9]$/.test(country)&&country!=='XX'?country:'';
       const zoneName=clean(body.zone,60),language=clean(body.language,20),screen=/^\d{2,5}×\d{2,5}$/.test(body.screen||'')?body.screen:'';
-      const row={id:randomBytes(12).toString('hex'),visitor:key,user_id:user,day,hour,started:now,last:now,source:from.source,campaign:clean(body.campaign,80),referrer:from.referrer,
+      const landing=knownLanding(body.landing),search_engine=landing?organicEngine(body,site):null;
+      const row={landing,search_engine,id:randomBytes(12).toString('hex'),visitor:key,user_id:user,day,hour,started:now,last:now,source:from.source,campaign:clean(body.campaign,80),referrer:from.referrer,
         country:land,city:clean(city,80),zone:/^[A-Za-z0-9_+/-]*$/.test(zoneName)?zoneName:'',language:/^[A-Za-z0-9-]*$/.test(language)?language:'',...what,screen};
       const names=Object.keys(row);
-      await run(q('INSERT INTO murr_visits ('+names.join(',')+',fresh) SELECT '+names.map(()=>'?').join(',')+
+      // Serialize concurrent first opens of the same visitor inside the batch.
+      // SQLite already has BEGIN IMMEDIATE. Postgres needs a per-visitor lock.
+      const lock=DB.dialect==='postgres'?[q('SELECT pg_advisory_xact_lock(39117,hashtext(?))',key)]:[];
+      await run(...lock,q('INSERT INTO murr_visits ('+names.join(',')+',fresh) SELECT '+names.map(()=>'?').join(',')+
         ',CASE WHEN EXISTS (SELECT 1 FROM murr_visits WHERE visitor=?) THEN 0 ELSE 1 END WHERE NOT EXISTS (SELECT 1 FROM murr_visits WHERE visitor=? AND last>?)',
         ...Object.values(row),key,key,now-GAP));
     }
@@ -176,6 +238,27 @@ export function createVisits({DB,site,zone='Europe/Moscow',log=()=>{}}){
       list:list.results.map(row=>({...plainRow(row),live:Number(row.last)>Date.now()-LIVE,reached:reached.get(row.id)||[]}))};
   }
 
+  async function seo(search){
+    const value=Number(search.get('days')),days=[1,7,30,90].includes(value)?value:7;
+    const today=local(Date.now()).day,since=shift(today,1-days),unit=days===1?'hour':'day';
+    const window=' FROM murr_visits WHERE day BETWEEN ? AND ?';
+    const organic=window+" AND search_engine<>''";
+    const [sum,counts,chart,engines,pages]=await run(
+      q('SELECT COUNT(*) AS all_visits,COUNT(search_engine) AS measured'+window,since,today),
+      q('SELECT COUNT(*) AS sessions,COUNT(DISTINCT visitor) AS visitors'+organic,since,today),
+      q('SELECT '+unit+' AS slot,COUNT(*) AS n'+organic+' GROUP BY '+unit,since,today),
+      ...['search_engine','landing'].map(field=>q('SELECT '+field+' AS name,COUNT(*) AS n'+organic+' GROUP BY '+field+' ORDER BY n DESC,name',since,today)));
+    const totals=sum.results[0],total=Number(totals.measured),unknown=Number(totals.all_visits)-total;
+    const slots=new Map(chart.results.map(row=>[String(row.slot),Number(row.n)]));
+    const line=Array.from({length:days===1?24:days},(_,i)=>{
+      const slot=days===1?String(i):shift(since,i);
+      return {slot,n:slots.get(slot)||0};
+    });
+    const breakdown=res=>res.results.map(row=>({name:row.name,n:Number(row.n)}));
+    return {days,zone,since,today,total,unknown,line,sessions:Number(counts.results[0].sessions),
+      visitors:Number(counts.results[0].visitors),engines:breakdown(engines),pages:breakdown(pages)};
+  }
+
   async function view(search){
     const id=search.get('id');
     if(id===null)return {status:200,body:await overview(search)};
@@ -190,5 +273,5 @@ export function createVisits({DB,site,zone='Europe/Moscow',log=()=>{}}){
     catch(err){log('tidy: '+err.message)}
   }
   async function start(){await tidy();setInterval(tidy,DAY).unref()}
-  return {start,report,mark,view};
+  return {start,report,mark,view,seo};
 }

@@ -5,12 +5,14 @@ import {randomBytes,timingSafeEqual,scrypt,createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 import {join} from 'node:path';
 import worker from './worker.mjs';
+import {guideMap,guidePage,costScript} from './guides.mjs';
 import {createCatalog,fileLimit,pictureLimit} from './catalog.mjs';
 import {createShop} from './shop.mjs';
 import {createAssistant} from './assistant.mjs';
 import {createNotifier} from './telegram.mjs';
 import {createReach} from './reach.mjs';
-import {createVisits} from './visits.mjs';
+import {createVisits,readingScript} from './visits.mjs';
+import {seoDashboard} from './seo-dashboard.mjs';
 
 process.umask(0o077);
 // PUBLIC_ORIGIN is the only address the site answers on. Outside the local test address it must be HTTPS.
@@ -76,7 +78,7 @@ if(databaseUrl){
   const {DatabaseSync}=await import('node:sqlite');
   const db=new DatabaseSync(join(data,'murr.sqlite'));
   db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;');
-  const migrations=['0000_cabinet.sql','0001_management.sql','0002_shop.sql','0003_feedback.sql','0004_balance.sql','0005_catalog.sql','0006_delivery.sql','0007_visits.sql','0008_wording.sql','0009_sources.sql','0010_heard.sql'];
+  const migrations=['0000_cabinet.sql','0001_management.sql','0002_shop.sql','0003_feedback.sql','0004_balance.sql','0005_catalog.sql','0006_delivery.sql','0007_visits.sql','0008_wording.sql','0009_sources.sql','0010_heard.sql','0011_seo.sql'];
   const version=db.prepare('PRAGMA user_version').get().user_version;
   if(version>migrations.length)throw Error('Schema is newer than this version');
   const transaction=fn=>{db.exec('BEGIN IMMEDIATE');try{const result=fn();db.exec('COMMIT');return result}catch(err){db.exec('ROLLBACK');throw err}};
@@ -249,6 +251,25 @@ async function handle(req,res){
  if(!read&&method!=='POST'&&method!=='PUT')return send(res,405);
  if(!read&&(req.headers.origin!==origin.origin||(req.headers['sec-fetch-site']&&req.headers['sec-fetch-site']!=='same-origin')))return send(res,403);
  if(read&&path==='/healthz')return send(res,200,'murr-ok');
+ if(!open||path==='/login'||path==='/logout'||path==='/admin'||path.startsWith('/admin/')||path.startsWith('/api/'))
+   res.setHeader('X-Robots-Tag','noindex, nofollow');
+ // The edge may prepend its own rules. Do not override them with a blanket Allow.
+ if(read&&path==='/robots.txt'){
+   const rules=open?'Sitemap: '+origin.origin+'/sitemap.xml\n':'User-agent: *\nDisallow: /\n';
+   return send(res,200,method==='HEAD'?'':rules);
+ }
+ if(open&&read&&path==='/reading.js')return send(res,200,method==='HEAD'?'':readingScript,'text/javascript; charset=utf-8');
+ if(read&&(path==='/sitemap.xml'||path==='/guides'||path==='/team-cost.js'||path.startsWith('/guides/')||path.startsWith('/materials/'))){
+   if(!open)return send(res,404,'Не найдено');
+   if(path==='/team-cost.js')return send(res,200,method==='HEAD'?'':costScript,'text/javascript; charset=utf-8');
+   if(path==='/sitemap.xml')return send(res,200,method==='HEAD'?'':await guideMap(origin.origin,DB),'application/xml; charset=utf-8');
+   const html=await guidePage(path,origin.origin,DB);
+   if(html===null)return send(res,404,'Не найдено');
+   // The page runs independently of the storefront. Reuse its visitor cookie.
+   if(method==='GET'&&!/^[a-f0-9]{64}$/.test(readCookie(req,guestName))&&!((sessions.get(sessionKey(req))||0)>Date.now()))
+     res.setHeader('Set-Cookie',guestCookie(randomBytes(32).toString('hex')));
+   return send(res,200,method==='HEAD'?'':html,'text/html; charset=utf-8');
+ }
  if(read&&(path==='/icon.svg'||path==='/favicon.ico'))return send(res,200,icon,'image/svg+xml',{'Cache-Control':'public, max-age=3600'});
  if(read&&drawn[path])return send(res,200,drawn[path],'image/png',{'Cache-Control':'public, max-age=86400'});
  const key=sessionKey(req),auth=(sessions.get(key)||0)>Date.now();
@@ -263,8 +284,8 @@ async function handle(req,res){
    sessions.delete(key);res.setHeader('Clear-Site-Data','"storage"');
    return redirect(res,'/login',cookie('',0))
  }
- const next=url.searchParams.get('next')==='shop'?'shop':'admin';
- const destination=next==='shop'?'/':'/admin';
+ const requested=url.searchParams.get('next'),next=['shop','seo'].includes(requested)?requested:'admin';
+ const destination=next==='shop'?'/':next==='seo'?'/admin/seo':'/admin';
  if(path==='/login'){
    if(read)return auth?redirect(res,destination):page(res,next);
    if(method!=='POST'||req.headers['content-type']?.split(';')[0]!=='application/x-www-form-urlencoded')return send(res,415);
@@ -297,6 +318,7 @@ async function handle(req,res){
  let uid='',email='',login='',user=null,guest='',seat='';
  if(auth){uid='murr-owner';email=account}
  else{
+  if(read&&path==='/admin/seo')return redirect(res,'/login?next=seo');
   if(read&&['/admin','/admin/'].includes(path))return redirect(res,'/login?next=admin');
   if(read&&path==='/'&&!open)return redirect(res,'/login?next=shop');
   if(!open||path.startsWith('/admin')||path.startsWith('/api/admin'))return send(res,401,JSON.stringify({error:'Войдите в Murr ещё раз.'}),json);
@@ -335,6 +357,15 @@ async function handle(req,res){
    country:String(req.headers['cf-ipcountry']||'').toUpperCase(),city:Buffer.from(String(req.headers['cf-ipcity']||''),'latin1').toString('utf8'),
    may:()=>spend('visit-new:'+who,60)&&spend('visit-new:*',20000,86400000)},told);
   return send(res,200,JSON.stringify(out),json);
+ }
+ if(path==='/admin/seo'||path==='/api/admin/seo'){
+  if(!auth)return send(res,401);
+  if(!read)return send(res,405);
+  if(!visits)return send(res,404,'Отчёт доступен только на открытой витрине.');
+  const html=path==='/admin/seo',type=html?'text/html; charset=utf-8':json;
+  if(method==='HEAD')return send(res,200,'',type);
+  const report=await visits.seo(url.searchParams);
+  return send(res,200,html?seoDashboard(report):JSON.stringify(report),type);
  }
  if(path==='/api/admin/visits'){
   if(!read)return send(res,405);

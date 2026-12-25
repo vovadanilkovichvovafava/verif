@@ -1,4 +1,5 @@
-import {HEARD} from './visits.mjs';
+import {studyStrip,studyCSS,studyLinks} from './guides.mjs';
+import {HEARD,entrySignal} from './visits.mjs';
 import {legalPages} from './legal.mjs';
 import {productList,sectionList,fileList,productOf} from './catalog.mjs';
 
@@ -546,6 +547,7 @@ const files = {
 <div><i data-i="user"></i><h3>Пополните баланс</h3><p>Создайте аккаунт в кабинете и напишите в поддержку. Оператор подскажет, как оплатить, и зачислит деньги на баланс.</p></div>
 <div><i data-i="bag"></i><h3>Оформите подписку</h3><p>Стоимость спишется с баланса. Статус заказа и всё, что нужно для входа, вы найдёте в личном кабинете.</p></div>
 </article></section>
+${studyStrip}
 <section class="wrap faq" id="faq"><h2>Частые вопросы</h2><div>
 <details><summary>Что входит в стоимость?</summary><p>Для подписок указана цена за месяц, для Claude Team за одно место в месяц. Гайды и другие разовые товары оплачиваются один раз. Что входит, написано в карточке товара. Валюту можно сменить в шапке сайта.</p></details>
 <details><summary>Можно ли оплатить через СБП?</summary><p>Да, через СБП можно пополнить баланс аккаунта, а с него оплачиваются заказы. Напишите в поддержку: оператор подскажет, как перевести деньги, и зачислит их.</p></details>
@@ -561,6 +563,7 @@ const files = {
   "/style.css":["text/css", `*{box-sizing:border-box}
 :root{--ink:#252420;--accent:#c85533;--paper:#f8f6f0;--line:#dedbd2;--muted:#615f57;--soft:#ece9e1;--serif:'Iowan Old Style','Palatino Linotype','Times New Roman',serif;color:var(--ink);background:var(--paper);font:16px/1.48 -apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif;scroll-behavior:smooth;-webkit-font-smoothing:antialiased}
 body,h1,h2,h3,p{margin:0}body:has(dialog[open]){overflow:hidden}html{scrollbar-gutter:stable}a{color:inherit;text-decoration:none}button,input,select{font:inherit;color:inherit}button{border:none;background:none;cursor:pointer;padding:0;touch-action:manipulation}button:disabled{opacity:.55;cursor:progress}button,a,input,select{outline-offset:4px}button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent)}
+${studyCSS}
 [hidden]{display:none!important}.wrap{max-width:1220px;width:86%;margin:auto}
 header{border-bottom:1px solid var(--line);position:relative;z-index:3}.bar,nav,.brand,.actions,.btn,.user,.ctas,.tools,.filters,.row,.foot,footer .wrap,.badges,.line,.tabs{display:flex;align-items:center}
 .bar{height:82px;justify-content:space-between}.brand{gap:9px;font-size:1.9rem;font-weight:650;line-height:1;letter-spacing:-.06em}.brand svg{transition:transform .7s cubic-bezier(.2,.8,.2,1)}.brand:hover svg{transform:rotate(-14deg)}
@@ -942,16 +945,28 @@ async function go(part){
  if(part==='support')await support();else if(!me.account&&!me.admin)account('profile');
  else if(part==='messages'&&me.account)await messages();else account(part==='profile'?'profile':'user')
 }
-function follow(){const part=location.hash.slice(1);if(!['orders','messages','profile','support'].includes(part))return;history.replaceState(null,'',location.pathname);go(part).catch(e=>notify(e.message))}
+const studyLinks=${JSON.stringify(studyLinks)};
+function follow(){
+ const part=location.hash.slice(1);
+ const guide=studyLinks.find(s=>s.hash===part);
+ if(guide){
+   if(!me)return;
+   const p=plans.find(p=>p.period==='once'&&p.min===1&&p.max===1&&p.name===guide.name&&p.note===guide.note&&p.available);
+   history.replaceState(null,'',location.pathname+location.search);
+   if(p)detail(p.id);else notify('Этот учебный PDF сейчас недоступен.');
+   return;
+ }
+ if(!['orders','messages','profile','support'].includes(part))return;history.replaceState(null,'',location.pathname);go(part).catch(e=>notify(e.message))}
 if(canPush)navigator.serviceWorker.addEventListener('message',e=>{if(e.data?.open)go(e.data.open).catch(err=>notify(err.message))});
 window.addEventListener('hashchange',follow);
 // ---- visits: tells the shop which steps are taken here. Nothing the visitor types is sent.
 let reports=Promise.resolve(),lastStep='',lively=Date.now();
-const tell=data=>fetch('/api/visit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),keepalive:true}).then(r=>r.ok?r.json():{});
-async function arrival(){
- const link=new URLSearchParams(location.search),read=make=>{try{return make()||''}catch{return ''}};
+const tell=data=>fetch('/api/visit',{method:'POST',referrerPolicy:'origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),keepalive:true}).then(r=>r.ok?r.json():{});
+${entrySignal.toString()}
+async function arrival(restart=false){
+ const entry=entrySignal(restart),read=make=>{try{return make()||''}catch{return ''}};
  let model='';try{model=(await navigator.userAgentData?.getHighEntropyValues(['model']))?.model||''}catch{}
- return {kind:'open',referrer:document.referrer,source:link.get('utm_source')||'',campaign:link.get('utm_campaign')||'',click:['gclid','gbraid','wbraid','yclid','ttclid','ysclid','srsltid','fbclid'].find(k=>link.has(k))||'',
+ return {...entry,
   zone:read(()=>Intl.DateTimeFormat().resolvedOptions().timeZone),language:navigator.language||'',screen:screen.width+'×'+screen.height,touch:navigator.maxTouchPoints||0,model}
 }
 // One report at a time, so the steps keep their order. A session that has ended is opened again first.
@@ -960,7 +975,7 @@ function track(kind,detail=''){
  if(kind!=='ping')lastStep=kind+detail;
  reports=reports.then(async()=>{
   if(kind==='open')return tell(await arrival());
-  if((await tell({kind,detail})).again){await tell(await arrival());if(kind!=='ping')await tell({kind,detail})}
+  if((await tell({kind,detail})).again){await tell(await arrival(true));if(kind!=='ping')await tell({kind,detail})}
  }).catch(()=>{})
 }
 for(const sign of ['pointerdown','keydown','scroll'])addEventListener(sign,()=>{lively=Date.now()},{passive:true,capture:true});
@@ -1121,6 +1136,7 @@ if(!matchMedia('(prefers-reduced-motion: reduce)').matches){
 <nav id="menu"><a href="#orders"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13 6 4h12l3 9v7H3v-7Zm0 0h5l2 3h4l2-3h5"/></svg><span>Заявки</span><b id="newcount" hidden></b></a>
 <a href="#plans"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h10l9 9-10 10-9-9ZM10 8a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z"/></svg><span>Каталог</span></a>
 <a href="#analytics"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21V10h3v11zm7 0V3h3v18zm7 0v-7h3v7Z"/></svg><span>Сводка</span></a>
+<a href="/admin/seo"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M6.5 11.5l2.4-2.4 2.1 1.8 2.8-3.1"/></svg><span>SEO</span></a>
 <a href="#visits"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Zm13 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/></svg><span>Посещения</span></a>
 <a href="#journal"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5v5h5m-5 0a9 9 0 1 1 1 7m8-10v6l3 2"/></svg><span>История</span></a>
 <a href="#support"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4V5Zm4 4.5h8M8 13h5"/></svg><span>Поддержка</span><b id="helpcount" hidden></b></a>

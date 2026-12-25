@@ -200,6 +200,10 @@ UPDATE murr_visits SET source='Google, поиск' WHERE source='Google' AND ref
 UPDATE murr_visits SET source='Яндекс, поиск' WHERE source='Яндекс' AND (referrer LIKE 'yandex.%' OR referrer='ya.ru');
 `,`
 ALTER TABLE murr_users ADD COLUMN heard TEXT NOT NULL DEFAULT '';
+`,`
+-- NULL means this visit predates landing attribution. Empty engine means non-search.
+ALTER TABLE murr_visits ADD COLUMN landing TEXT;
+ALTER TABLE murr_visits ADD COLUMN search_engine TEXT;
 `];
 
 // The worker writes SQLite placeholders. Number them, leaving quoted text alone.

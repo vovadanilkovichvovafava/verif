@@ -19,8 +19,8 @@ def remote(command,body=b"",quiet=False):
     return subprocess.run([*SSH,command],input=body,stdout=subprocess.PIPE if quiet else None,check=True).stdout
 
 def bundle():
-    files=["ops/install.py","app/server.mjs","app/worker.mjs","app/shop.mjs","app/assistant.mjs","app/telegram.mjs","app/legal.mjs","app/catalog.mjs","app/login.html",
-           "app/migrations/0000_cabinet.sql","app/migrations/0001_management.sql","app/migrations/0002_shop.sql","app/migrations/0003_feedback.sql","app/migrations/0004_balance.sql","app/migrations/0005_catalog.sql"]
+    files=["ops/install.py","app/server.mjs","app/worker.mjs","app/shop.mjs","app/assistant.mjs","app/telegram.mjs","app/legal.mjs","app/catalog.mjs","app/login.html", "app/guides.mjs", "app/seo-dashboard.mjs", "app/visits.mjs", "app/reach.mjs", "app/push.mjs", "app/icon-192.png", "app/icon-512.png",
+           "app/migrations/0000_cabinet.sql","app/migrations/0001_management.sql","app/migrations/0002_shop.sql","app/migrations/0003_feedback.sql","app/migrations/0004_balance.sql","app/migrations/0005_catalog.sql", "app/migrations/0006_delivery.sql", "app/migrations/0007_visits.sql", "app/migrations/0008_wording.sql", "app/migrations/0009_sources.sql", "app/migrations/0010_heard.sql", "app/migrations/0011_seo.sql"]
     buff=io.BytesIO()
     with tarfile.open(fileobj=buff,mode="w:gz") as archive:
         for name in files:
