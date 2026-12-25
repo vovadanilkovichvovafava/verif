@@ -80,6 +80,8 @@ a:focus-visible,summary:focus-visible,.series:focus-visible{outline:3px solid va
 .top,.brand,header,.period,.heading{display:flex;align-items:center}
 .top{min-height:73px;justify-content:space-between;border-bottom:1px solid var(--stroke);gap:10px}
 .top a{font-size:.92rem;color:var(--muted);padding-block:12px}
+.tabs{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:4px 16px}.tabs a:first-child{color:var(--accent);font-weight:600}
+@media(max-width:480px){.top{flex-wrap:wrap;padding:9px 0}.tabs{gap:4px 12px}.tabs a{padding:5px 0;font-size:.81rem}}
 .top a:hover,summary:hover{text-decoration:underline;text-underline-offset:4px}
 .brand{gap:9px;font:600 1.65rem var(--serif);letter-spacing:-.04em}
 header,.heading{justify-content:space-between;flex-wrap:wrap;gap:14px}
@@ -139,7 +141,7 @@ footer{padding:13px 2px 0;max-width:88ch}footer p+p{margin-top:8px}
 @media(max-width:350px){.period{display:grid;grid-template-columns:1fr 1fr}.top a{font-size:.8rem}.panel{padding:13px}.plot{font-size:.7rem}}
 </style></head>
 <body><main>
- <div class="top"><span class="brand"><img src="/icon.svg" width="36" height="35" alt="">Murr</span><a href="/admin#visits">← К посещениям</a></div>
+ <div class="top"><span class="brand"><img src="/icon.svg" width="36" height="35" alt="">Murr</span><nav class="tabs"><a href="/admin/seo/positions">Позиции Google</a><a href="/admin#visits">К посещениям</a></nav></div>
  <header><div><h1>Поисковый трафик</h1><p>${range} · ${esc(data.zone)}</p></div>
  <nav class="period" aria-label="Период отчёта">${period}</nav></header>
  <section class="panel" aria-label="Сводка по поиску">
@@ -156,7 +158,7 @@ footer{padding:13px 2px 0;max-width:88ch}footer p+p{margin-top:8px}
  <div class="columns">${breakdown('Поисковые системы',data.engines,sessions,false)}${breakdown('Страницы входа',data.pages,sessions,true)}</div>
  <footer>
   <p>Доля поиска показывает, сколько сессий началось с перехода с известного поискового сайта без признаков рекламы. В таблицах доли рассчитаны от числа поисковых сессий.</p>
-  <p>Посетителей считаем по браузерам. Если браузер скрыл источник, поисковый переход можно пропустить. Показы, запросы и позиции в поиске здесь не измеряются.</p>
+  <p>Посетителей считаем по браузерам. Если браузер скрыл источник, поисковый переход можно пропустить. Чтобы посмотреть показы и средние позиции, <a href="/admin/seo/positions">откройте выгрузку Search Console</a>.</p>
  </footer>
 </main></body></html>`;
 }

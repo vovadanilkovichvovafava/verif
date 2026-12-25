@@ -5,7 +5,8 @@ import {randomBytes,timingSafeEqual,scrypt,createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 import {join} from 'node:path';
 import worker from './worker.mjs';
-import {guideMap,guidePage,costScript} from './guides.mjs';
+import {guideMap,guidePage,costScript,duplicatesCsv,booksDemoScript} from './guides.mjs';
+import {positionsPage,positionsScript} from './seo-positions.mjs';
 import {createCatalog,fileLimit,pictureLimit} from './catalog.mjs';
 import {createShop} from './shop.mjs';
 import {createAssistant} from './assistant.mjs';
@@ -258,6 +259,9 @@ async function handle(req,res){
    const rules=open?'Sitemap: '+origin.origin+'/sitemap.xml\n':'User-agent: *\nDisallow: /\n';
    return send(res,200,method==='HEAD'?'':rules);
  }
+ if(open&&read&&path==='/examples/duplicates.csv')return send(res,200,method==='HEAD'?'':duplicatesCsv,'text/csv; charset=utf-8',
+  {'Content-Disposition':'attachment; filename="duplicates.csv"','X-Robots-Tag':'noindex'});
+ if(open&&read&&path==='/books-demo.js')return send(res,200,method==='HEAD'?'':booksDemoScript,'text/javascript; charset=utf-8');
  if(open&&read&&path==='/reading.js')return send(res,200,method==='HEAD'?'':readingScript,'text/javascript; charset=utf-8');
  if(read&&(path==='/sitemap.xml'||path==='/guides'||path==='/team-cost.js'||path.startsWith('/guides/')||path.startsWith('/materials/'))){
    if(!open)return send(res,404,'Не найдено');
@@ -284,8 +288,8 @@ async function handle(req,res){
    sessions.delete(key);res.setHeader('Clear-Site-Data','"storage"');
    return redirect(res,'/login',cookie('',0))
  }
- const requested=url.searchParams.get('next'),next=['shop','seo'].includes(requested)?requested:'admin';
- const destination=next==='shop'?'/':next==='seo'?'/admin/seo':'/admin';
+ const requested=url.searchParams.get('next'),next=['shop','seo','positions'].includes(requested)?requested:'admin';
+ const destination={shop:'/',seo:'/admin/seo',positions:'/admin/seo/positions',admin:'/admin'}[next];
  if(path==='/login'){
    if(read)return auth?redirect(res,destination):page(res,next);
    if(method!=='POST'||req.headers['content-type']?.split(';')[0]!=='application/x-www-form-urlencoded')return send(res,415);
@@ -318,6 +322,7 @@ async function handle(req,res){
  let uid='',email='',login='',user=null,guest='',seat='';
  if(auth){uid='murr-owner';email=account}
  else{
+  if(read&&path==='/admin/seo/positions')return redirect(res,'/login?next=positions');
   if(read&&path==='/admin/seo')return redirect(res,'/login?next=seo');
   if(read&&['/admin','/admin/'].includes(path))return redirect(res,'/login?next=admin');
   if(read&&path==='/'&&!open)return redirect(res,'/login?next=shop');
@@ -357,6 +362,13 @@ async function handle(req,res){
    country:String(req.headers['cf-ipcountry']||'').toUpperCase(),city:Buffer.from(String(req.headers['cf-ipcity']||''),'latin1').toString('utf8'),
    may:()=>spend('visit-new:'+who,60)&&spend('visit-new:*',20000,86400000)},told);
   return send(res,200,JSON.stringify(out),json);
+ }
+ if(path==='/admin/seo/positions'||path==='/admin/seo/positions.js'){
+  if(!auth)return send(res,401);
+  if(!read)return send(res,405);
+  const script=path.endsWith('.js');
+  if(!script)res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+  return send(res,200,method==='HEAD'?'':script?positionsScript:positionsPage(),script?'text/javascript; charset=utf-8':'text/html; charset=utf-8');
  }
  if(path==='/admin/seo'||path==='/api/admin/seo'){
   if(!auth)return send(res,401);

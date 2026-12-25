@@ -1,5 +1,6 @@
 // Verify the HTML a crawler receives without running the storefront's scripts.
 import {DatabaseSync} from 'node:sqlite';
+import worker from '../app/worker.mjs';
 import {studyLinks,teamCost} from '../app/guides.mjs';
 import {spawn} from 'node:child_process';
 import assert from 'node:assert/strict';
@@ -152,6 +153,12 @@ async function checkPages(active,full=false){
  assert.deepEqual(urls.sort(),available.map(path=>origin+path).sort());
 }
 try{
+ const publicHome=await (await worker.fetch(new Request('https://murr.ac/'),{})).text();
+ const head=publicHome.split('</head>')[0];
+ for(const tag of ['google-site-verification','yandex-verification']){
+  assert.equal(head.split('name="'+tag+'"').length,2);
+  assert(!(await (await worker.fetch(new Request('https://example.test/'),{})).text()).includes(tag));
+ }
  await start('public');
  assert.match((await call('/team-cost.js')).text,/function teamCost/);
  await checkPages([]);
@@ -162,6 +169,13 @@ try{
  assert.equal(/^Sitemap:\s*(\S+)/im.exec(robots)?.[1],origin+'/sitemap.xml');
  assert.doesNotMatch(robots,/^Disallow:\s*\/\s*$/im);
  for(const path of ['/login','/api/me'])assert.match((await call(path)).headers.get('x-robots-tag')||'',/\bnoindex\b/i,path);
+ const demo=await call('/books-demo.js');
+ assert.match(demo.headers.get('content-type'),/javascript/);
+ new Function(demo.text);
+ const sampleFile=await call('/examples/duplicates.csv');
+ assert.match(sampleFile.headers.get('content-type'),/^text\/csv/);
+ assert.match(sampleFile.headers.get('content-disposition'),/attachment/);
+ assert.equal(sampleFile.text.trim().split('\n').length,6);
  const db=new DatabaseSync(dir+'/murr.sqlite');
  try{
   // Exercise changes in the real SQLite catalog without real customer files.
@@ -190,7 +204,7 @@ try{
  const closed=(await samePage('/robots.txt')).text;
  assert.match(closed,/^Disallow:\s*\/\s*$/im);
  assert.doesNotMatch(closed,/^Sitemap:/im);
- for(const path of ['/sitemap.xml','/team-cost.js',...free,...keys.map(material)]){
+ for(const path of ['/sitemap.xml','/team-cost.js','/examples/duplicates.csv','/books-demo.js',...free,...keys.map(material)]){
   for(const agent of agents)await call(path,[401,404],'GET',agent);
   await call(path,[401,404],'HEAD');
  }

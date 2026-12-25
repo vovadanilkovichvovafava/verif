@@ -1,12 +1,18 @@
 // The text and links are editorial. Never render uploaded files, descriptions,
 // private order data or arbitrary catalog HTML on these pages.
+export const duplicatesCsv=[
+  'id,quantity,unit_price,total',
+  'A01,2,12,24','A03,3,8,24','A01,2,12,24',
+  'B02,1,10,10','B02,2,10,20',''
+].join('\r\n');
+
 const lessons=[
   {
     path:'/guides/claude-csv-duplicates', key:'tables', label:'Таблицы',
     name:'Claude и таблицы · поиск ошибок',
     note:'Сверьте продажи и возвраты книжного магазина и найдите две ошибки в отчёте.',
-    title:'Как найти дубли в CSV с Claude и проверить выручку',
-    description:'Разбираем три строки продаж книжного магазина. Готовый запрос для Claude, проверка повторов по ID и ручной расчёт выручки.',
+    title:'Claude для работы с таблицами — дубли в CSV и выручка',
+    description:'Как найти полные дубли и спорные повторы по ID заказа в Claude. Учебный CSV, готовый запрос и ручная проверка выручки.',
     lead:'Выгрузка показывает три продажи по 24 доллара. Сколько денег в кассе? Ответ зависит от того, какие именно поля совпали.',
     lesson:`
 <h2>Сначала определите, что значит одна строка</h2>
@@ -26,18 +32,24 @@ A01,2,12,24</pre>
 <details><summary>Проверить ответ</summary><p>До очистки получается 24 + 24 + 24 = 72 доллара. Строка A01 повторяется целиком. Оставляем один экземпляр A01 и строку A03. В кассе <strong>2 × 12 + 3 × 8 = 48 долларов</strong>.</p></details>
 <h2>Когда совпадения нужно оставить</h2>
 <p>При удалении дублей по сумме здесь останется всего 24 доллара. Но у A01 и A03 разные номера и разное количество книг. Если в вашей выгрузке один заказ занимает несколько строк, проверьте ещё и номер позиции. Иначе можно потерять часть корзины.</p>
-<p>Попробуйте заменить в последней строке количество на 4. Теперь две записи A01 противоречат друг другу. Перед исправлением потребуется сверить их с чеком.</p>`
+<p>Попробуйте заменить в последней строке количество на 4. Теперь две записи A01 противоречат друг другу. Перед исправлением потребуется сверить их с чеком.</p>
+<h2>Один номер заказа, разные суммы</h2>
+<p><a href="/examples/duplicates.csv" download="duplicates.csv">Скачать учебный CSV с пятью строками</a>. Все продажи вымышлены. Разделитель столбцов — запятая.</p>
+<p>В файле к исходным трём строкам добавили две версии чека B02. В первой купили одну книгу за $10, во второй — две по $10. Покупатель платил один раз. Дайте Claude запрос из первого задания с новыми данными. Можно ли назвать точную выручку?</p>
+<details><summary>Сверить расчёт</summary>
+<p>В выгрузке $24 × 3 + $10 + $20 = $102. После удаления лишней строки A01 останется $78. В эту сумму по-прежнему входят обе версии B02.</p>
+<p>По A01 и A03 подтверждено $48. Если в чеке B02 одна книга, итог $48 + $10 = $58. Если две, $48 + $20 = $68. Проверьте чек, прежде чем выбрать одну из строк.</p></details>`
   },
   {
     path:'/guides/claude-code-first-project',key:'code',label:'Claude Code',
     name:'Claude Code · первый проект',
     note:'Соберите в терминале личную книжную полку с поиском и фильтром по статусу.',
-    title:'Первый проект в Claude Code — книжная полка с поиском',
-    description:'Соберите локальную HTML-страницу в Claude Code. Проверьте поиск по автору, фильтр статуса и счётчик на трёх книгах.',
+    title:'Как работать с Claude Code — первый проект с поиском',
+    description:'Первый проект в Claude Code для начинающих. Создайте HTML-страницу без сервера и сравните поиск и фильтр со встроенным примером.',
     lead:'Соберём страницу для трёх книг. У двух книг один автор, но разные статусы. Такая пара поможет проверить, работает ли поиск вместе с фильтром.',
     lesson:`
 <h2>Откройте пустую папку</h2>
-<p>Пример рассчитан на установленный Claude Code. Если вы ещё не запускали его, начните с <a href="https://code.claude.com/docs/en/quickstart">инструкции разработчика</a>. В терминале macOS или Linux создайте новую папку и запустите в ней Claude Code.</p>
+<p>Пример рассчитан на установленный Claude Code. Если вы искали «Клод Код» или «Клауд Код», в документации этот инструмент называется Claude Code. Если вы ещё не запускали его, начните с <a href="https://code.claude.com/docs/en/quickstart">инструкции разработчика</a>. В терминале macOS или Linux создайте новую папку и запустите в ней Claude Code.</p>
 <pre>mkdir murr-books
 cd murr-books
 claude</pre>
@@ -56,18 +68,49 @@ claude</pre>
 <li>Введите «рощ». Ожидается одна книга — «Карта ветра».</li>
 <li>Сотрите текст поиска. Снова должны появиться две книги со статусом «Читаю».</li></ol>
 <details><summary>Почему виден «Северный сад»?</summary><p>У книги подходит автор, но статус «В планах». Попросите Claude Code проверить, что список сначала учитывает оба условия, а затем пересчитывает количество видимых книг. Передайте ему точные шаги и результат, который увидели.</p></details>
-<p>Повторите действия в обратном порядке. Сначала введите «РОЩ», затем выберите «Читаю». В обоих случаях должна остаться одна и та же книга.</p>`
+<p>Повторите действия в обратном порядке. Сначала введите «РОЩ», затем выберите «Читаю». В обоих случаях должна остаться одна и та же книга.</p>
+<h2>Сравните со своей страницей</h2>
+<p>Каждую проверку начинайте со сброса. Сверяйте и число книг, и их названия. Два разных фильтра могут дать одинаковое число результатов.</p>
+<section class="estimate bookshelf" id="bookshelf" aria-labelledby="book-title" hidden>
+<h3 id="book-title">Книжная полка</h3>
+<div class="seats">
+<label>Название или автор<input id="book-query" type="search" placeholder="Например, рощ" autocomplete="off"></label>
+<label>Статус<select id="book-status"><option value="">Все книги</option><option>Читаю</option><option>В планах</option></select></label>
+</div>
+<div class="book-tools"><output id="book-count" for="book-query book-status" aria-live="polite"></output><button type="button" id="book-clear">Сбросить</button></div>
+<ul id="book-list">
+<li><strong>Карта ветра</strong> · <span>Анна Рощина</span> <small>Читаю</small></li>
+<li><strong>Северный сад</strong> · <span>Анна Рощина</span> <small>В планах</small></li>
+<li><strong>Долгий путь</strong> · <span>Илья Речин</span> <small>Читаю</small></li>
+</ul>
+<p id="book-empty" hidden>Ничего не найдено. Измените запрос или статус.</p>
+</section>
+<script defer src="/books-demo.js"></script>
+<figure><figcaption>Как должна работать книжная полка</figcaption>
+<table class="book-tests"><thead><tr><th scope="col">Поиск</th><th scope="col">Статус</th><th scope="col">Результат</th></tr></thead>
+<tbody>
+<tr><td>Пусто</td><td>Все книги</td><td>Все три книги</td></tr>
+<tr><td>Пусто</td><td>Читаю</td><td>«Карта ветра» и «Долгий путь»</td></tr>
+<tr><td>рощ</td><td>Все книги</td><td>«Карта ветра» и «Северный сад»</td></tr>
+<tr><td>РОЩ</td><td>Читаю</td><td>Только «Карта ветра»</td></tr>
+<tr><td>сад</td><td>В планах</td><td>Только «Северный сад»</td></tr>
+<tr><td>море</td><td>Все книги</td><td>Ни одной книги</td></tr>
+</tbody></table></figure>
+<p>После последней проверки нажмите «Сбросить». Поле поиска очистится, в списке статусов появится «Все книги», а счётчик покажет 3 из 3.</p>`
   },
   {
     path:'/guides/claude-login-support',key:'support',label:'Помощь со входом',
     name:'Самостоятельный вход в Claude и письма в поддержку',
     note:'Памятка на случай, если не получается войти, пройти проверку или найти подписку.',
-    title:'Claude возвращает на экран входа — что написать в поддержку',
-    description:'Как проверить вход по ссылке из письма и описать проблему поддержке Claude. Шаблон сообщения на русском и английском без паролей и кодов.',
+    title:'Как войти в Claude, если письмо не пришло или ссылка не работает',
+    description:'Что проверить, если не приходит письмо для входа в Claude или ссылка снова открывает форму. Шаблон обращения на русском и английском.',
     lead:'Вы запросили ссылку для входа в Claude, открыли письмо и снова увидели форму входа. Прежде чем запрашивать новое письмо, проверьте, на каком устройстве вы начали вход.',
     lesson:`
+<h2>Что делать, если письмо для входа в Claude не пришло?</h2>
+<p>Проверьте папку «Спам» и поищите письма с домена <strong>@mail.anthropic.com</strong>. Если почта рабочая, уточните у администратора, попало ли письмо в карантин. Через несколько минут попробуйте войти снова.</p>
+<p>Если письмо пришло, но ссылка не срабатывает, проверьте <a href="https://status.claude.com/">статус сервисов Claude</a>. Если там указан сбой входа, дождитесь восстановления сервиса.</p>
 <h2>Где вы открыли письмо?</h2>
-<p>Если запросили ссылку на ноутбуке, а открыли её на телефоне, Claude может показать код. Введите его на том устройстве, с которого начали вход, в исходном окне Claude. Это описано в <a href="https://support.claude.com/en/articles/13189465-log-in-to-your-claude-account">справке по входу</a>.</p>
+<p>Если запросили ссылку на ноутбуке, а открыли её на телефоне, Claude может показать код. Введите его на том устройстве, с которого начали вход, в исходном окне Claude. Это описано в <a href="https://support.claude.com/ru/articles/13189465-войдите-в-свой-аккаунт-claude">справке по входу</a>.</p>
 <p>Если оба действия выполняли на одном устройстве и форма появилась снова, запишите время, название браузера и текст ошибки. Если сообщения об ошибке нет, это тоже стоит указать.</p>
 <h2>Как описать проблему</h2>
 <p>Подставьте свои данные в квадратных скобках. Оставьте только те шаги, которые действительно выполняли.</p>
@@ -75,21 +118,25 @@ claude</pre>
 <details><summary>Открыть шаблон на английском</summary>
 <blockquote lang="en">Hi! On [date and time, including time zone] I requested a Claude sign-in link using [browser and version] on [device]. I opened the email on [device]. After clicking the link, I returned to the sign-in screen. [Exact error message, or “No error appeared.”] How can I complete sign-in?</blockquote></details>
 <h2>Куда отправить сообщение</h2>
-<p>Откройте <a href="https://support.claude.com/en/articles/9015913-how-to-get-support">официальную инструкцию по связи с поддержкой Claude</a> и выберите вариант для своего случая. Murr не имеет доступа к вашей учётной записи Claude.</p>
+<p>Откройте <a href="https://support.claude.com/ru/articles/9015913-как-получить-поддержку">официальную инструкцию по связи с поддержкой Claude</a>. Если вы не можете войти, нажмите значок сообщения справа внизу, начните разговор и выберите «Я не могу войти». Какие вопросы можно решить без входа, перечислено в этом же разделе справки.</p>
+<p>Если обращение уже открыто, добавьте подробности в ту же переписку. Murr не имеет доступа к вашей учётной записи Claude.</p>
 <p>Не пересылайте письмо целиком. Уберите из сообщения и со снимка экрана коды, ссылки для входа, данные карт и другие личные сведения.</p>`
   },
   {
     path:'/guides/claude-plans',key:'plans',label:'Личные тарифы',
-    title:'Claude Pro, Max или Ultra — цены и лимиты в одной таблице',
-    description:'Официальные цены Claude Pro, Max и Ultra в долларах. Сравнение недельных лимитов и пример расчёта годовой подписки Pro.',
+    title:'Тарифы Claude — сравнение Free, Pro, Max и Ultra',
+    description:'Чем бесплатный тариф Claude отличается от Pro, Max и Ultra. Цены в долларах, лимиты и расчёт годовой подписки Pro.',
     lead:'При помесячной оплате у Anthropic тариф Pro стоит $20, Max — $100, Ultra — $200. Чтобы сравнить их для своей работы, сначала посмотрите, какой лимит вы исчерпываете.',
     lesson:`
 <figure><figcaption>Цены Anthropic до налогов · 25 декабря 2026 года</figcaption>
 <table><thead><tr><th>Тариф</th><th>В месяц</th><th>Лимит за неделю</th></tr></thead>
-<tbody><tr><td>Pro</td><td>$20</td><td>Базовый для сравнения</td></tr>
+<tbody><tr><td>Free</td><td>$0</td><td>Ограничен</td></tr>
+<tr><td>Pro</td><td>$20</td><td>Базовый для сравнения</td></tr>
 <tr><td>Max</td><td>$100</td><td>5 × Pro</td></tr>
 <tr><td>Ultra</td><td>$200</td><td>10 × Pro</td></tr></tbody></table></figure>
 <p class="source">Источник — <a href="https://claude.com/pricing">официальные тарифы Claude</a>. Перед оплатой проверьте актуальную цену у Anthropic. Стоимость услуг сторонних магазинов в таблицу не входит.</p>
+<h2>Что можно сделать на бесплатном тарифе Клода?</h2>
+<p>На Free можно общаться в браузере, искать информацию в интернете и создавать файлы. Есть ограничения на пять часов и на неделю. Для короткой задачи, например <a href="/guides/claude-csv-duplicates">поиска дублей в таблице</a>, начните с Free и проверьте, хватает ли лимита на уточнения.</p>
 <h2>Сколько стоит год Pro</h2>
 <p>Двенадцать ежемесячных платежей по $20 обойдутся в $240. При годовой оплате Anthropic указывает $200 авансом. Разница за год составляет $40. Если вы пользуетесь сервисом ровно десять месяцев, 10 × $20 дают те же $200.</p>
 <h2>Как понять, какой лимит мешает</h2>
@@ -103,7 +150,7 @@ claude</pre>
   },
   {
     path:'/guides/claude-team-seats',key:'team',label:'Для команды',
-    title:'Claude Team Standard и Premium — сколько стоит команда',
+    title:'Тарифы Claude Team — калькулятор Standard и Premium',
     description:'Сравните официальные цены двух типов мест Claude Team. Калькулятор для 2–150 сотрудников и пример смешанного состава на пять человек.',
     lead:'В Claude Team можно сочетать Standard и Premium. Например, четыре места Standard и одно Premium стоят $225 в месяц при помесячной оплате у Anthropic.',
     lesson:`
@@ -127,14 +174,16 @@ claude</pre>
   },
   {
     path:'/guides/claude-identity',key:'identity',label:'Защита аккаунта',
-    title:'Проверка личности в Claude — что делать владельцу аккаунта',
-    description:'Что запросит Claude при проверке личности, почему скан не подходит и куда обратиться, если официальный процесс остановился.',
+    title:'Как пройти проверку личности в Claude (Клод) самостоятельно',
+    description:'Прохождение проверки в Claude через Persona. Что понадобится владельцу аккаунта, почему скан не подходит и куда обратиться при ошибке.',
     lead:'Если Claude попросил подтвердить личность, начните с уведомления в своём аккаунте. Проверку проводит партнёр Anthropic — Persona. Документ и селфи не нужно отправлять продавцу или в чат.',
     lesson:`
 <h2>Что подготовить</h2>
 <ul><li>Свой действующий оригинал удостоверения личности с фотографией. Подходящий тип документа зависит от страны выдачи.</li>
 <li>Телефон с камерой, если в процессе потребуется сделать селфи.</li></ul>
 <p>Для личной проверки используйте только свои данные. Не передавайте доступ к аккаунту третьим лицам и не платите посредникам за прохождение проверки от вашего имени.</p>
+<h2>Где начать и как сделать снимок</h2>
+<ol><li>Начните в своём аккаунте на <a href="https://claude.ai/">claude.ai</a>, если видите запрос проверки.</li><li>Следуйте подсказкам в форме. Вид документа и страну выдачи укажите по своему оригиналу.</li><li>Если сервис просит сделать снимок, проверьте, что все края документа попали в кадр, а на тексте нет бликов.</li></ol>
 <h2>Если проверка прервалась</h2>
 <p>Сначала посмотрите, на каком этапе остановился процесс. Если снимок плохо читается, проверьте освещение, блики и срок действия документа. Повторите попытку только через официальный интерфейс, если он её предлагает.</p>
 <details><summary>Подойдёт ли скан документа?</summary><p>Anthropic указывает, что скриншоты, копии, сканы и фотографии другого снимка для этой процедуры не принимаются.</p></details>
@@ -214,7 +263,20 @@ const pageCSS=`
 .read .estimate h3{font-size:1.55rem}
 .seats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;padding:14px 0}
 .seats label{font-size:.92rem;font-weight:600}
-.seats input{display:block;width:100%;margin-top:5px;border:1px solid #c5bfb3;border-radius:10px;font-size:1.1rem;background:#fffdfa;padding:12px}
+.seats input,.bookshelf select{display:block;width:100%;margin-top:5px;border:1px solid #c5bfb3;border-radius:10px;font-size:1.1rem;background:#fffdfa;padding:12px}
+.bookshelf .seats{grid-template-columns:3fr 2fr}
+.bookshelf .seats label{min-width:0}
+.bookshelf input,.bookshelf select{min-height:48px;font-size:1rem;font-weight:400}
+.book-tools{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.book-tools button{border:1px solid #c5bfb3;border-radius:24px;padding:8px 15px;font-size:.95rem;background:#fffdfa}
+.book-tools button:hover{border-color:#963d25;color:#963d25}
+.bookshelf ul{padding:0;list-style:none;margin:12px 0 0;font-size:1rem}
+.bookshelf li{border-top:1px solid #d5d0c4;padding-top:10px}
+.bookshelf small{display:block;color:#933a22}
+.bookshelf #book-empty{font-size:.96rem;margin:14px 0 0}
+.read .book-tests th,.read .book-tests td{text-align:left;padding-right:10px;vertical-align:top}
+.book-tests th:first-child,.book-tests th:nth-child(2){width:24%}
+@media(max-width:500px){.bookshelf .seats{grid-template-columns:1fr}}
 .read output{white-space:pre-line;font-variant-numeric:tabular-nums;font-size:1rem}
 .read .reference-grid{margin:38px 0 0}
 .reference-grid h2{margin-bottom:20px}
@@ -222,6 +284,34 @@ const pageCSS=`
 .read .book strong{font:normal 1.65rem var(--serif)}
 .read section a:not(.btn):focus-visible,.read article a:focus-visible{outline:2px solid #a34a31;outline-offset:3px}
 `;
+
+// Search only the title and author. The status has its own independent filter.
+export const booksDemoScript=`(()=>{
+  const get=id=>document.getElementById(id);
+  const shelf=get('bookshelf'),query=get('book-query'),status=get('book-status');
+  const books=Array.from(get('book-list').children,row=>({
+    row,title:row.querySelector('strong').textContent.toLowerCase(),
+    author:row.querySelector('span').textContent.toLowerCase(),
+    state:row.querySelector('small').textContent
+  }));
+  function filter(){
+    const text=query.value.trim().toLowerCase();
+    let visible=0;
+    for(const book of books){
+      const match=book.title.includes(text)||book.author.includes(text);
+      book.row.hidden=!(match&&(!status.value||book.state===status.value));
+      if(!book.row.hidden)visible++;
+    }
+    get('book-count').textContent='Показано '+visible+' из '+books.length;
+    get('book-empty').hidden=visible>0;
+  }
+  query.addEventListener('input',filter);
+  status.addEventListener('change',filter);
+  get('book-clear').addEventListener('click',()=>{
+    query.value='';status.value='';filter();query.focus();
+  });
+  filter();shelf.hidden=false;
+})();`;
 
 export function teamCost(standard,premium){
   if(![standard,premium].every(n=>Number.isSafeInteger(n)&&n>=0)||standard+premium<2||standard+premium>150)return null;
@@ -284,10 +374,11 @@ ${schema(markup)}${calc?'<script defer src="/team-cost.js"></script>':''}<script
 const group=(name,items,id)=>`<section class="reference-grid" id="${id}"><h2>${name}</h2><div class="study-links">${links(items)}</div></section>`;
 function hub(url,active){
   const items=notes.filter(g=>active.has(g.key)).map(g=>({path:pathOf(g),title:materials[g.key].heading,label:'PDF · '+money(active.get(g.key))}));
-  return render({url,kind:'CollectionPage',title:'Практика с Claude',label:'Справочник Murr',
-    description:'Шесть бесплатных материалов о Claude. Сравнение тарифов Pro, Max и Ultra, расчёт мест Team, помощь со входом, задания по CSV и Claude Code.',
+  return render({url,kind:'CollectionPage',title:'Нейросеть Claude от Anthropic — справочник и практика',label:'Справочник Murr',
+    description:'Как работать с нейросетью Claude (Клод). Сравнение Free, Pro, Max и Ultra, калькулятор Team и два задания по таблицам и Claude Code.',
     lead:'Сравните тарифы, посчитайте бюджет команды или проверьте себя на коротком задании. Все статьи открываются без регистрации.',
-    content:group('Тарифы и безопасность',lessons.filter(g=>!g.name),'reference')+
+    content:'<details open><summary>Клод, Клауд и Антропик — в чём разница?</summary><p>«Клод» и «Клауд» встречаются в русскоязычных запросах об одном помощнике — Claude. Anthropic («Антропик») — компания, которая его разработала. Для разговора с помощником откройте <a href="https://claude.ai/">claude.ai</a>. Для работы с файлами проекта в терминале есть <a href="/guides/claude-code-first-project">Claude Code</a>.</p><p>Если вам нужно приложение, выберите устройство на <a href="https://claude.com/download">официальной странице загрузки Claude</a>.</p></details>'+
+      group('Тарифы и безопасность',lessons.filter(g=>!g.name),'reference')+
       group('Задания и примеры',notes,'practice')+(items.length?group('Учебные PDF',items,'pdf'):'')});
 }
 function materialPage(url,g,cents){

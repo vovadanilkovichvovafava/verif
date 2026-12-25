@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node container.mjs",
-    "test": "node tests/verify.mjs && node tests/hosted.mjs && node tests/shop.mjs && node tests/assistant.mjs && node tests/telegram.mjs && node tests/catalog.mjs && node tests/reach.mjs && node tests/visits.mjs && node tests/guides.mjs && node tests/seo.mjs"
+    "test": "node tests/verify.mjs && node tests/hosted.mjs && node tests/shop.mjs && node tests/assistant.mjs && node tests/telegram.mjs && node tests/catalog.mjs && node tests/reach.mjs && node tests/visits.mjs && node tests/guides.mjs && node tests/seo.mjs && node tests/examples.mjs && node tests/seo-positions.mjs"
   },
   "dependencies": {
     "pg": "^8.13.0"

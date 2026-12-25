@@ -1836,7 +1836,11 @@ export default {async fetch(request,env){
  if(path.startsWith('/api/')) return cabinet(request,env);
  if(!Object.hasOwn(files,path))return new Response('Не найдено',{status:404});
  if(path.startsWith('/admin')&&!isOwner(request,env))return new Response('Раздел доступен только владельцу магазина.',{status:403,headers:{'content-type':'text/plain; charset=utf-8','cache-control':'private, no-store'}});
- const [mime,body]=files[path];
+ const [mime,content]=files[path];
+ // Public property verification tags belong only on the canonical Murr homepage.
+ const body=path==='/'&&new URL(request.url).origin==='https://murr.ac'
+  ?content.replace('</head>','<meta name="google-site-verification" content="9gI5JB-yTOqkYeo2Juah834SYsg0WxsidbqbJr4GkKM"><meta name="yandex-verification" content="889dd538f9a0bee2"></head>')
+  :content;
  return new Response(request.method==='HEAD'?null:body,{headers:{
  'content-type':mime+'; charset=utf-8','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','cache-control':'private, no-store',
  'content-security-policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"

@@ -59,9 +59,15 @@ try{
  const owner=browser(),first=browser(),read=(days=7)=>owner('/api/admin/seo?days='+days);
  assert.equal(await first('/admin/seo',undefined,303),'/login?next=seo');
  await first('/api/admin/seo',undefined,401);
+ assert.equal(await first('/admin/seo/positions',undefined,303),'/login?next=positions');
+ await first('/admin/seo/positions.js',undefined,401);
  assert.equal(await owner('/login?next=seo','password='+password,303),'/admin/seo');
  assert.match(await owner('/admin'),/href="\/admin\/seo"/);
  assert.match(await owner('/admin/seo'),/Поисковый трафик/);
+ assert.match(await owner('/admin/seo'),/href="\/admin\/seo\/positions"/);
+ assert.match(await owner('/admin/seo/positions'),/src="\/admin\/seo\/positions\.js"/);
+ new Function(await owner('/admin/seo/positions.js'));
+ await owner('/admin/seo/positions',{},405);
  await owner('/api/admin/seo',{},405);
  assert.equal((await read()).total,0);
  const js=await first('/reading.js');
