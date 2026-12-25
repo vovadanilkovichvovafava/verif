@@ -8,7 +8,7 @@ import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {DatabaseSync} from 'node:sqlite';
 import {runInNewContext} from 'node:vm';
-import {entrySignal,organicEngine} from '../app/visits.mjs';
+import {entrySignal,organicEngine,sourceOf} from '../app/visits.mjs';
 import {seoDashboard} from '../app/seo-dashboard.mjs';
 
 import {createSeoTools} from '../app/seo-tools.mjs';
@@ -42,6 +42,10 @@ for(const query of ['?utm_medium=cpc','?utm_medium=paid_social','?utm_source=tel
  assert.equal(organicEngine(signal(google,query)), '',query);
 assert.equal(organicEngine(signal(google,'?utm_source=google&utm_medium=organic')),'Google');
 assert.equal(organicEngine(signal('','?utm_source=google&utm_medium=organic')),'');
+const fromX=signal('https://t.co/', '?utm_source=x&utm_medium=organic_social&utm_campaign=murr_20261226_evening');
+assert.equal(sourceOf(fromX).source,'X (Twitter)');
+assert.equal(fromX.campaign,'murr_20261226_evening');
+assert.equal(organicEngine(fromX),'');
 assert.equal(organicEngine(signal('','?ysclid=1')),'');
 assert.equal(organicEngine(signal(google,'?srsltid=1')),'Google');
 assert.equal(organicEngine(signal(google,'',true)),'');
@@ -145,7 +149,14 @@ try{
  assert.match(await owner('/admin/seo/import'),/import\.js/);
  await checkTools(first,db);
  const offline=await owner('/api/admin/search?days=14');
- assert.equal(offline.keywords.length,48);
+ assert.equal(offline.keywords.length,144);
+ assert.equal(offline.topics.length,13);
+ assert.equal(new Set(offline.keywords.map(k=>k.toLowerCase().trim())).size,144);
+ assert.deepEqual(offline.keywords,offline.topics.flatMap(t=>t.phrases));
+ for(const t of offline.topics){
+  assert.match(t.path,/^\/guides(?:\/[a-z-]+)?$/);
+  for(const path of [t.path,'/en'+t.path])assert.match(await first(path),/<h1>/);
+ }
  assert.equal(offline.sales.buyers,0);
  const sameDates=await owner('/api/admin/seo?days=14&through=yesterday');
  assert.deepEqual([sameDates.since,sameDates.today,sameDates.days,sameDates.throughYesterday],[offline.start,offline.end,14,true]);

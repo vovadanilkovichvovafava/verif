@@ -20,6 +20,11 @@ function liveClient(){
   function prepare(body){
     const keywords=new Map();
     for(const q of body.keywords||[])if(typeof q==='string'&&q.trim())keywords.set(norm(q),q.trim());
+    const topics=new Map();
+    for(const group of body.topics||[]){
+      if(!/^\/guides(?:\/[a-z-]+)?$/.test(group.path))continue;
+      for(const query of group.phrases)topics.set(norm(query),group);
+    }
     const rows=[];
     for(const provider of body.providers){
       if(!ids.includes(provider.id))continue;
@@ -40,7 +45,7 @@ function liveClient(){
         query,key,provider:provider.id,tracked:true,known:false,clicks:null,impressions:null,ctr:null,position:null,delta:null
       });
     }
-    return rows;
+    return rows.map(row=>({...row,topic:topics.get(row.key)}));
   }
   function compare(a,b){
     const u=a[sort],v=b[sort];
@@ -60,7 +65,9 @@ function liveClient(){
     $('sources').classList.toggle('single',source!=='all');
     $('refresh').hidden=source!=='all'||!report.providers.some(p=>p.connected&&!p.blocked);
     $('live-title').textContent=(names[source]?names[source]+' · ':'')+'Позиции и клики';
+    const topic=$('topic').value;
     const matches=pool.filter(row=>(source==='all'||row.provider===source)&&row.key.includes(q)&&
+      (!topic||row.topic?.path===topic)&&
       (subset==='known'?row.known:subset==='tracked'?row.tracked:subset==='missing'?row.tracked&&!row.known:true));
     let clicks=0,impressions=0,weighted=0,weight=0,n=0;
     for(const r of matches){
@@ -83,7 +90,8 @@ function liveClient(){
       ?'Заказов — '+number(sales.orders)+' · Сумма — '+(sales.paidCents/100).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})+' USDT'
       :'Данные об оплатах временно недоступны.';
     $('sales-panel').hidden=false;
-    $('counts').textContent='Строк с данными — '+number(n)+' из '+number(matches.length);
+    $('counts').textContent='Строк с данными — '+number(n)+' из '+number(matches.length)+
+      ' · Фраз в списке — '+number(report.keywords.length);
     const selected=report.providers.filter(p=>source==='all'||p.id===source);
     const connected=selected.some(p=>p.connected);
     $('empty').hidden=matches.length>0;
@@ -101,6 +109,13 @@ function liveClient(){
     for(const r of matches.sort(compare).slice(offset,end)){
       const tr=document.createElement('tr');
       const name=cell(tr,r.query);
+      if(r.topic){
+        const target=document.createElement('a');
+        target.href=(/[а-яё]/i.test(r.query)?'':'/en')+r.topic.path;
+        target.className='topic-link';target.target='_blank';target.rel='noopener';
+        target.textContent=r.topic.label+' ↗';target.title='Целевая страница Murr';
+        name.append(target);
+      }
       if(!r.known){
         const note=document.createElement('small');note.textContent='Нет данных';name.append(note);
       }
@@ -116,6 +131,12 @@ function liveClient(){
   }
   function populate(data){
     pool=prepare(data);report=data;days=data.days;page=0;
+    const menu=$('topic'),last=menu.value;
+    menu.replaceChildren(new Option('Все темы',''));
+    for(const group of data.topics||[]){
+      menu.add(new Option(group.label+' · '+number(group.phrases.length),group.path));
+    }
+    if(last&&data.topics?.some(g=>g.path===last))menu.value=last;
     $('period').textContent=range(data.start,data.end);
     for(const tab of tabs)tab.setAttribute('aria-pressed',String(Number(tab.dataset.days)===days));
     for(const id of ids){
@@ -240,7 +261,7 @@ function liveClient(){
     history.replaceState(null,'',u.href);window.dispatchEvent(new Event('murr-nav'));
     render();
   });
-  for(const id of ['source','filter','subset'])$(id).oninput=()=>{page=0;render();$('grid').scrollTop=0};
+  for(const id of ['source','filter','subset','topic'])$(id).oninput=()=>{page=0;render();$('grid').scrollTop=0};
   perform();
 }
 
@@ -318,6 +339,7 @@ form input{display:block;width:100%;margin-top:5px}
 .stats div{border-left:1px solid var(--stroke);padding:0 16px}
 .stats div:first-child{padding-left:0;border-left:0;color:var(--accent)}
 dd{font:400 clamp(1.95rem,3.6vw,2.85rem)/1.1 var(--serif);letter-spacing:-.04em;overflow-wrap:anywhere;margin-top:5px}
+.topic-link{display:block;width:fit-content;margin-top:3px;color:var(--accent);font-size:.8rem;text-decoration:underline;text-underline-offset:3px}
 .filters input{flex:1;min-width:150px}.filters select{max-width:100%}
 #grid{max-height:68vh;overflow:auto;margin-top:10px}table{width:100%;border-spacing:0;font-size:.91rem}
 th{background:var(--sheet);position:sticky;top:0;z-index:1}
@@ -363,6 +385,7 @@ footer{padding:14px 0;max-width:92ch}
 <div class="filters">
 <input id="filter" type="search" aria-label="Поиск по фразе" placeholder="Найти запрос" autocomplete="off">
 <select id="source" aria-label="Поисковая система"><option value="all">Обе системы</option><option value="google">Google</option><option value="yandex">Яндекс</option></select>
+<select id="topic" aria-label="Тема запроса"><option value="">Все темы</option></select>
 <select id="subset" aria-label="Показать запросы">
 <option value="known">С данными</option><option value="tracked">Отслеживаемые</option><option value="missing">Без данных</option><option value="all" selected>Все запросы</option>
 </select>
@@ -375,7 +398,8 @@ footer{padding:14px 0;max-width:92ch}
 <nav id="pager" class="row" aria-label="Страницы запросов" hidden><button id="back">Назад</button><span id="range"></span><button id="next">Дальше</button></nav>
 </section>
 </div>
-<footer><p>Каждая фраза показана отдельно для Google и Яндекса. Показатели рассчитаны по выбранным строкам за весь период. CTR равен числу кликов, делённому на показы. Средняя позиция взвешена по показам с известной позицией.</p>
+<footer><p>Ссылка под фразой ведёт на выбранную для неё статью. Фактические клики, показы и позиции появятся, когда поисковик вернёт их в отчёте. Запросы вне списка тоже попадают в таблицу.</p>
+<p>Каждая фраза показана отдельно для Google и Яндекса. Показатели рассчитаны по выбранным строкам за весь период. CTR равен числу кликов, делённому на показы. Средняя позиция взвешена по показам с известной позицией.</p>
 <p>Стрелка вверх означает, что позиция улучшилась по сравнению с предыдущим периодом. Прочерк означает отсутствие данных. Поисковые системы могут скрывать редкие запросы или отдавать статистику с задержкой.</p></footer>
 </main></body></html>`;
 }

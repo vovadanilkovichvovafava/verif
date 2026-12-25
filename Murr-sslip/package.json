@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node container.mjs",
-    "test": "node tests/verify.mjs && node tests/hosted.mjs && node tests/shop.mjs && node tests/assistant.mjs && node tests/telegram.mjs && node tests/catalog.mjs && node tests/reach.mjs && node tests/visits.mjs && node tests/guides.mjs && node tests/seo.mjs && node tests/examples.mjs && node tests/seo-positions.mjs && node tests/seo-auth.mjs && node tests/seo-google.mjs && node tests/seo-yandex.mjs && node tests/seo-sync.mjs && node tests/seo-sales.mjs && node tests/seo-index.mjs && node tests/seo-ranks.mjs && node tests/seo-digest.mjs"
+    "test": "node tests/verify.mjs && node tests/hosted.mjs && node tests/shop.mjs && node tests/assistant.mjs && node tests/telegram.mjs && node tests/catalog.mjs && node tests/reach.mjs && node tests/visits.mjs && node tests/guides.mjs && node tests/guides-ad-demo.mjs && node tests/seo.mjs && node tests/examples.mjs && node tests/seo-positions.mjs && node tests/seo-auth.mjs && node tests/seo-google.mjs && node tests/seo-yandex.mjs && node tests/seo-sync.mjs && node tests/seo-sales.mjs && node tests/seo-index.mjs && node tests/seo-ranks.mjs && node tests/seo-digest.mjs"
   },
   "dependencies": {
     "pg": "^8.13.0"

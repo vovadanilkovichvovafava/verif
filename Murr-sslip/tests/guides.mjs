@@ -22,7 +22,9 @@ const examples=new Map([
  ['/guides/claude-code-first-project','code'],
  ['/guides/claude-login-support','support']
 ]);
-const paths=[...examples.keys(),'/guides/claude-plans','/guides/claude-team-seats','/guides/claude-identity'];
+const paths=[...examples.keys(),'/guides/claude-plans','/guides/claude-team-seats','/guides/claude-identity',
+ '/guides/claude-compare-pdf','/guides/claude-meeting-notes','/guides/claude-excel-ads',
+ '/guides/claude-md','/guides/claude-usage-limits','/guides/claude-projects'];
 const keys=[...examples.values()],material=key=>'/materials/'+key;
 const free=['/guides',...paths];
 const localized=urls=>urls.flatMap(p=>[p,'/en'+p]);
@@ -65,6 +67,9 @@ function links(html,path){
 }
 function checkArticle(html,path,active){
  const targets=links(html,path),prefix=prefixOf(path);
+ assert.match(html,/src="\/copy-example\.js"/);
+ assert.equal(html.includes('src="/ads-demo.js"'),path.endsWith('/claude-excel-ads'));
+ assert(html.includes('name="twitter:card"'));
  assert(targets.includes(prefix+'/guides'),path+' missing guide index');
  assert(paths.some(other=>prefix+other!==path&&targets.includes(prefix+other)),path+' missing related guide');
  const key=examples.get(path.slice(prefix.length));
@@ -198,6 +203,7 @@ try{
  assert.equal(/^Sitemap:\s*(\S+)/im.exec(robots)?.[1],origin+'/sitemap.xml');
  assert.doesNotMatch(robots,/^Disallow:\s*\/\s*$/im);
  for(const path of ['/login','/api/me'])assert.match((await call(path)).headers.get('x-robots-tag')||'',/\bnoindex\b/i,path);
+ for(const path of ['/copy-example.js','/ads-demo.js'])new Function((await call(path)).text);
  const demo=await call('/books-demo.js');
  assert.match(demo.headers.get('content-type'),/javascript/);
  new Function(demo.text);

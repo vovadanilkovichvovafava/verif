@@ -4,56 +4,7 @@ import {fetchGoogle,listGoogleDays} from './seo-google.mjs';
 import {fetchYandex} from './seo-yandex.mjs';
 import {googleAccess,parseService} from './seo-auth.mjs';
 
-const keywords=[
- "клод нейросеть",
- "клауд нейросеть",
- "клод нейросеть скачать",
- "клауд нейросеть скачать",
- "клод нейросеть бесплатно",
- "клауд нейросеть бесплатно",
- "нейросеть клод официальный сайт",
- "антропик клауд",
- "клод антропик",
- "антропик ии",
- "антропик нейросеть",
- "прохождение проверки клауд",
- "прохождение проверки клод",
- "прохождение проверки claude",
- "как пройти проверку клод",
- "как пройти проверку клауд",
- "как пройти проверку claude",
- "тарифы claude",
- "клод тарифы",
- "claude бесплатный тариф",
- "тарифы claude pro",
- "claude code тарифы",
- "бесплатный тариф клод",
- "claude сравнение тарифов",
- "тарифы claude max",
- "клод про тарифы",
- "клод код тарифы",
- "клод нейросеть тарифы",
- "тарифы клауд код",
- "клод код",
- "клауд код",
- "клод код скачать",
- "скачать клауд код",
- "клод код нейросеть",
- "клауд код нейросеть",
- "как работать с claude code",
- "claude code для начинающих",
- "как начать работать с claude code",
- "claude таблицы",
- "анализ данных claude",
- "claude для анализа данных",
- "claude работа с таблицами",
- "claude team",
- "claude code team",
- "claude ai team",
- "тарифы claude team",
- "как войти в claude",
- "как войти в claude ai"
-];
+import {keywords,topics} from './seo-topics.mjs';
 const providers=['google','yandex'],hour=3600000,dayMs=24*hour;
 const iso=t=>new Date(t).toISOString().slice(0,10);
 const shift=(day,delta)=>iso(Date.parse(day)+delta*dayMs);
@@ -201,7 +152,7 @@ export function createSearch({DB,master,googleAccessFn=googleAccess,fetchGoogleF
   const end=yesterday(now()),start=shift(end,1-days);
   const [accounts,history]=await DB.batch([q('SELECT * FROM murr_search_connections'),
    q('SELECT provider,day,report FROM murr_search_days WHERE day>=? AND day<=? ORDER BY day',shift(start,-days),end)]);
-  return {days,start,end,keywords,yandexAuth:false,providers:providers.map(id=>{
+  return {days,start,end,keywords,topics,yandexAuth:false,providers:providers.map(id=>{
    const saved=accounts.results.find(a=>a.provider===id);
    if(!saved)return {id,connected:false,blocked:false,lastSync:null,notes:[],error:'',start:null,end:null,rows:[]};
    const all=history.results.filter(r=>r.provider===id);

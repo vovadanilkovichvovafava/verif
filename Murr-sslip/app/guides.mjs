@@ -1,4 +1,10 @@
 import {englishLessons,englishMaterials} from './guides-en.mjs';
+import {practiceLessons} from './guides-practice.mjs';
+import {workflowLessons} from './guides-workflows.mjs';
+import {adDemo,adDemoScript,adDemoCSS} from './guides-ad-demo.mjs';
+export {adDemoScript};
+const additions=[...practiceLessons,...workflowLessons];
+const enExtras=new Map(additions.map(g=>[g.key,g.en]));
 // The text and links are editorial. Never render uploaded files, descriptions,
 // private order data or arbitrary catalog HTML on these pages.
 export const duplicatesCsv=[
@@ -8,6 +14,7 @@ export const duplicatesCsv=[
 ].join('\r\n');
 
 const lessons=[
+  ...additions.map(({path,key,ru})=>({path,key,...ru,section:workflowLessons.some(g=>g.key===key)?'workflows':'practice'})),
   {
     path:'/guides/claude-csv-duplicates', key:'tables', label:'Таблицы',
     name:'Claude и таблицы · поиск ошибок',
@@ -213,8 +220,9 @@ const materials={
     need:'Вы самостоятельно обращаетесь в поддержку Claude. Памятка не даёт доступ к аккаунту и не гарантирует решение обращения.'}
 };
 const notes=lessons.filter(g=>Object.hasOwn(materials,g.key));
-const related={tables:['code','support'],code:['tables','plans'],support:['identity','plans'],
-  plans:['team','identity'],team:['plans','identity'],identity:['plans','team']};
+const related={tables:['adMetrics','pdfCompare'],code:['instructions','projects'],support:['identity','plans'],
+  plans:['team','limits'],team:['plans','projects'],identity:['support','plans'],
+  ...Object.fromEntries(additions.map(g=>[g.key,g.related]))};
 const esc=value=>String(value).replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;').replaceAll('>','&gt;');
 export const studyLinks=notes.map(({name,note,key})=>({name,note,hash:'study-'+key}));
 const links=items=>items.map(entry=>
@@ -247,6 +255,9 @@ const pageCSS=`
 .read article a:not(.btn),.read header>a:last-child{color:#963d25;text-decoration:underline;text-underline-offset:3px}
 .read header>a:last-child{font-size:.92rem}
 .read figure,.read pre,.read blockquote{margin:18px 0;padding:clamp(14px,3vw,24px);background:#eeebe2;border-radius:16px}
+.read figure{overflow-x:auto}.read table{min-width:min-content}
+.read .copy-example{display:block;margin:-9px 0 18px auto;padding:7px 13px;border:1px solid #d6cec2;background:transparent;color:#883e22;font:500 .9rem/1.35 system-ui;border-radius:20px;cursor:pointer}
+.read .copy-example:hover{background:#eeebe2}.read .copy-example:focus-visible{outline:2px solid #9a4622;outline-offset:3px}
 .read figcaption{font-size:.84rem;margin-bottom:10px;color:var(--muted)}
 .read table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:clamp(.86rem,3.7vw,1rem)}
 .read th,.read td{text-align:right;border-top:1px solid #d5d0c4;padding:8px 0}
@@ -339,6 +350,31 @@ function update(){
 box.addEventListener('input',update);update();box.hidden=false;
 `;
 
+function copyExamples(){
+ const en=document.documentElement.lang==='en';
+ for(const block of document.querySelectorAll('article pre')){
+  const button=document.createElement('button');
+  const label=en?'Copy example':'Скопировать пример';
+  button.textContent=label;button.type='button';button.className='copy-example';
+  button.setAttribute('aria-live','polite');
+  block.after(button);
+  let timer;
+  button.addEventListener('click',async()=>{
+   try{
+    await navigator.clipboard.writeText(block.textContent);
+    button.textContent=en?'Copied':'Скопировано';
+   }catch{
+    const selection=window.getSelection();
+    selection?.selectAllChildren(block);
+    button.textContent=en?'Text selected · copy manually':'Текст выделен · скопируйте вручную';
+   }
+   clearTimeout(timer);
+   timer=setTimeout(()=>{button.textContent=label},3000);
+  });
+ }
+}
+export const copyScript='('+copyExamples.toString()+')();';
+
 const pathOf=g=>'/materials/'+g.key;
 const paths=['/guides', ...lessons.map(g=>g.path), ...notes.map(pathOf)];
 export const pageNames=new Map([['/guides','Справочник Murr'],...lessons.map(g=>[g.path,g.label]),...notes.map(g=>[pathOf(g),g.name])]);
@@ -374,16 +410,16 @@ export async function guideMap(base,DB){
 }
 const money=(n,en)=>(n/100).toLocaleString(en?'en-US':'ru-RU',{maximumFractionDigits:2})+' USDT';
 const schema=value=>'<script type="application/ld+json">'+JSON.stringify(value).replaceAll('<','\\u003c')+'</script>';
-const localLessons=lessons.map(g=>({...g,...englishLessons[g.key],path:'/en'+g.path}));
+const localLessons=lessons.map(g=>({...g,...(enExtras.get(g.key)||englishLessons[g.key]),path:'/en'+g.path}));
 const langSwitch=(lang,href)=>'<a class="read-lang" lang="'+lang+'" hreflang="'+lang+'" href="'+esc(href)+'">'+(lang==='en'?'English':'Русский')+'</a>';
-function render({base,path,en,title,description,label,lead,content,kind,calc=false,exercise=false}){
+function render({base,path,en,title,description,label,lead,content,kind,calc=false,exercise=false,sectionId,ads=false}){
   const index=kind==='CollectionPage',material=kind==='ItemPage';
   const lang=en?'en':'ru',urls=locales(base,path),url=urls[lang],root=en?'/en/guides':'/guides';
   const markup={'@context':'https://schema.org','@type':kind,url,name:title,description,inLanguage:lang};
   if(kind==='Article')Object.assign(markup,{headline:title,mainEntityOfPage:url});
   const hubLabel=en?'Guides':'Справочник';
-  const section=material?'pdf':exercise?'practice':'reference';
-  const sectionLabel=material?(en?'PDFs in Russian':'Учебные PDF'):exercise?(en?'Exercises':'Задания и примеры'):(en?'Plans and security':'Тарифы и безопасность');
+  const section=sectionId||(material?'pdf':exercise?'practice':'reference');
+  const sectionLabel=section==='workflows'?(en?'Claude setup':'Настройка Claude'):material?(en?'PDFs in Russian':'Учебные PDF'):exercise?(en?'Exercises':'Задания и примеры'):(en?'Plans and security':'Тарифы и безопасность');
   const trail=[[hubLabel,root],[sectionLabel,root+'#'+section],[title,url]];
   const crumbs=index?'':schema({'@context':'https://schema.org','@type':'BreadcrumbList',itemListElement:trail.map(([name,link],i)=>({
     '@type':'ListItem',position:i+1,name,item:i===2?url:base+link
@@ -400,7 +436,10 @@ function render({base,path,en,title,description,label,lead,content,kind,calc=fal
 <link rel="alternate" hreflang="en" href="${esc(urls.en)}">
 <meta property="og:url" content="${esc(url)}"><meta property="og:type" content="${kind==='Article'?'article':'website'}">
 <meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(description)}">
-<link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css"><style>${pageCSS}</style>
+<link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css"><style>${pageCSS}${ads?adDemoCSS:''}</style>
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="${esc(title)}"><meta name="twitter:description" content="${esc(description)}">
+${kind==='Article'?'<script defer src="/copy-example.js"></script>':''}
 ${schema(markup)}${crumbs}${calc?'<script defer src="/team-cost.js"></script>':''}<script defer src="/reading.js"></script></head>
 <body><main class="read${index?' wide':''}">
 <header><a class="brand" href="${root}"><img src="/icon.svg" alt="" width="37" height="37">Murr</a>${nav}${langSwitch(en?'ru':'en',en?path:'/en'+path)}</header>
@@ -416,18 +455,19 @@ function hub(context,active){
     title:(en?englishMaterials:materials)[g.key].heading,label:(en?'Russian PDF':'PDF')+' · '+money(active.get(g.key).cents,en)}));
   const intro=en?{
     title:'Claude guides and practice exercises',label:'Murr library',
-    description:'Try Claude with a sample CSV, build your first Claude Code page, check Team costs or find help with your own account.',
-    lead:'Start with a five-row sales file or a three-book catalogue. The examples, calculator and guides are free and open without a Murr account.',
+    description:'Compare PDFs, check ad spend in Excel, turn meeting notes into tasks, set up Claude Projects and write a CLAUDE.md file. Includes sample data and prompts.',
+    lead:'Choose a task, copy the example and check the result against the worked answer. You can try every guide and calculator without signing in to Murr.',
     content:'<details open><summary>Where do I start with Claude?</summary><p>Anthropic develops Claude. You can use <a href="https://claude.ai/">Claude in your browser</a> or get the app from <a href="https://claude.com/download">the official download page</a>. For a project in your terminal, try the <a href="/en/guides/claude-code-first-project">Claude Code bookshelf exercise</a>.</p></details>'
   }:{
     title:'Нейросеть Claude от Anthropic — справочник и практика',label:'Справочник Murr',
-    description:'Как работать с нейросетью Claude (Клод). Сравнение Free, Pro, Max и Ultra, калькулятор Team и два задания по таблицам и Claude Code.',
-    lead:'Сравните тарифы, посчитайте бюджет команды или проверьте себя на коротком задании. Все статьи открываются без регистрации.',
+    description:'Как работать с Claude (Клод). Сравнение PDF, проверка рекламы в Excel, протокол встречи, Claude Code, проекты и лимиты. Примеры с ответами и калькуляторами.',
+    lead:'Выберите задачу, скопируйте пример и сверьте ответ. Статьи и калькуляторы открываются без регистрации.',
     content:'<details open><summary>Клод, Клауд и Антропик — в чём разница?</summary><p>«Клод» и «Клауд» встречаются в русскоязычных запросах об одном помощнике — Claude. Anthropic («Антропик») — компания, которая его разработала. Для разговора с помощником откройте <a href="https://claude.ai/">claude.ai</a>. Для работы с файлами проекта в терминале есть <a href="/guides/claude-code-first-project">Claude Code</a>. Если вам нужно приложение, выберите устройство на <a href="https://claude.com/download">официальной странице загрузки Claude</a>.</p></details>'
   };
   return render({...context,...intro,kind:'CollectionPage',
-    content:intro.content+group(en?'Plans and security':'Тарифы и безопасность',list.filter(g=>!g.name),'reference')+
-      group(en?'Exercises':'Задания и примеры',list.filter(g=>g.name),'practice')+
+    content:intro.content+group(en?'Exercises':'Задания и примеры',list.filter(g=>g.name||g.section==='practice'),'practice')+
+      group(en?'Claude setup':'Настройка Claude',list.filter(g=>g.section==='workflows'),'workflows')+
+      group(en?'Plans and security':'Тарифы и безопасность',list.filter(g=>!g.name&&!g.section),'reference')+
       (items.length?group(en?'PDFs in Russian':'Учебные PDF',items,'pdf'):'')});
 }
 function materialPage(context,g,listing){
@@ -457,5 +497,6 @@ export async function guidePage(requestPath,base,DB){
   const next=related[post.key].map(key=>list.find(g=>g.key===key));
   const offer=active.has(post.key)?`<div class="more"><a class="btn dark" href="${en?'/en':''}${pathOf(post)}">${en?'View the PDF in Russian →':'Посмотреть учебный PDF →'}</a><small>${en?'Paid material':'Платный материал'} · ${esc((en?englishMaterials:materials)[post.key].heading)}</small></div>`:'';
   return render({...context,kind:'Article',label:post.label,title:post.title,description:post.description,lead:post.lead,
-    calc:post.key==='team',exercise:!!post.name,content:'<article>'+post.lesson+offer+'</article>'+group(en?'Read next':'Читайте также',next,'related')});
+    calc:post.key==='team',exercise:!!post.name||post.section==='practice',sectionId:post.section,ads:post.key==='adMetrics',
+    content:'<article>'+(post.key==='adMetrics'?`<p class="ad-jump"><a href="#ad-demo">${en?'Jump to the CTR, CPC and CPA calculator':'К калькулятору CTR, CPC и CPA'} ↓</a></p>`:'')+post.lesson+(post.key==='adMetrics'?adDemo(en):'')+offer+'</article>'+group(en?'Read next':'Читайте также',next,'related')});
 }

@@ -5,7 +5,7 @@ import {randomBytes,timingSafeEqual,scrypt,createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 import {join} from 'node:path';
 import worker from './worker.mjs';
-import {ensureGuideLinks,guideMap,guidePage,costScript,duplicatesCsv,booksDemoScript} from './guides.mjs';
+import {ensureGuideLinks,guideMap,guidePage,costScript,adDemoScript,copyScript,duplicatesCsv,booksDemoScript} from './guides.mjs';
 import {createSearch} from './seo-sync.mjs';
 import {googleFlow} from './seo-auth.mjs';
 import {livePage,liveScript,returnScript} from './seo-live.mjs';
@@ -294,6 +294,7 @@ async function handle(req,res){
  }
  if(open&&read&&path==='/examples/duplicates.csv')return send(res,200,method==='HEAD'?'':duplicatesCsv,'text/csv; charset=utf-8',
   {'Content-Disposition':'attachment; filename="duplicates.csv"','X-Robots-Tag':'noindex'});
+ if(open&&read&&(path==='/ads-demo.js'||path==='/copy-example.js'))return send(res,200,method==='HEAD'?'':path==='/ads-demo.js'?adDemoScript:copyScript,'text/javascript; charset=utf-8');
  if(open&&read&&path==='/books-demo.js')return send(res,200,method==='HEAD'?'':booksDemoScript,'text/javascript; charset=utf-8');
  if(open&&read&&path==='/reading.js')return send(res,200,method==='HEAD'?'':readingScript,'text/javascript; charset=utf-8');
  if(read&&(path==='/sitemap.xml'||path==='/en/guides'||path.startsWith('/en/guides/')||path.startsWith('/en/materials/')||path==='/guides'||path==='/team-cost.js'||path.startsWith('/guides/')||path.startsWith('/materials/'))){
