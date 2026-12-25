@@ -219,9 +219,9 @@ th[aria-sort=ascending] button,th[aria-sort=descending] button{color:var(--accen
 footer{max-width:88ch;padding-top:5px}
 @media(max-width:640px){.top{min-height:60px}.files{grid-template-columns:1fr}header{margin:23px 0 16px}.brand{font-size:1.45rem}.toolbar input{width:100%}nav{gap:5px;font-size:.84rem}nav button{padding:10px}}
 </style>
-<script defer src="/admin/seo/positions.js"></script>
+<script defer src="/admin/seo/import.js"></script>
 </head><body><main>
-<div class="top"><span class="brand"><img src="/icon.svg" width="36" height="35" alt="">Murr</span><a href="/admin/seo">← К поисковому трафику</a></div>
+<div class="top"><span class="brand"><img src="/icon.svg" width="36" height="35" alt="">Murr</span><a href="/admin/seo/positions">← К поисковым запросам</a></div>
 <header><div><h1>Позиции в Google</h1><p>Сравнение выгрузок из Search Console. Файлы обрабатываются только в этой вкладке.</p></div>
 <button type="button" id="clear">Очистить</button></header>
 <section aria-label="Загрузка CSV">

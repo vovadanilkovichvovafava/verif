@@ -23,7 +23,7 @@ const pages=readPositions('Top pages\tImpressions\tAverage position\tClicks\nhtt
 assert.equal(pages.kind,'pages');assert.equal(pages.rows.size,1);assert.equal(pages.skipped,2);
 assert.throws(()=>comparePositions(current,pages),/одного типа/);
 for(const invalid of ['','not a csv',en+'"unclosed',en+'q,1,3,6%,abc',en+'q,1,3,4%,4\nq,2,7,10%,3',en+'q,1,2',en+'q,1,2,50%,1,2'])assert.throws(()=>readPositions(invalid));
-assert.match(positionsPage(),/src="\/admin\/seo\/positions.js"/);
+assert.match(positionsPage(),/src="\/admin\/seo\/import.js"/);
 assert.doesNotMatch(positionsScript,/innerHTML|outerHTML|eval\(|document\.write|localStorage|sessionStorage|fetch\(|XMLHttpRequest|sendBeacon/);
 
 // Exercise the actual browser script on a small in-memory DOM, including reset and error states.

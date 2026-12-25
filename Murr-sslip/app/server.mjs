@@ -6,6 +6,9 @@ import {promisify} from 'node:util';
 import {join} from 'node:path';
 import worker from './worker.mjs';
 import {guideMap,guidePage,costScript,duplicatesCsv,booksDemoScript} from './guides.mjs';
+import {createSearch} from './seo-sync.mjs';
+import {googleFlow} from './seo-auth.mjs';
+import {livePage,liveScript,returnScript} from './seo-live.mjs';
 import {positionsPage,positionsScript} from './seo-positions.mjs';
 import {createCatalog,fileLimit,pictureLimit} from './catalog.mjs';
 import {createShop} from './shop.mjs';
@@ -79,7 +82,7 @@ if(databaseUrl){
   const {DatabaseSync}=await import('node:sqlite');
   const db=new DatabaseSync(join(data,'murr.sqlite'));
   db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;');
-  const migrations=['0000_cabinet.sql','0001_management.sql','0002_shop.sql','0003_feedback.sql','0004_balance.sql','0005_catalog.sql','0006_delivery.sql','0007_visits.sql','0008_wording.sql','0009_sources.sql','0010_heard.sql','0011_seo.sql'];
+  const migrations=['0000_cabinet.sql','0001_management.sql','0002_shop.sql','0003_feedback.sql','0004_balance.sql','0005_catalog.sql','0006_delivery.sql','0007_visits.sql','0008_wording.sql','0009_sources.sql','0010_heard.sql','0011_seo.sql','0012_search.sql'];
   const version=db.prepare('PRAGMA user_version').get().user_version;
   if(version>migrations.length)throw Error('Schema is newer than this version');
   const transaction=fn=>{db.exec('BEGIN IMMEDIATE');try{const result=fn();db.exec('COMMIT');return result}catch(err){db.exec('ROLLBACK');throw err}};
@@ -98,6 +101,10 @@ if(databaseUrl){
   };
   closeStore=()=>db.close();
 }
+const search=(local||origin.origin==='https://murr.ac')?createSearch({DB,
+ master:await derive(process.env.MURR_SEARCH_KEY||hosted||owner.hash,'murr-seo-v1:'+origin.origin)}):null;
+delete process.env.MURR_SEARCH_KEY;
+const flow=googleFlow();
 const account='admin@murr.invalid';
 const env={MURR_OWNER_EMAIL:account,DB};
 const catalog=createCatalog({DB});
@@ -276,6 +283,14 @@ async function handle(req,res){
  }
  if(read&&(path==='/icon.svg'||path==='/favicon.ico'))return send(res,200,icon,'image/svg+xml',{'Cache-Control':'public, max-age=3600'});
  if(read&&drawn[path])return send(res,200,drawn[path],'image/png',{'Cache-Control':'public, max-age=86400'});
+ // A cross-site OAuth redirect does not carry the Strict session cookie. The
+ // static bridge consumes the code on a session-authenticated, same-origin POST.
+ if(read&&(path==='/admin/seo/google/callback'||path==='/admin/seo/google/return.js')){
+  res.setHeader('Referrer-Policy','no-referrer');
+  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+  if(path.endsWith('.js'))return send(res,200,method==='HEAD'?'':returnScript,'text/javascript; charset=utf-8');
+  return send(res,200,method==='HEAD'?'':'<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Murr · Google</title><p id="status">Подключаем Search Console…</p><a href="/admin/seo/positions">Вернуться в отчёт Murr</a><script src="/admin/seo/google/return.js"></script></html>','text/html; charset=utf-8');
+ }
  const key=sessionKey(req),auth=(sessions.get(key)||0)>Date.now();
  // Product pictures: public with the storefront, otherwise for the owner only. A name never changes its content.
  if(read&&path.startsWith('/img/')){
@@ -322,7 +337,7 @@ async function handle(req,res){
  let uid='',email='',login='',user=null,guest='',seat='';
  if(auth){uid='murr-owner';email=account}
  else{
-  if(read&&path==='/admin/seo/positions')return redirect(res,'/login?next=positions');
+  if(read&&(path==='/admin/seo/positions'||path==='/admin/seo/import'))return redirect(res,'/login?next=positions');
   if(read&&path==='/admin/seo')return redirect(res,'/login?next=seo');
   if(read&&['/admin','/admin/'].includes(path))return redirect(res,'/login?next=admin');
   if(read&&path==='/'&&!open)return redirect(res,'/login?next=shop');
@@ -363,12 +378,60 @@ async function handle(req,res){
    may:()=>spend('visit-new:'+who,60)&&spend('visit-new:*',20000,86400000)},told);
   return send(res,200,JSON.stringify(out),json);
  }
- if(path==='/admin/seo/positions'||path==='/admin/seo/positions.js'){
+ if(path==='/admin/seo/yandex/start'){
+  if(!auth||!read||origin.origin!=='https://murr.ac')return send(res,403);
+  res.setHeader('Referrer-Policy','no-referrer');
+  // Public app ID, never a client secret. Yandex displays its token on its own domain.
+  return redirect(res,'https://oauth.yandex.ru/authorize?response_type=token&client_id=336f0c4dc06442778836068bc3fb1587');
+ }
+ if(path==='/api/admin/search'||path.startsWith('/api/admin/search/')){
+  const result=(status,payload)=>send(res,status,method==='HEAD'?'':JSON.stringify(payload),json);
+  if(!auth)return result(401,{error:'Нужен вход в Murr.'});
+  if(!search)return result(403,{error:'Подключение доступно на https://murr.ac/.'});
+  try{
+   if(read&&path==='/api/admin/search'){
+    const report=await search.read(Number(url.searchParams.get('days')||14));
+    return result(200,{...report,yandexAuth:!local});
+   }
+   if(method!=='POST')return result(405,{error:'Недопустимый метод.'});
+   if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return result(415,{error:'Требуется JSON.'});
+   if(!spend('search:'+key,15))return limited();
+   let data;
+   try{data=JSON.parse((await getBytes(req,98304)).toString('utf8'))}catch{return result(400,{error:'Проверьте размер и формат данных.'})}
+   if(!data||typeof data!=='object'||Array.isArray(data))return result(400,{error:'Пустой запрос.'});
+   const {provider,value}=data;
+   switch(path){
+    case '/api/admin/search/authorize':
+     if(data.reconnect===true)return result(200,await search.reauthorize(flow,key));
+     try{return result(200,flow.begin(value,key))}
+     catch{return result(400,{error:'Проверьте JSON веб-клиента Google и адрес возврата для Murr.'})}
+    case '/api/admin/search/finish':{
+     let account;
+     try{account=await flow.finish(data,key)}
+     catch{return result(400,{error:'Не удалось подтвердить доступ Google. Повторите вход с правом чтения Search Console.'})}
+     await search.connect('google',account);
+     break;
+    }
+    case '/api/admin/search/connect':
+     if(typeof value!=='string')return result(400,{error:'Нужен ключ подключения.'});
+     await search.connect(provider,value.trim());break;
+    case '/api/admin/search/disconnect':await search.disconnect(provider);break;
+    case '/api/admin/search/sync':await search.sync(provider);break;
+    default:return result(404,{error:'Неизвестный запрос.'});
+   }
+   return result(200,{ok:true});
+  }catch(e){
+   return e.publicError?result(e.status,{error:e.message}):result(503,{error:'Сбой при обновлении поисковой статистики. Попробуйте позже.'});
+  }
+ }
+ if(['/admin/seo/positions','/admin/seo/positions.js','/admin/seo/import','/admin/seo/import.js'].includes(path)){
   if(!auth)return send(res,401);
   if(!read)return send(res,405);
-  const script=path.endsWith('.js');
-  if(!script)res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
-  return send(res,200,method==='HEAD'?'':script?positionsScript:positionsPage(),script?'text/javascript; charset=utf-8':'text/html; charset=utf-8');
+  const script=path.endsWith('.js'),legacy=path.startsWith('/admin/seo/import');
+  res.setHeader('Referrer-Policy','no-referrer');
+  if(!script)res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+  const payload=legacy?(script?positionsScript:positionsPage()):(script?liveScript:livePage());
+  return send(res,200,method==='HEAD'?'':payload,script?'text/javascript; charset=utf-8':'text/html; charset=utf-8');
  }
  if(path==='/admin/seo'||path==='/api/admin/seo'){
   if(!auth)return send(res,401);
@@ -413,8 +476,10 @@ async function handle(req,res){
  send(res,response.status,answer,type,cookies.length?{'Set-Cookie':cookies}:{});
 }
 const server=createServer({requestTimeout:130000,headersTimeout:12000},(req,res)=>handle(req,res).catch(e=>{
- if(e.message!=='limit')console.error('[error] '+req.method+' '+JSON.stringify(String(req.url).slice(0,120))+' '+e.message);
+ if(req.url.startsWith('/admin/seo/google/')||req.url.startsWith('/api/admin/search'))console.error('[search] Ошибка обработки запроса.');
+ else if(e.message!=='limit')console.error('[error] '+req.method+' '+JSON.stringify(String(req.url).slice(0,120))+' '+e.message);
  if(!res.headersSent)send(res,e.message==='limit'?413:500,'Ошибка запроса.');else res.end();
 }));
+search?.start();
 server.listen(Number(process.env.PORT||3000),local?'127.0.0.1':'0.0.0.0',()=>console.log('Murr ready'));
 for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>server.close(async()=>{try{await closeStore()}finally{process.exit(0)}}));
