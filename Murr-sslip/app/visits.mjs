@@ -8,6 +8,11 @@ const REPORTED=new Set(['open','ping','product','cart','checkout','compare','aut
 const GROUPS=['source','campaign','country','device','os','browser'];
 const STEPS=['product','cart','checkout','auth','signup','order'];
 const NONE='Прямой заход';
+// Answers to «Откуда вы о нас узнали?» in the registration form: what the buyer reads and the source it stands for.
+export const HEARD={instagram:['Instagram','Instagram'],threads:['Threads','Threads'],telegram:['Telegram','Telegram'],tiktok:['TikTok','TikTok'],youtube:['YouTube','YouTube'],vk:['ВКонтакте','ВКонтакте'],
+  google:['Поиск Google','Google, поиск'],yandex:['Поиск Яндекса','Яндекс, поиск'],friend:['Посоветовали знакомые','Рекомендация'],other:['Другое','Другое']};
+// What the site has seen wins. The client's own answer is used where the site knows nothing or saw a direct visit.
+const ORIGIN="CASE WHEN u.source IN ('','"+NONE+"') AND u.heard NOT IN ('','Другое') THEN u.heard ELSE u.source END";
 
 const clean=(value,limit)=>typeof value==='string'?value.normalize('NFC').replace(/[\u0000-\u001f\u007f<>]/g,'').trim().slice(0,limit):'';
 const machine=ua=>!ua||/(?<!cu)bot|crawl|spider|slurp|preview|headless|lighthouse|pingdom|uptime|python|curl|wget|axios|okhttp|facebookexternalhit/i.test(ua);
@@ -145,9 +150,9 @@ export function createVisits({DB,site,zone='Europe/Moscow',log=()=>{}}){
       q('SELECT '+unit+' AS slot,COUNT(*) AS sessions,COUNT(DISTINCT visitor) AS visitors FROM murr_visits WHERE day>=? GROUP BY '+unit,since),
       q('SELECT e.kind,COUNT(DISTINCT e.visit) AS n FROM murr_visit_events e JOIN murr_visits v ON v.id=e.visit WHERE v.day>=? GROUP BY e.kind',since),
       q("SELECT e.detail,COUNT(DISTINCT e.visit) AS n,(SELECT p.name FROM murr_products p WHERE p.id=e.detail) AS name FROM murr_visit_events e JOIN murr_visits v ON v.id=e.visit WHERE v.day>=? AND e.kind='product' AND e.detail<>'' GROUP BY e.detail ORDER BY n DESC,e.detail LIMIT 50",since),
-      q('SELECT source AS name,COUNT(*) AS n FROM murr_users WHERE created>=? GROUP BY source',from),
+      q('SELECT '+ORIGIN+' AS name,COUNT(*) AS n FROM murr_users u WHERE u.created>=? GROUP BY '+ORIGIN,from),
       // Orders and money by the source of the client who paid, not of the visit in which the order was made.
-      q("SELECT u.source AS name,COUNT(*) AS n,CAST(COALESCE(SUM(o.paid_cents),0) AS BIGINT) AS cents FROM cabinet_orders o JOIN murr_users u ON o.user_id='user-'||u.id WHERE o.created>=? AND o.paid_cents>0 AND o.status<>'cancelled' GROUP BY u.source",from),
+      q("SELECT "+ORIGIN+" AS name,COUNT(*) AS n,CAST(COALESCE(SUM(o.paid_cents),0) AS BIGINT) AS cents FROM cabinet_orders o JOIN murr_users u ON o.user_id='user-'||u.id WHERE o.created>=? AND o.paid_cents>0 AND o.status<>'cancelled' GROUP BY "+ORIGIN,from),
       q('SELECT COUNT(*) AS n'+fits,...args),
       q('SELECT v.*,(SELECT u.login FROM murr_users u WHERE u.id=v.user_id) AS login'+fits+' ORDER BY v.started DESC,v.id LIMIT ? OFFSET ?',...args,PAGE,(page-1)*PAGE),
       ...GROUPS.map(name=>q('SELECT '+name+' AS name,COUNT(*) AS n FROM murr_visits WHERE day>=? GROUP BY '+name+' ORDER BY n DESC,name LIMIT 50',since)));

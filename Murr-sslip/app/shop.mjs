@@ -1,5 +1,6 @@
 // Customer accounts, the support chat and currency rates for the public storefront.
 // Everything here answers JSON under /api/account, /api/support, /api/messages, /api/reach and the owner-only /api/admin/{support,fx,users}.
+import {HEARD} from './visits.mjs';
 import {randomBytes,timingSafeEqual,scrypt,createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 
@@ -121,10 +122,12 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
     if(!login)return fail(400,'Логин: от 3 до 32 знаков, латинские буквы, цифры, точка, дефис или подчёркивание.');
     if(!password)return fail(400,'Пароль: от 8 до 128 знаков.');
     if(RESERVED.has(login))return fail(409,'Этот логин уже занят.');
+    // The answer is optional, so an unknown one never stops a registration.
+    const heard=typeof body.heard==='string'&&Object.hasOwn(HEARD,body.heard)?HEARD[body.heard][1]:'';
     const id=randomBytes(16).toString('hex'),salt=randomBytes(16).toString('hex');
     const hash=pack(await seal(password,salt));
-    const [made]=await run(q('INSERT INTO murr_users (id,login,salt,hash,created) VALUES (?,?,?,?,?) ON CONFLICT(login) DO NOTHING',
-      id,login,salt,hash,new Date().toISOString()));
+    const [made]=await run(q('INSERT INTO murr_users (id,login,salt,hash,created,heard) VALUES (?,?,?,?,?,?) ON CONFLICT(login) DO NOTHING',
+      id,login,salt,hash,new Date().toISOString(),heard));
     if(made.meta.changes!==1)return fail(409,'Этот логин уже занят.');
     hit('reg:'+ctx.ip,HOUR);
     return enter(id,login,ctx.guest);
@@ -191,10 +194,10 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
   async function users(ctx,body){
     if(!ctx.owner)return fail(401,'Войдите в Murr ещё раз.');
     if(ctx.read){
-      const [list]=await run(q('SELECT u.login,u.name,u.contact,u.created,u.source,u.campaign,'+
+      const [list]=await run(q('SELECT u.login,u.name,u.contact,u.created,u.source,u.campaign,u.heard,'+
         '(SELECT CAST(COALESCE(SUM(l.amount_cents),0) AS BIGINT) FROM murr_ledger l WHERE l.user_id=u.id) AS balance,'+
         "(SELECT COUNT(*) FROM cabinet_orders o WHERE o.user_id='user-'||u.id) AS orders FROM murr_users u ORDER BY u.created DESC LIMIT 500"));
-      return ok({users:list.results.map(row=>({login:row.login,name:row.name,contact:row.contact,created:row.created,source:row.source,campaign:row.campaign,orders:Number(row.orders),
+      return ok({users:list.results.map(row=>({login:row.login,name:row.name,contact:row.contact,created:row.created,source:row.source,campaign:row.campaign,heard:row.heard,orders:Number(row.orders),
         balance:Number(row.balance)/100}))});
     }
     const login=loginOf(body.login);

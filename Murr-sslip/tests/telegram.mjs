@@ -92,12 +92,12 @@ try{
 
  // A new order arrives with the three buttons. Sending the same request again is not announced twice.
  await buyer('/');await buyer('/api/visit',200,{kind:'open',source:'threads',campaign:'winter'});
- await buyer('/api/account/register',200,{login:'tg_buyer',password:'long-enough-1'});
+ await buyer('/api/account/register',200,{login:'tg_buyer',password:'long-enough-1',heard:'friend'});
  await owner('/api/admin/balance',200,{login:'tg_buyer',amount:500});
  const request=order('cp',20);
  const placed=(await buyer('/api/orders',200,request)).orders[0];
  const card=await message('Новая заявка № '+placed.id.slice(0,8).toUpperCase());
- assert.match(card.text,/Покупатель: tg_buyer\nClaude Pro × 1\nСумма: 20 USDT\nОплата: с баланса, 20 USDT\nОткуда: Threads, winter\nhttp:\/\/127\.0\.0\.1:14776\/admin#orders$/);
+ assert.match(card.text,/Покупатель: tg_buyer\nClaude Pro × 1\nСумма: 20 USDT\nОплата: с баланса, 20 USDT\nОткуда: Threads, winter, со слов клиента: Рекомендация\nhttp:\/\/127\.0\.0\.1:14776\/admin#orders$/);
  assert.deepEqual(card.reply_markup.inline_keyboard[0].map(key=>[key.text,key.callback_data]),
   [['В работе','o:w:'+placed.id],['Готово','o:d:'+placed.id],['Отказ','o:x:'+placed.id]]);
  await buyer('/api/orders',200,request);

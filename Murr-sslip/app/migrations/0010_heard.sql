@@ -1,0 +1,1 @@
+ALTER TABLE murr_users ADD COLUMN heard TEXT NOT NULL DEFAULT '';

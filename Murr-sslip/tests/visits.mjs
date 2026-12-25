@@ -147,6 +147,19 @@ try{
  assert.equal((await client('visitor_two')).source,'Google, поиск');
  const blind=browser();await blind('/');await blind('/api/account/register',200,{login:'visitor_three',password:'long enough password'});
  assert.equal((await client('visitor_three')).source,'');
+ // The answer in the registration form counts only where the site knows nothing better.
+ const told=async(login,heard,visit)=>{const c=browser();await c('/');if(visit)await c('/api/visit',200,{kind:'open',...visit});await c('/api/account/register',200,{login,password:'long enough password',heard});const u=await client(login);return [u.source,u.heard]};
+ assert.deepEqual(await told('told_one','friend'),['','Рекомендация']);
+ assert.deepEqual(await told('told_two','threads',{}),['Прямой заход','Threads']);
+ assert.deepEqual(await told('told_three','google',{source:'tiktok'}),['TikTok','Google, поиск']);
+ assert.deepEqual(await told('told_four','constructor'),['','']);
+ assert.deepEqual(await told('told_five',{a:1}),['','']);
+ assert.deepEqual(await told('told_six','other',{}),['Прямой заход','Другое']);
+ const heard=Object.fromEntries((await table()).map(r=>[r.name,r.clients]));
+ assert.deepEqual([heard['Рекомендация'],heard.Threads,heard.TikTok,heard['Google, поиск'],heard['Прямой заход'],heard['Другое'],heard['']],[1,1,1,1,1,undefined,3]);
+ await sql("DELETE FROM murr_users WHERE login LIKE 'told_%'");
+ for(const id of (await look()).list.filter(v=>!v.login&&v.os==='Windows'&&v.country==='').map(v=>v.id)){await sql("DELETE FROM murr_visit_events WHERE visit='"+id+"'");await sql("DELETE FROM murr_visits WHERE id='"+id+"'")}
+
  // A cancelled order brings no money.
  await owner('/api/admin/balance',200,{login:'visitor_two',amount:20});
  const undone=await seeker('/api/orders',200,{...bill,requestId:randomUUID()});
