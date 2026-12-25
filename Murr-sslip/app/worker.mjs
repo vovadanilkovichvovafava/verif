@@ -1,3 +1,4 @@
+import {seoLinks,railStyle} from './seo-nav.mjs';
 import {studyStrip,studyCSS,studyLinks} from './guides.mjs';
 import {HEARD,entrySignal} from './visits.mjs';
 import {legalPages} from './legal.mjs';
@@ -948,10 +949,11 @@ async function go(part){
 const studyLinks=${JSON.stringify(studyLinks)};
 function follow(){
  const part=location.hash.slice(1);
- const guide=studyLinks.find(s=>s.hash===part);
+ const [hash,productId,...rest]=part.split('/');
+ const guide=!rest.length&&studyLinks.find(s=>s.hash===hash);
  if(guide){
    if(!me)return;
-   const p=plans.find(p=>p.period==='once'&&p.min===1&&p.max===1&&p.name===guide.name&&p.note===guide.note&&p.available);
+   const p=plans.find(p=>p.period==='once'&&p.min===1&&p.max===1&&p.available&&(productId?p.id===productId:p.name===guide.name&&p.note===guide.note));
    history.replaceState(null,'',location.pathname+location.search);
    if(p)detail(p.id);else notify('Этот учебный PDF сейчас недоступен.');
    return;
@@ -1136,11 +1138,11 @@ if(!matchMedia('(prefers-reduced-motion: reduce)').matches){
 <nav id="menu"><a href="#orders"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13 6 4h12l3 9v7H3v-7Zm0 0h5l2 3h4l2-3h5"/></svg><span>Заявки</span><b id="newcount" hidden></b></a>
 <a href="#plans"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h10l9 9-10 10-9-9ZM10 8a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z"/></svg><span>Каталог</span></a>
 <a href="#analytics"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21V10h3v11zm7 0V3h3v18zm7 0v-7h3v7Z"/></svg><span>Сводка</span></a>
-<a href="/admin/seo"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M6.5 11.5l2.4-2.4 2.1 1.8 2.8-3.1"/></svg><span>SEO</span></a>
 <a href="#visits"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Zm13 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/></svg><span>Посещения</span></a>
 <a href="#journal"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5v5h5m-5 0a9 9 0 1 1 1 7m8-10v6l3 2"/></svg><span>История</span></a>
 <a href="#support"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4V5Zm4 4.5h8M8 13h5"/></svg><span>Поддержка</span><b id="helpcount" hidden></b></a>
 <a href="#users"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 21a7 6 0 0 1 14 0M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"/></svg><span>Покупатели</span></a></nav>
+${seoLinks()}
 <div class="side-foot"><a class="shop-link" href="/"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10v11h16V10M2 9l2-6h16l2 6a3.3 3.3 0 0 1-6.7 0 3.3 3.3 0 0 1-6.6 0A3.3 3.3 0 0 1 2 9Zm7 12v-6h6v6"/></svg>На витрину</a>
 <div class="owner"><span class="avatar"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 21a7 6 0 0 1 14 0M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"/></svg></span><div><b>Администратор</b><span id="who"></span></div></div></div></aside>
 <main><div class="main-inner"><div class="heading"><div><div class="signed"><form method="post" action="/logout" style="margin:0"><button style="cursor:pointer;font:inherit;font-size:14px;color:#625b50;border:0;background:transparent;padding:6px 0" type="submit">Выйти</button></form></div><h1 id="page-title">Заявки</h1></div>
@@ -1247,6 +1249,7 @@ aside{background:#f0eee7;border-right:1px solid #e0ddd3;position:sticky;top:0;he
 .shot{display:grid;place-items:center;aspect-ratio:16/9;border:1px dashed #d4d0c6;border-radius:14px;overflow:hidden;background:#fff;margin:6px 0 10px;text-align:center;color:var(--muted);font-size:.9rem}
 .shot span{padding:16px;font-weight:400}
 .shot img{width:100%;height:100%;object-fit:cover}
+${railStyle}
 @media(max-width:940px){#menu{overflow-x:auto;scrollbar-width:none;margin-inline:-4vw;padding-inline:4vw}#menu a{flex:none}}
 .metrics.four{grid-template-columns:repeat(4,1fr)}
 .box-sub em,.log em,.hint em{font-style:normal}

@@ -225,5 +225,14 @@ export function createSearch({DB,master,googleAccessFn=googleAccess,fetchGoogleF
    return flow.begin(JSON.stringify({web:{client_id,client_secret}}),session);
   }catch{throw reject('Выберите файл веб-клиента Google Cloud заново.')}
  }
- return {read,connect,disconnect,tick,start,sync,reauthorize};
+ // Private server callbacks only. Never return credentials in an admin response.
+ async function getToken(id){
+  if(!providers.includes(id))return null;
+  const saved=await connection(id);
+  if(!saved||saved.blocked)return null;
+  const value=open(id,saved.secret);
+  return id==='google'?googleAccessFn(value):value;
+ }
+ return {read,connect,disconnect,tick,start,sync,reauthorize,getToken,
+  sealRankKey:value=>seal('rank-api',value),openRankKey:value=>open('rank-api',value)};
 }

@@ -240,5 +240,20 @@ export function createNotifier({DB,token='',chat='',base,site,zone='Europe/Mosco
     await call('sendMessage',{chat_id:target.id,text:'🔔 Проверка уведомлений Murr. Всё работает.'});
     return state();
   }
-  return {configured,start,state,find,choose,forget,test,digest,order,asked,answered,silent,direct};
+  // The SEO report is time-bound and pinned to the owner's approved team.
+  // Never enqueue it for delivery to whichever chat is active later. A timeout
+  // is ambiguous, so let its daily scheduler record it without a blind retry.
+  async function sendSeoDigest(expected,text,inWindow){
+    const same=()=>configured&&target&&target.id===expected&&typeof inWindow==='function'&&inWindow();
+    if(!same()||typeof text!=='string'||!text.trim()||text.length>3900)return false;
+    if(!pinned){
+      const [saved]=await run(q("SELECT value FROM murr_settings WHERE key='tg_chat'"));
+      let current;
+      try{current=JSON.parse(saved.results[0]?.value)}catch{return false}
+      if(String(current?.id)!==expected||!same())return false;
+    }
+    const result=await call('sendMessage',{chat_id:expected,text,disable_web_page_preview:true});
+    return String(result?.chat?.id)===expected;
+  }
+  return {configured,start,state,find,choose,forget,test,digest,order,asked,answered,silent,direct,sendSeoDigest};
 }

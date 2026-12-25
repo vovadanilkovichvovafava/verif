@@ -1,7 +1,7 @@
 // Verify the HTML a crawler receives without running the storefront's scripts.
 import {DatabaseSync} from 'node:sqlite';
 import worker from '../app/worker.mjs';
-import {studyLinks,teamCost} from '../app/guides.mjs';
+import {knownLanding,studyLinks,teamCost} from '../app/guides.mjs';
 import {spawn} from 'node:child_process';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
@@ -25,6 +25,10 @@ const examples=new Map([
 const paths=[...examples.keys(),'/guides/claude-plans','/guides/claude-team-seats','/guides/claude-identity'];
 const keys=[...examples.values()],material=key=>'/materials/'+key;
 const free=['/guides',...paths];
+const localized=urls=>urls.flatMap(p=>[p,'/en'+p]);
+const languages=['','/en'];
+const productId=key=>'sku-'+key;
+const prefixOf=path=>path.startsWith('/en/')?'/en':'';
 const agents=['Mozilla/5.0','Googlebot/2.1 (+http://www.google.com/bot.html)','YandexBot/3.0'];
 let server;
 async function start(mode){
@@ -46,7 +50,7 @@ async function call(path,status=200,method='GET',agent=agents[0]){
  const text=await response.text();
  assert([status].flat().includes(response.status),method+' '+path+' returned '+response.status);
  if(method==='HEAD')assert.equal(text,'',path+' HEAD body');
- assert.doesNotMatch(text,/SECRET_CONTENT|SECRET_BYTES|SECRET_FILE_ID/,path+' leaked protected delivery data');
+ assert.doesNotMatch(text,/SECRET_CONTENT|SECRET_BYTES|SECRET_FILE_ID|SECRET_NOTE/,path+' leaked protected delivery data');
  return {text,headers:response.headers};
 }
 const attr=(tag,name)=>new RegExp('\\s'+name+'\\s*=\\s*(["\'])(.*?)\\1','i').exec(tag)?.[2];
@@ -60,17 +64,17 @@ function links(html,path){
  });
 }
 function checkArticle(html,path,active){
- const targets=links(html,path);
- assert(targets.includes('/guides'),path+' missing guide index');
- assert(paths.some(other=>other!==path&&targets.includes(other)),path+' missing related guide');
- const key=examples.get(path);
- const sales=targets.filter(t=>t.startsWith('/materials/'));
- assert.deepEqual([...new Set(sales)],active.includes(key)?[material(key)]:[],path+' material links');
+ const targets=links(html,path),prefix=prefixOf(path);
+ assert(targets.includes(prefix+'/guides'),path+' missing guide index');
+ assert(paths.some(other=>prefix+other!==path&&targets.includes(prefix+other)),path+' missing related guide');
+ const key=examples.get(path.slice(prefix.length));
+ const sales=targets.filter(t=>t.includes('/materials/'));
+ assert.deepEqual([...new Set(sales)],active.includes(key)?[prefix+material(key)]:[],path+' material links');
  assert(!targets.some(t=>t.includes('#study-')),path+' bypassed material page');
  if(!key){
   for(const href of targets){
    const u=new URL(href,origin);
-   if(u.origin===origin)assert(free.includes(u.pathname),path+' unexpected local link '+href);
+   if(u.origin===origin)assert(localized(free).includes(u.pathname),path+' unexpected local link '+href);
    else assert(u.protocol==='https:'&&/(^|\.)(claude\.com|anthropic\.com|claude\.ai)$/i.test(u.hostname),path+' unexpected external link '+href);
   }
   assert.doesNotMatch(staticHtml(html),/<form\b|#study-|data-a=["'](?:add|buy|checkout|cart)["']/i,path+' contains a purchase control');
@@ -85,11 +89,12 @@ function checkArticle(html,path,active){
  assert(typeof article?.headline==='string'&&article.headline.trim(),path+' needs an Article headline');
 }
 function checkIndex(html,path,active){
- const targets=links(html,path);
- for(const article of paths)assert(targets.includes(article),path+' missing '+article);
- if(path==='/guides'){
-  const sales=targets.filter(href=>href.startsWith('/materials/'));
-  assert.deepEqual([...new Set(sales)].sort(),active.map(material).sort(),path+' material links');
+ const targets=links(html,path),prefix=prefixOf(path);
+ for(const article of paths)assert(targets.includes(prefix+article),path+' missing '+article);
+ if(path==='/')assert(targets.includes('/en/guides'));
+ if(path===prefix+'/guides'){
+  const sales=targets.filter(href=>href.includes('/materials/'));
+  assert.deepEqual([...new Set(sales)].sort(),active.map(key=>prefix+material(key)).sort(),path+' material links');
  }
 }
 function checkHead(html,path){
@@ -103,6 +108,19 @@ function checkHead(html,path){
  assert(attr(descriptions[0],'content')?.trim(),path+' empty description');
  const canonical=tags(head,'link').filter(tag=>attr(tag,'rel')==='canonical');
  assert.deepEqual(canonical.map(tag=>attr(tag,'href')),[origin+path],path+' canonical');
+ const prefix=prefixOf(path),plain=path.slice(prefix.length);
+ assert.equal(knownLanding(path),path);
+ assert.equal(attr(tags(clean,'html')[0],'lang'),prefix?'en':'ru');
+ const alternates=tags(head,'link').filter(tag=>attr(tag,'rel')==='alternate');
+ assert.deepEqual(alternates.map(tag=>[attr(tag,'hreflang'),attr(tag,'href')]),[['ru',origin+plain],['en',origin+'/en'+plain]]);
+ assert(links(html,path).includes(prefix?plain:'/en'+plain),path+' missing language switch');
+ const nodes=Array.from(html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g),m=>JSON.parse(m[1]));
+ assert.equal(nodes[0].inLanguage,prefix?'en':'ru');
+ if(plain!=='/guides'){
+  const crumbs=nodes.find(o=>o['@type']==='BreadcrumbList')?.itemListElement;
+  assert.equal(crumbs?.[0].item,origin+prefix+'/guides');
+  assert.equal(crumbs?.at(-1).item,origin+path);
+ }
  assert.equal(tags(clean,'h1').length,1,path+' h1 count');
  assert(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(clean)?.[1].replace(/<[^>]+>/g,'').trim(),path+' empty h1');
  for(const tag of meta)if(/^(robots|googlebot|yandex)$/i.test(attr(tag,'name')))assert.doesNotMatch(attr(tag,'content')||'',/\b(noindex|none)\b/i);
@@ -119,7 +137,7 @@ async function samePage(path){
 }
 async function checkPages(active,full=false){
  checkIndex((await samePage('/')).text,'/',active);
- const titles=new Set(),available=[...free,...active.map(material)];
+ const titles=new Set(),available=localized([...free,...active.map(material)]);
  for(const path of available){
   const page=await samePage(path);
   const responses=[page];
@@ -134,23 +152,34 @@ async function checkPages(active,full=false){
    const tracked=await call(path+'?utm_source=example&ref=example');
    assert.equal(checkHead(tracked.text,path),title);
   }
-  if(path==='/guides')checkIndex(page.text,path,active);
-  else if(paths.includes(path))checkArticle(page.text,path,active);
+  const prefix=prefixOf(path),plain=path.slice(prefix.length);
+  if(plain==='/guides')checkIndex(page.text,path,active);
+  else if(paths.includes(plain))checkArticle(page.text,path,active);
   else{
-   const expected='/#study-'+path.split('/').pop();
+   const key=path.split('/').pop();
+   const expected='/#study-'+key+'/'+productId(key);
+   if(prefix)assert.match(page.text,/The PDF and checkout are in Russian/);
+   assert(links(page.text,path).includes(prefix+'/guides#pdf'));
+   assert(links(page.text,path).includes(prefix+[...examples.keys()].find(p=>examples.get(p)===key)));
    const purchases=links(page.text,path).filter(href=>href.includes('#study-'));
    assert.deepEqual([...new Set(purchases)],[expected],path+' must open just its own product');
   }
  }
  assert.equal(titles.size,available.length,'each page has its own title');
  for(const key of keys.filter(key=>!active.includes(key))){
-  for(const agent of agents)await call(material(key),404,'GET',agent);
-  await call(material(key),404,'HEAD');
+  for(const prefix of languages){
+   for(const agent of agents)await call(prefix+material(key),404,'GET',agent);
+   await call(prefix+material(key),404,'HEAD');
+  }
  }
  const sitemap=await samePage('/sitemap.xml');
  assert.match(sitemap.headers.get('content-type')||'',/^(application|text)\/xml\b/i);
  const urls=Array.from(sitemap.text.matchAll(/<loc>\s*([^<]+?)\s*<\/loc>/gi),m=>m[1]);
  assert.deepEqual(urls.sort(),available.map(path=>origin+path).sort());
+ for(const [,block] of sitemap.text.matchAll(/<url>(.*?)<\/url>/g)){
+  const page=block.match(/<loc>(.*?)<\/loc>/)[1].slice(origin.length).replace(/^\/en\//,'/');
+  assert.deepEqual(tags(block,'xhtml:link').map(t=>[attr(t,'hreflang'),attr(t,'href')]),[['ru',origin+page],['en',origin+'/en'+page]]);
+ }
 }
 try{
  const publicHome=await (await worker.fetch(new Request('https://murr.ac/'),{})).text();
@@ -162,7 +191,7 @@ try{
  await start('public');
  assert.match((await call('/team-cost.js')).text,/function teamCost/);
  await checkPages([]);
- for(const path of ['/guides/no-such-guide','/materials/cp','/materials/unknown']){
+ for(const path of localized(['/guides/no-such-guide','/materials/cp','/materials/unknown'])){
   for(const method of ['GET','HEAD'])await call(path,404,method);
  }
  const robots=(await samePage('/robots.txt')).text;
@@ -185,28 +214,42 @@ try{
   for(const key of keys){
    const entry=studyLinks.find(s=>s.hash==='study-'+key);
    assert(entry,'missing product signature for '+key);
-   insert.run(key,entry.name,entry.note,key==='support'?'manual':'auto');
-   if(key!=='support')file.run('SECRET_FILE_ID_'+key,key,key+'.pdf',sample.length,new Date().toISOString(),sample);
+   insert.run(productId(key),entry.name,entry.note,key==='support'?'manual':'auto');
+   if(key!=='support')file.run('SECRET_FILE_ID_'+key,productId(key),key+'.pdf',sample.length,new Date().toISOString(),sample);
   }
+  // The import only binds a unique signature. A duplicate cannot be guessed.
+  const original=studyLinks.find(s=>s.hash==='study-support');
+  insert.run('sku-duplicate',original.name,original.note,'manual');
+  await stop();await start('public');
+  await checkPages(['tables','code']);
+  db.exec("DELETE FROM murr_products WHERE id='sku-duplicate'");
+  await stop();await start('public');
   await checkPages(keys,true);
-  db.exec("UPDATE murr_products SET available=0 WHERE id='tables'; UPDATE murr_products SET note='Different product' WHERE id='code'");
-  await checkPages(['support']);
-  db.exec("UPDATE murr_products SET period='month' WHERE id='support'");
-  await checkPages([]);
-  db.exec("UPDATE murr_products SET available=1 WHERE id='tables'; UPDATE murr_products SET period='once',max_qty=2 WHERE id='support'");
-  await checkPages(['tables']);
-  // Restart with all eligible products still present to test private mode.
-  db.prepare("UPDATE murr_products SET note=? WHERE id='code'").run(studyLinks.find(s=>s.hash==='study-code').note);
-  db.exec("UPDATE murr_products SET max_qty=1 WHERE id='support'");
+  db.exec("UPDATE murr_products SET available=0 WHERE id='sku-tables'; UPDATE murr_products SET name='Renamed',note='SECRET_NOTE',price_cents=735 WHERE id='sku-code'");
+  await stop();await start('public');
+  await checkPages(['code','support']);
+  assert.match((await call('/en/materials/code')).text,/7\.35 USDT/);
+  assert.match((await call('/materials/code')).text,/7,35 USDT/);
+  db.exec("UPDATE murr_products SET period='month' WHERE id='sku-support'");
+  await checkPages(['code']);
+  db.exec("UPDATE murr_products SET available=1 WHERE id='sku-tables'; UPDATE murr_products SET period='once',max_qty=2 WHERE id='sku-support'");
+  await checkPages(['tables','code']);
+  db.exec("UPDATE murr_products SET max_qty=1 WHERE id='sku-support'");
+  await checkPages(keys);
+  db.exec("DELETE FROM murr_products WHERE id='sku-support'");
+  insert.run('sku-namesake',original.name,original.note,'manual');
+  await stop();await start('public');
+  await checkPages(['tables','code']);
+  assert.equal(db.prepare("SELECT product_id FROM murr_guide_products WHERE slug='support'").get().product_id,'sku-support');
  }finally{db.close()}
  await stop();
  await start('private');
  const closed=(await samePage('/robots.txt')).text;
  assert.match(closed,/^Disallow:\s*\/\s*$/im);
  assert.doesNotMatch(closed,/^Sitemap:/im);
- for(const path of ['/sitemap.xml','/team-cost.js','/examples/duplicates.csv','/books-demo.js',...free,...keys.map(material)]){
+ for(const path of ['/sitemap.xml','/team-cost.js','/examples/duplicates.csv','/books-demo.js',...localized([...free,...keys.map(material)])]){
   for(const agent of agents)await call(path,[401,404],'GET',agent);
   await call(path,[401,404],'HEAD');
  }
- console.log('PASS six articles, JSON-LD, cross-links, canonical URLs, dynamic material visibility, crawler parity, sitemap, robots and private mode');
+ console.log('PASS bilingual guides, stable product links after rename, removed and ambiguous items, crawl parity, canonicals, language alternates, breadcrumbs, sitemap and private mode');
 }finally{await stop();rmSync(dir,{recursive:true,force:true})}

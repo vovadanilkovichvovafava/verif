@@ -14,6 +14,8 @@ function liveClient(){
   const tabs=[...document.querySelectorAll('[data-days]')];
   const headings=[...document.querySelectorAll('[data-sort]')];
   const pageSize=40;
+  const sourceParam=new URLSearchParams(location.search).get('source');
+  if(ids.includes(sourceParam))$('source').value=sourceParam;
   let days=14,sort='impressions',dir=-1,page=0,busy=false,report=null,pool=[];
   function prepare(body){
     const keywords=new Map();
@@ -54,6 +56,10 @@ function liveClient(){
   function render(){
     if(!report)return;
     const source=$('source').value,subset=$('subset').value,q=norm($('filter').value);
+    for(const id of ids)$(id+'-box').hidden=source!=='all'&&source!==id;
+    $('sources').classList.toggle('single',source!=='all');
+    $('refresh').hidden=source!=='all'||!report.providers.some(p=>p.connected&&!p.blocked);
+    $('live-title').textContent=(names[source]?names[source]+' · ':'')+'Позиции и клики';
     const matches=pool.filter(row=>(source==='all'||row.provider===source)&&row.key.includes(q)&&
       (subset==='known'?row.known:subset==='tracked'?row.tracked:subset==='missing'?row.tracked&&!row.known:true));
     let clicks=0,impressions=0,weighted=0,weight=0,n=0;
@@ -66,10 +72,12 @@ function liveClient(){
     $('impressions').textContent=number(n?impressions:null);
     $('ctr').textContent=percent(impressions?100*clicks/impressions:null);
     $('position').textContent=number(weight?weighted/weight:null);
-    // The full period here is independent of the query list and its filters.
+    // Query filters cannot be attributed to individual buyers. The engine is known.
     // These are unique customer accounts, not a sum of per-engine counts.
     $('sales-link').href='/admin/seo?days='+days+'&through=yesterday#buyers';
-    const sales=report.sales;
+    const sales=source==='all'||!report.sales?report.sales:
+      report.sales.engines.find(r=>r.name===names[source])||{buyers:0,orders:0,paidCents:0};
+    $('sales-scope').textContent=source==='all'?'По всем поисковикам':'Из поиска '+names[source];
     $('sales-count').textContent=number(sales?.buyers);
     $('sales-note').textContent=sales
       ?'Заказов — '+number(sales.orders)+' · Сумма — '+(sales.paidCents/100).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})+' USDT'
@@ -226,6 +234,12 @@ function liveClient(){
   $('refresh').onclick=()=>sync('all');
   $('back').onclick=()=>{page--;render();$('grid').scrollTop=0};
   $('next').onclick=()=>{page++;render();$('grid').scrollTop=0};
+  $('source').addEventListener('change',()=>{
+    const u=new URL(location.href),id=$('source').value;
+    if(ids.includes(id))u.searchParams.set('source',id);else u.searchParams.delete('source');
+    history.replaceState(null,'',u.href);window.dispatchEvent(new Event('murr-nav'));
+    render();
+  });
   for(const id of ['source','filter','subset'])$(id).oninput=()=>{page=0;render();$('grid').scrollTop=0};
   perform();
 }
@@ -234,7 +248,7 @@ export const liveScript='('+liveClient.toString()+')();';
 
 function providerBox(id,name){
   const google=id==='google';
-  return `<section class="panel sourcebox">
+  return `<section id="${id}-box" class="panel sourcebox">
    <div class="row"><h2>${name}</h2><span class="status" id="${id}-status"></span></div>
    <p id="${id}-date"></p><p id="${id}-period"></p>
    <p class="down" id="${id}-error"></p><p id="${id}-note"></p>
@@ -292,7 +306,7 @@ button:not(:disabled):hover,.action:hover{background:#f0ede6}
 #sales-panel h2{display:flex;align-items:center}
 #sales-panel .action{margin-left:auto}
 #sources{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start;margin-bottom:16px}
-.panel{min-width:0;background:var(--sheet);border:1px solid var(--stroke);border-radius:20px;padding:clamp(16px,2.4vw,25px)}
+#sources.single{grid-template-columns:1fr}.panel{min-width:0;background:var(--sheet);border:1px solid var(--stroke);border-radius:20px;padding:clamp(16px,2.4vw,25px)}
 .status{font-size:.8rem;border-radius:30px;background:#f2efe9;padding:5px 11px;color:var(--muted)}
 .up{color:#246448}.down{color:#9e3725}.status.up{background:#e2efe6}.status.down{background:#f9e3dc}
 .sourcebox button,.action{padding:7px 12px;min-height:36px;margin-top:12px}
@@ -329,13 +343,13 @@ footer{padding:14px 0;max-width:92ch}
 <div class="row"><p role="status" id="message" aria-live="polite"></p><button id="retry" hidden>Повторить загрузку</button></div>
 <div id="board">
 <header class="row">
-<div><h1>Позиции и клики</h1><p id="period"></p><p>Обновляем каждые 12 часов после подключения.</p></div>
+<div><h1 id="live-title">Позиции и клики</h1><p id="period"></p><p>Обновляем каждые 12 часов после подключения.</p></div>
 <div class="period" role="group" aria-label="Период">${[7,14,30,90].map(n=>'<button data-days="'+n+'" aria-pressed="'+(n===14)+'">'+n+' дней</button>').join('')}</div>
 </header>
 <noscript>Включите JavaScript для просмотра поисковой статистики.</noscript>
 <section class="panel row" id="sales-panel" hidden>
 <div><h2><strong id="sales-count">—</strong>Покупатели из поиска</h2><p id="sales-note"></p>
-<p>По всем поисковикам за выбранные даты. Фильтры запросов на покупки не влияют.</p></div>
+<p><span id="sales-scope">По всем поисковикам</span> за выбранные даты. Фильтры запросов на покупки не влияют.</p></div>
 <a class="action" id="sales-link" href="/admin/seo#buyers">Покупатели по источникам и страницам →</a></section>
 <div id="sources" hidden>${providerBox('google','Google Search Console')}${providerBox('yandex','Яндекс Вебмастер')}</div>
 <section class="panel" id="results" hidden>

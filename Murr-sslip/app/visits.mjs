@@ -116,7 +116,32 @@ const charges=" FROM murr_ledger l JOIN cabinet_orders o ON o.id=l.order_id AND 
  "AND NOT EXISTS (SELECT 1 FROM murr_ledger r WHERE r.order_id<>'' AND r.order_id=o.id AND r.kind='refund')";
 const lookback=30*DAY;
 
-function searchPurchases(payments,visits){
+// Only completely priced order snapshots contribute to the covered subtotal.
+// Histories are newest first. An explicit zero is a price, an absent row isn't.
+function orderCost(snapshot,day,prices){
+ let items;
+ try{items=JSON.parse(snapshot)}catch{return null}
+ if(!Array.isArray(items)||!items.length)return null;
+ let sum=0;
+ for(const item of items){
+  if(!Number.isSafeInteger(item?.qty)||item.qty<1)return null;
+  const price=prices.get(item.id)?.find(row=>row.since_day<=day);
+  if(!price||price.unit_cents==null)return null;
+  const unit=Number(price.unit_cents);
+  if(!Number.isSafeInteger(unit)||unit<0)return null;
+  sum+=unit*item.qty;
+  if(!Number.isSafeInteger(sum))return null;
+ }
+ return sum;
+}
+
+function searchPurchases(payments,visits,costs,local,registrations,from){
+ const prices=new Map();
+ for(const row of costs){
+  if(!prices.has(row.product_id))prices.set(row.product_id,[]);
+  prices.get(row.product_id).push(row);
+ }
+ let coveredOrders=0,coveredPaidCents=0,coveredCostCents=0,repeatOrders=0;
  const buyers=new Set(),first=new Set(),immediate=new Set(),engines=new Map(),pages=new Map();
  let orders=0,paidCents=0;
  const record=(map,name,id,cents)=>{
@@ -140,27 +165,54 @@ function searchPurchases(payments,visits){
   const organic=!!v.search_engine&&!!knownLanding(v.landing);
   const linked=Number(next.started);
   if(organic||(!v.was_direct&&((v.source&&v.source!==NONE)||v.campaign||v.referrer))){
-   list.push({at:Number(v.started),linked,organic,visit:v.id,engine:v.search_engine,page:v.landing});
+   list.push({at:Number(v.started),linked,organic,browser,visit:v.id,engine:v.search_engine,page:v.landing});
   }
   // An ad or another known non-search source can interrupt an open session.
   // Never apply it retroactively to a purchase made before the new entrance.
   if(v.interrupted!=null)list.push({at:Number(v.interrupted),linked,organic:false});
  }
  for(const list of byUser.values())list.sort((a,b)=>b.at-a.at||Number(a.organic)-Number(b.organic));
+ const source=(id,at)=>byUser.get(id)?.find(t=>t.linked<=at&&t.at<=at&&at-t.at<=lookback);
+ // This cohort uses browsers, not a division of unrelated account totals.
+ // Tie a server-confirmed signup to the same browser and actual account creation.
+ // Only then follow the account ledger, even when it pays on another device.
+ const signups=new Set(),funded=new Set(),paid=new Set(),deposits=new Map();
+ for(const row of registrations){
+  const at=Number(row.signup),created=Date.parse(row.created),id=row.user_id;
+  if(!(Number(row.started)<=created&&created<=at))continue;
+  const touch=source(id,at);
+  if(!touch?.organic||touch.browser!==row.visitor||touch.at<from||touch.at>created)continue;
+  signups.add(row.visitor);
+  if(!row.deposit||deposits.has(id))continue;
+  const deposit=Date.parse(row.deposit);
+  if(deposit<at||!source(id,deposit)?.organic)continue;
+  funded.add(row.visitor);
+  deposits.set(id,{browser:row.visitor,at:deposit,seq:Number(row.seq)});
+ }
  for(const p of payments){
   const id=p.user_id,at=Date.parse(p.paid_at);
-  const touch=byUser.get(id)?.find(t=>t.linked<=at&&t.at<=at&&at-t.at<=lookback);
+  const touch=source(id,at);
   if(!touch?.organic)continue;
   const cents=Number(p.cents);
+  const deposit=deposits.get(id);
+  if(deposit&&deposit.at<=at&&deposit.seq<Number(p.seq))paid.add(deposit.browser);
+  const cost=orderCost(p.items,local(at).day,prices);
+  if(cost!==null&&Number.isSafeInteger(coveredCostCents+cost)){
+   coveredOrders++;coveredPaidCents+=cents;coveredCostCents+=cost;
+  }
   buyers.add(id);
-  if(p.paid_at===p.first_at)first.add(id);
+  if(Number(p.purchase_no)===1)first.add(id);else repeatOrders++;
   if(touch.visit===p.order_visit)immediate.add(id);
   orders++;paidCents+=cents;
   record(engines,touch.engine,id,cents);
   record(pages,touch.page,id,cents);
  }
- return {buyers:buyers.size,firstBuyers:first.size,orders,paidCents,sameSessionBuyers:immediate.size,
-  engines:rows(engines),pages:rows(pages)};
+ const missingOrders=orders-coveredOrders,coveredProfitCents=coveredPaidCents-coveredCostCents;
+ const profit={coveredOrders,missingOrders,coveredPaidCents,coveredCostCents,coveredProfitCents,
+  costCents:missingOrders?null:coveredCostCents,grossCents:missingOrders?null:coveredProfitCents};
+ return {sales:{buyers:buyers.size,firstBuyers:first.size,returningBuyers:buyers.size-first.size,
+   orders,repeatOrders,paidCents,sameSessionBuyers:immediate.size,profit,engines:rows(engines),pages:rows(pages)},
+  funnel:{signups:signups.size,funded:funded.size,paid:paid.size}};
 }
 
 export function createVisits({DB,site,zone='Europe/Moscow',log=()=>{}}){
@@ -304,29 +356,38 @@ export function createVisits({DB,site,zone='Europe/Moscow',log=()=>{}}){
       list:list.results.map(row=>({...plainRow(row),live:Number(row.last)>Date.now()-LIVE,reached:reached.get(row.id)||[]}))};
   }
 
-  // One row per charged order. MIN runs over the buyer's full valid order
+  // One row per charged order. Rank the buyer's full valid order
   // history, before filtering by the report interval. No identity leaves here.
-  async function salesFor(since,until){
+  async function searchReport(since,until,cohort=false){
     const from=begins(since),to=begins(until);
     const start=new Date(from).toISOString(),end=new Date(to).toISOString();
-    const [paid,visits]=await run(
-      q("WITH valid AS (SELECT l.user_id,l.created AS paid_at,l.order_id,o.request_id,o.paid_cents AS cents,"+
-        "MIN(l.created) OVER (PARTITION BY l.user_id) AS first_at"+charges+" AND l.created<?) "+
+    const [paid,visits,costs,registrations]=await run(
+      q("WITH valid AS (SELECT l.user_id,l.created AS paid_at,l.seq,l.order_id,o.items,o.request_id,o.paid_cents AS cents,"+
+        // A cart split into automatic and manual fulfilment is still one purchase.
+        "DENSE_RANK() OVER (PARTITION BY l.user_id ORDER BY l.created,REPLACE(o.request_id,'+','')) AS purchase_no"+charges+" AND l.created<?) "+
         "SELECT valid.*,link.visit AS order_visit FROM valid LEFT JOIN "+
         "(SELECT o.user_id,REPLACE(o.request_id,'+','') AS cart,e.visit,ROW_NUMBER() OVER "+
         "(PARTITION BY o.user_id,REPLACE(o.request_id,'+','') ORDER BY e.seq) AS rownum "+
         "FROM murr_visit_events e JOIN cabinet_orders o ON o.id=e.detail WHERE e.kind='order' AND e.at>=? AND e.at<?) link "+
         "ON link.user_id='user-'||valid.user_id AND link.cart=REPLACE(valid.request_id,'+','') AND link.rownum=1 "+
         "WHERE paid_at>=?",end,from,to+GAP,start),
-      q("WITH payers AS (SELECT DISTINCT l.user_id"+charges+" AND l.created>=? AND l.created<?), "+
+      q("WITH payers AS (SELECT DISTINCT l.user_id"+charges+" AND l.created>=? AND l.created<?"+
+        (cohort?" UNION SELECT id FROM murr_users WHERE created>=? AND created<?":"")+"), "+
         "devices AS (SELECT DISTINCT v.visitor FROM murr_visits v JOIN payers p ON v.user_id=p.user_id WHERE v.started>=? AND v.started<?) "+
         "SELECT v.id,v.user_id,v.visitor,v.started,v.landing,v.search_engine,v.source,v.campaign,v.referrer,"+
         "(SELECT MIN(e.at) FROM murr_visit_events e WHERE e.visit=v.id AND e.kind='external') AS interrupted,"+
         "EXISTS (SELECT 1 FROM murr_visit_events e WHERE e.visit=v.id AND e.kind='external' AND e.detail='direct') AS was_direct "+
         "FROM murr_visits v JOIN devices d ON d.visitor=v.visitor WHERE v.started>=? AND v.started<? ORDER BY v.visitor,v.started DESC,v.id DESC",
-        start,end,from-lookback,to,from-lookback,to));
-    return searchPurchases(paid.results,visits.results);
+        start,end,...(cohort?[start,end]:[]),from-lookback,to,from-lookback,to),
+      q("SELECT product_id,since_day,unit_cents FROM murr_seo_costs WHERE since_day<? ORDER BY since_day DESC",until),
+      ...(cohort?[q("SELECT v.visitor,v.user_id,v.started,e.at AS signup,u.created,l.created AS deposit,l.seq "+
+        "FROM murr_visit_events e JOIN murr_visits v ON v.id=e.visit JOIN murr_users u ON u.id=v.user_id "+
+        "LEFT JOIN murr_ledger l ON l.user_id=u.id AND l.kind='topup' AND l.amount_cents>0 AND l.created>=u.created AND l.created<? "+
+        "WHERE e.kind='signup' AND e.at>=? AND e.at<? AND u.created>=? AND u.created<? ORDER BY l.seq",
+        end,from,to,start,end)]:[]));
+    return searchPurchases(paid.results,visits.results,costs.results,local,registrations?.results||[],from);
   }
+  const salesFor=async(since,until)=>(await searchReport(since,until)).sales;
 
   async function seo(search){
     const value=Number(search.get('days')),days=[1,7,14,30,90].includes(value)?value:7;
@@ -336,7 +397,7 @@ export function createVisits({DB,site,zone='Europe/Moscow',log=()=>{}}){
     const organic=window+" AND search_engine<>''";
     const [sum,counts,chart,engines,pages]=await run(
       q('SELECT COUNT(*) AS all_visits,COUNT(search_engine) AS measured'+window,since,today),
-      q('SELECT COUNT(*) AS sessions,COUNT(DISTINCT visitor) AS visitors'+organic,since,today),
+      q('SELECT COUNT(*) AS sessions,COUNT(DISTINCT visitor) AS visitors,COUNT(DISTINCT CASE WHEN fresh=1 THEN visitor END) AS fresh'+organic,since,today),
       q('SELECT '+unit+' AS slot,COUNT(*) AS n'+organic+' GROUP BY '+unit,since,today),
       ...['search_engine','landing'].map(field=>q('SELECT '+field+' AS name,COUNT(*) AS n'+organic+' GROUP BY '+field+' ORDER BY n DESC,name',since,today)));
     const totals=sum.results[0],total=Number(totals.measured),unknown=Number(totals.all_visits)-total;
@@ -346,9 +407,10 @@ export function createVisits({DB,site,zone='Europe/Moscow',log=()=>{}}){
       return {slot,n:slots.get(slot)||0};
     });
     const breakdown=res=>res.results.map(row=>({name:row.name,n:Number(row.n)}));
-    const sales=await salesFor(since,shift(today,1));
-    return {days,zone,since,today,throughYesterday,sales,total,unknown,line,sessions:Number(counts.results[0].sessions),
-      visitors:Number(counts.results[0].visitors),engines:breakdown(engines),pages:breakdown(pages)};
+    const {sales,funnel}=await searchReport(since,shift(today,1),true);
+    const visitors=Number(counts.results[0].visitors),newVisitors=Number(counts.results[0].fresh);
+    return {days,zone,since,today,throughYesterday,sales,funnel:{visitors,newVisitors,returningVisitors:visitors-newVisitors,...funnel},
+      total,unknown,line,sessions:Number(counts.results[0].sessions),visitors,engines:breakdown(engines),pages:breakdown(pages)};
   }
 
   async function view(search){

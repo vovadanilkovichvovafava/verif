@@ -11,6 +11,22 @@ import {runInNewContext} from 'node:vm';
 import {entrySignal,organicEngine} from '../app/visits.mjs';
 import {seoDashboard} from '../app/seo-dashboard.mjs';
 
+import {createSeoTools} from '../app/seo-tools.mjs';
+
+const ctr=createSeoTools({search:{read:async days=>({days,providers:[
+ {id:'google',connected:true,rows:[
+  {query:'<low>',impressions:100,clicks:2,position:9},
+  {query:'Too few',impressions:99,clicks:1,position:4},
+  {query:'Too high',impressions:120,clicks:3,position:3}]},
+ {id:'yandex',connected:true,rows:[{query:'More views',impressions:600,clicks:0,position:12}]}
+]})}});
+const filtered=await ctr.page('ctr');
+assert.match(filtered,/&lt;low&gt;/);
+assert.ok(filtered.indexOf('More views')<filtered.indexOf('&lt;low&gt;'));
+assert.doesNotMatch(filtered,/Too few|Too high|<low>/);
+assert.doesNotMatch(await ctr.page('ctr',new URLSearchParams('source=yandex')),/&lt;low&gt;/);
+assert.match(await ctr.page('ctr',new URLSearchParams('min=20&max=3&source=google')),/Too few/);
+
 const google='https://www.google.com/search?q=privateSearchString';
 const yandex='https://ya.ru/search?text=privateSearchString';
 const article='/guides/claude-csv-duplicates';
@@ -52,9 +68,61 @@ const browser=(ua='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/6
   return response.text();
  };
 };
+// Exercise the actual protected HTML, scripts and cost mutation against an
+// isolated shop. The browser helper also requires noindex and no-store.
+async function checkTools(guest,db){
+ // The tools and Search Console share a per-session POST quota.
+ const owner=browser();
+ assert.equal(await owner('/login?next=costs','password='+password,303),'/admin/seo/costs');
+ const pages=['index','competitors','costs','pages','telegram','ctr'];
+ for(const page of pages){
+  const path='/admin/seo/'+page;
+  const redirect=await guest(path,undefined,303);
+  assert.equal(redirect,'/login?next='+page);
+  await guest('/api/admin/seo-tools/'+page,{},401);
+  const html=await owner(path);
+  const sidebar=html.match(/<aside\b[^>]*class="mr-aside"[^>]*>[\s\S]*?<\/aside>/)?.[0];
+  assert.ok(sidebar,path+' needs the admin sidebar');
+  for(const name of pages)assert.ok(sidebar.includes('href="/admin/seo/'+name+'"'),path+' misses '+name);
+  assert.ok(sidebar.includes('href="/admin#orders"'));
+  assert.ok(html.includes('src="/admin/seo/navigation.js"'),path);
+  assert.ok(html.includes('src="/admin/seo/tools.js"'),path);
+  await owner(path,{},405);
+ }
+ for(const file of ['navigation.js','tools.js']){
+  const path='/admin/seo/'+file;
+  await guest(path,undefined,401);
+  const code=await owner(path);
+  assert.ok(code.trim().length>0,path);
+  new Function(code);
+ }
+ const route='/api/admin/seo-tools/costs',page='/admin/seo/costs';
+ const cost={productId:'cp',amount:'1.23',since:'2026-02-01'};
+ const saved=db.prepare('SELECT product_id,since_day,unit_cents FROM murr_seo_costs ORDER BY product_id,since_day');
+ await guest(route,cost,401);
+ assert.deepEqual(saved.all(),[]);
+ assert.deepEqual(await owner(route,cost),{ok:true});
+ const dbRow={product_id:cost.productId,since_day:cost.since,unit_cents:123};
+ assert.deepEqual(saved.all().map(row=>({...row})),[dbRow]);
+ const html=await owner(page);
+ assert.match(html,/1[,.]23/);
+ assert.match(html,/2026-02-01|01\.02\.2026/);
+ for(const invalid of [{amount:'-1'},{amount:'1.234'},{amount:'1e2'},{amount:'10000000'},
+  {amount:'abc'},{since:'2026-02-30'},{since:'yesterday'},{productId:'unknown-product'}]){
+  await owner(route,{...cost,...invalid},400);
+ }
+ await guest(route,{...cost,amount:'4.56'},401);
+ assert.deepEqual(saved.all().map(row=>({...row})),[dbRow],'invalid and guest writes preserve the previous cost');
+ assert.equal(db.prepare('DELETE FROM murr_seo_costs WHERE product_id=? AND since_day=?').run(cost.productId,cost.since).changes,1);
+ assert.deepEqual(saved.all(),[]);
+}
+
 let db;
 try{
- assert.match((await once(server.stdout,'data')).toString(),/ready/);
+ const ready=await Promise.race([once(server.stdout,'data'),once(server,'exit').then(([code])=>{
+  throw Error('Shop terminated before startup, exit '+code);
+ })]);
+ assert.match(ready.toString(),/ready/);
  db=new DatabaseSync(join(dir,'murr.sqlite'));
  const owner=browser(),first=browser(),read=(days=7)=>owner('/api/admin/seo?days='+days);
  assert.equal(await first('/admin/seo',undefined,303),'/login?next=seo');
@@ -64,7 +132,8 @@ try{
  await first('/api/admin/search',undefined,401);
  await first('/api/admin/search/connect',{provider:'yandex'},401);
  await first('/api/admin/search/finish',{state:'fake'},401);
- assert.equal(await first('/admin/seo/import',undefined,303),'/login?next=positions');
+ assert.equal(await first('/admin/seo/import',undefined,303),'/login?next=import');
+ for(const id of ['google','yandex'])assert.equal(await first('/admin/seo/positions?source='+id,undefined,303),'/login?next='+id);
  assert.doesNotMatch(await first('/admin/seo/google/callback?code=privateTestCode'),/privateTestCode/);
  new Function(await first('/admin/seo/google/return.js'));
  assert.equal(await owner('/login?next=seo','password='+password,303),'/admin/seo');
@@ -74,6 +143,7 @@ try{
  assert.match(await owner('/admin/seo/positions'),/src="\/admin\/seo\/positions\.js"/);
  new Function(await owner('/admin/seo/positions.js'));
  assert.match(await owner('/admin/seo/import'),/import\.js/);
+ await checkTools(first,db);
  const offline=await owner('/api/admin/search?days=14');
  assert.equal(offline.keywords.length,48);
  assert.equal(offline.sales.buyers,0);
@@ -136,9 +206,9 @@ try{
  assert.deepEqual([b.sessions,b.visitors,b.total],[3,2,5]);
  db.exec("UPDATE murr_visits SET day='2020-01-01' WHERE search_engine='Google'");
  assert.equal((await read(90)).sessions,1);
- console.log('PASS SEO attribution, first landing, cookie reuse, owner permissions, pre-upgrade data, charts and filters');
+ console.log('PASS SEO attribution, first landing, cookie reuse, admin tools, cost validation, owner permissions, pre-upgrade data, charts and filters');
 }finally{
  db?.close();
- if(server.exitCode===null){server.kill('SIGTERM');await once(server,'exit')}
+ if(server.exitCode===null&&server.signalCode===null){server.kill('SIGTERM');await once(server,'exit')}
  rmSync(dir,{recursive:true,force:true});
 }

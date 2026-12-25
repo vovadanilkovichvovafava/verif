@@ -15,6 +15,7 @@ const labels=new Map([
  ['/materials/tables','PDF · Таблицы'],['/materials/code','PDF · Первый проект'],
  ['/materials/support','PDF · Письма в поддержку']
 ]);
+for(const [path,name] of [...labels])if(path!=='/')labels.set('/en'+path,'EN · '+name);
 function date(day,short=false){
  const pieces=/^(\d{4})-(\d\d)-(\d\d)$/.exec(String(day));
  if(!pieces)return esc(day);
@@ -73,12 +74,49 @@ function buyersPanel(sales){
   <div><dt>Сумма заказов</dt><dd>${usdt(sales.paidCents)} <small>USDT</small></dd></div>
  </dl>
  ${buyers?`<p class="hint same">Оплатили в той же сессии, в которой пришли из поиска, — <strong>${number(same)} из ${number(buyers)}</strong>.</p>
+ <p class="hint">Уже покупали раньше — <strong>${number(count(sales.returningBuyers))}</strong>. Заказы после первой покупки — <strong>${number(count(sales.repeatOrders))}</strong>.</p>
  <div class="buyer-rows">${buyerRows(sales.engines,false)}${buyerRows(sales.pages,true)}</div>`:
  '<p class="hint">За этот период нет оплаченных заказов, связанных с переходами из поиска.</p>'}
  <details><summary>Как учитываем покупки</summary>
  <p class="hint">Смотрим на последний известный непрямой переход за 30 дней до оплаты. Если покупатель вернулся напрямую, источник сохраняется. Пополнения баланса, отменённые заказы и возвраты исключены.</p>
- <p class="hint">Один аккаунт — один покупатель. В каждой строке считаем уникальных покупателей. Если человек покупал после переходов из разных систем или с разных страниц, он попадёт в несколько строк, а в общий итог — один раз.</p>
+ <p class="hint">Один аккаунт — один покупатель. Если первая покупка попала в отчёт, покупатель считается новым, а последующие заказы — повторными. Заказы из одной корзины считаем одной покупкой. В каждой строке считаем уникальных покупателей. Если человек покупал после переходов из разных систем или с разных страниц, он попадёт в несколько строк, а в общий итог — один раз.</p>
  </details></section>`;
+}
+
+function funnelPanel(f,range){
+ if(!f)return '';
+ const visitors=count(f.visitors),registered=count(f.signups),funded=count(f.funded),paid=count(f.paid);
+ const steps=[['Пришли из поиска',visitors],['Зарегистрировались',registered],['Пополнили баланс',funded],['Оплатили заказ',paid]];
+ return `<section class="panel buyers" id="funnel" aria-labelledby="funnel-title">
+ <div class="heading"><h2 id="funnel-title">От поиска до оплаты</h2><span class="hint">${range} · по браузерам</span></div>
+ <dl class="stats">${steps.map(([label,n],i)=>`<div><dt>${label}</dt><dd>${number(n)}</dd>
+ <small>${!i?'Уникальные браузеры':share(n,steps[i-1][1])+' от предыдущего шага'}</small>
+ <span class="meter" aria-hidden="true"><i style="width:${visitors?Math.min(100,n*100/visitors).toFixed(3):0}%"></i></span></div>`).join('')}</dl>
+ <p class="hint">Новые браузеры — <strong>${number(count(f.newVisitors))}</strong>, вернувшиеся — <strong>${number(count(f.returningVisitors))}</strong>. Прошли все шаги — <strong>${share(paid,visitors)}</strong>.</p>
+ <details><summary>Как считаем шаги</summary>
+ <p class="hint">Все шаги должны идти по порядку в выбранном периоде. Один браузер учитываем один раз на каждом шаге. Новым считаем браузер, если его первый известный визит начался с поиска в этом периоде.</p>
+ <p class="hint">Регистрацию связываем с поиском в том же браузере. Дальше проверяем зачисление на баланс и оплату без возврата с этого же аккаунта. На каждом шаге последний непрямой переход за 30 дней должен быть из поиска. Возврат напрямую сохраняет источник.</p>
+ <p class="hint">Если человек зарегистрировался или пополнил баланс раньше выбранного периода, его заказ может попасть только в отчёт по оплатам ниже.</p></details></section>`;
+}
+
+function profitPanel(sales){
+ const profit=sales?.profit;
+ if(!profit)return '';
+ const orders=count(sales.orders),known=count(profit.coveredOrders);
+ const money=c=>Number.isSafeInteger(c)?(c<0?'−':'')+usdt(Math.abs(c)):'—';
+ return `<section class="panel buyers" id="profit" aria-labelledby="profit-title">
+ <div class="heading"><h2 id="profit-title">Валовая прибыль · USDT</h2>
+ <a class="include-today" href="/admin/seo/costs">Ввести себестоимость</a></div>
+ <dl class="stats">
+ <div><dt>Валовая прибыль</dt><dd>${money(profit.grossCents)}</dd></div>
+ <div><dt>Сумма заказов</dt><dd>${usdt(sales.paidCents)}</dd></div>
+ <div><dt>Себестоимость</dt><dd>${money(profit.costCents)}</dd></div>
+ <div><dt>Заказы с себестоимостью</dt><dd>${number(known)} <small>из ${number(orders)} · ${share(known,orders)}</small></dd></div>
+ </dl>
+ ${!orders?'<p class="hint">За этот период нет оплаченных заказов из поиска.</p>':known<orders?`<p class="omitted">Общая прибыль пока неизвестна. Заказов без полной себестоимости — ${number(orders-known)}.${known?' Прибыль только по заказам с полной себестоимостью — '+money(profit.coveredProfitCents)+' USDT.':''}</p>`:''}
+ <details><summary>Как считаем прибыль</summary>
+ <p class="hint">Из суммы оплаченных заказов из поиска вычитаем себестоимость каждой позиции, умноженную на количество. Берём последнюю ставку, действовавшую в день оплаты по времени магазина. Если хотя бы одна ставка неизвестна, весь заказ исключаем из частичного расчёта.</p>
+ <p class="hint">Комиссии, реклама и прочие расходы отдельно не вычитаются.</p></details></section>`;
 }
 
 function timeline(line,hours){
@@ -213,10 +251,12 @@ footer{padding:13px 2px 0;max-width:88ch}footer p+p{margin-top:8px}
 }
 </style></head>
 <body><main>
- <div class="top"><span class="brand"><img src="/icon.svg" width="36" height="35" alt="">Murr</span><nav class="tabs"><a href="/admin/seo/positions">Google и Яндекс</a><a href="#buyers">Покупатели</a><a href="/admin#visits">К посещениям</a></nav></div>
+ <div class="top"><span class="brand"><img src="/icon.svg" width="36" height="35" alt="">Murr</span><nav class="tabs"><a href="/admin/seo/positions">Google и Яндекс</a><a href="#funnel">Воронка</a><a href="#buyers">Покупатели</a><a href="#profit">Прибыль</a><a href="/admin#visits">К посещениям</a></nav></div>
  <header><div><h1>Поисковый трафик</h1><p>${range} · ${esc(data.zone)}${yesterday?' · <a class="include-today" href="/admin/seo?days='+days+'">Включить сегодня</a>':''}</p></div>
  <nav class="period" aria-label="Период отчёта">${period}</nav></header>
+ ${funnelPanel(data.funnel,range)}
  ${buyersPanel(data.sales)}
+ ${profitPanel(data.sales)}
  <section class="panel" aria-label="Сводка по поиску">
   <dl class="stats">
    <div><dt>Сессии из поиска</dt><dd>${number(sessions)}</dd></div>
