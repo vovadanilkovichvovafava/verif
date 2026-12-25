@@ -76,6 +76,15 @@ try{
  assert.match(await owner('/admin/seo/import'),/import\.js/);
  const offline=await owner('/api/admin/search?days=14');
  assert.equal(offline.keywords.length,48);
+ assert.equal(offline.sales.buyers,0);
+ const sameDates=await owner('/api/admin/seo?days=14&through=yesterday');
+ assert.deepEqual([sameDates.since,sameDates.today,sameDates.days,sameDates.throughYesterday],[offline.start,offline.end,14,true]);
+ assert.deepEqual(offline.sales,sameDates.sales);
+ const pastHTML=await owner('/admin/seo?days=14&through=yesterday');
+ assert.match(pastHTML,/Включить сегодня/);
+ assert.match(pastHTML,/id="buyers"/);
+ assert.doesNotMatch(pastHTML,/Сегодняшний день ещё идёт/);
+ assert.match(await owner('/admin/seo/positions'),/id="sales-panel"/);
  assert.equal(offline.providers.length,2);
  assert(offline.providers.every(p=>!p.connected&&!p.rows.length));
  await owner('/api/admin/search?days=999',undefined,400);

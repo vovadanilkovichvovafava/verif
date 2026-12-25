@@ -36,6 +36,51 @@ function breakdown(title,records,sessions,pages){
  <tbody>${body}</tbody></table>`:'<p class="empty">За этот период данных нет.</p>'}</section>`;
 }
 
+// Amounts arrive as integer hundredths. Keep the fractional digits exact.
+function usdt(value){
+ const cents=count(value);
+ return number(Math.floor(cents/100))+','+String(cents%100).padStart(2,'0');
+}
+
+function buyerRows(records,pages){
+ const heading=pages?'Страница входа':'Поисковик';
+ const title=pages?'Покупатели по страницам входа':'Покупатели по поисковым системам';
+ const rows=(Array.isArray(records)?records:[]).filter(Boolean).map(r=>({
+  name:String(r.name??''),buyers:count(r.buyers),orders:count(r.orders),paidCents:count(r.paidCents)
+ })).sort((a,b)=>b.buyers-a.buyers||b.paidCents-a.paidCents||a.name.localeCompare(b.name,'ru'));
+ if(!rows.length)return `<p class="hint">${title} · Нет данных</p>`;
+ return `<table aria-label="${title}">
+ <thead><tr><th scope="col">${heading}</th><th scope="col">Покупатели</th><th scope="col">Заказы</th><th scope="col">Сумма, USDT</th></tr></thead>
+ <tbody>${rows.map(r=>{
+  const label=pages?labels.get(r.name):null;
+  return `<tr><th scope="row">${esc(label||r.name||'Нет данных')}${label?'<code>'+esc(r.name)+'</code>':''}</th>
+   <td data-label="Покупатели">${number(r.buyers)}</td><td data-label="Заказы">${number(r.orders)}</td>
+   <td data-label="Сумма, USDT">${usdt(r.paidCents)}</td></tr>`;
+ }).join('')}</tbody></table>`;
+}
+
+function buyersPanel(sales){
+ const heading='<h2 id="buyers-title">Покупатели из поиска</h2>';
+ if(!sales)return `<section class="panel buyers" id="buyers" aria-labelledby="buyers-title">${heading}
+  <p class="hint">Данные об оплатах пока недоступны.</p></section>`;
+ const buyers=count(sales.buyers),same=count(sales.sameSessionBuyers);
+ return `<section class="panel buyers" id="buyers" aria-labelledby="buyers-title">
+ <div class="heading">${heading}<span class="hint">По дате оплаты</span></div>
+ <dl class="stats">
+  <div><dt>Уникальные покупатели</dt><dd>${number(buyers)}</dd></div>
+  <div><dt>Купили впервые</dt><dd>${number(count(sales.firstBuyers))}</dd></div>
+  <div><dt>Оплаченные заказы</dt><dd>${number(count(sales.orders))}</dd></div>
+  <div><dt>Сумма заказов</dt><dd>${usdt(sales.paidCents)} <small>USDT</small></dd></div>
+ </dl>
+ ${buyers?`<p class="hint same">Оплатили в той же сессии, в которой пришли из поиска, — <strong>${number(same)} из ${number(buyers)}</strong>.</p>
+ <div class="buyer-rows">${buyerRows(sales.engines,false)}${buyerRows(sales.pages,true)}</div>`:
+ '<p class="hint">За этот период нет оплаченных заказов, связанных с переходами из поиска.</p>'}
+ <details><summary>Как учитываем покупки</summary>
+ <p class="hint">Смотрим на последний известный непрямой переход за 30 дней до оплаты. Если покупатель вернулся напрямую, источник сохраняется. Пополнения баланса, отменённые заказы и возвраты исключены.</p>
+ <p class="hint">Один аккаунт — один покупатель. В каждой строке считаем уникальных покупателей. Если человек покупал после переходов из разных систем или с разных страниц, он попадёт в несколько строк, а в общий итог — один раз.</p>
+ </details></section>`;
+}
+
 function timeline(line,hours){
  const points=(line||[]).map(({slot,n})=>({
   value:count(n),label:hours?esc(String(slot).padStart(2,'0'))+':00':date(slot,true)
@@ -58,10 +103,11 @@ function timeline(line,hours){
 }
 
 export function seoDashboard(data){
- const periods=[[1,'Сегодня'],[7,'7 дней'],[30,'30 дней'],[90,'90 дней']];
- const days=Number(data.days),hours=days===1;
+ const yesterday=data.throughYesterday===true;
+ const periods=[[1,yesterday?'Вчера':'Сегодня'],[7,'7 дней'],[14,'14 дней'],[30,'30 дней'],[90,'90 дней']];
+ const days=periods.some(([n])=>n===Number(data.days))?Number(data.days):7,hours=days===1;
  const sessions=count(data.sessions),visitors=count(data.visitors),total=count(data.total),unknown=count(data.unknown);
- const period=periods.map(([n,label])=>`<a href="/admin/seo?days=${n}"${n===days?' aria-current="page"':''}>${label}</a>`).join('');
+ const period=periods.map(([n,label])=>`<a href="/admin/seo?days=${n}${yesterday?'&amp;through=yesterday':''}"${n===days?' aria-current="page"':''}>${label}</a>`).join('');
  const range=hours?date(data.today):date(data.since)+' – '+date(data.today);
  const chart=timeline(data.line,hours);
  const empty=total?'За этот период поисковые переходы не зафиксированы.':'За этот период пока нет сессий с данными об источнике.';
@@ -90,6 +136,7 @@ h1{font:400 clamp(2.1rem,4.6vw,3.35rem)/1.08 var(--serif);letter-spacing:-.045em
 h2{font-size:1.13rem;line-height:1.3;font-weight:600;letter-spacing:-.02em}
 header p,.hint,.empty,footer{font-size:.9rem;color:var(--muted);overflow-wrap:anywhere}
 header p{margin-top:8px}
+.include-today{color:var(--accent);text-decoration:underline;text-underline-offset:3px}
 .period{border:1px solid var(--stroke);padding:4px;background:#f0ede6;border-radius:14px;gap:3px}
 .period a{padding:10px 13px;border-radius:10px;font-size:.9rem;white-space:nowrap;line-height:1.4;text-align:center}
 .period a:hover{background:#e5e1d8}
@@ -138,12 +185,38 @@ footer{padding:13px 2px 0;max-width:88ch}footer p+p{margin-top:8px}
  .bars{height:125px;gap:1px}.plot{gap:6px;font-size:.74rem}.bar i{border-radius:3px 3px 0 0}
  .heading{gap:5px}.columns{margin-top:14px}
 }
-@media(max-width:350px){.period{display:grid;grid-template-columns:1fr 1fr}.top a{font-size:.8rem}.panel{padding:13px}.plot{font-size:.7rem}}
+@media(max-width:410px){.period{flex-wrap:wrap}.period a{padding:9px 5px}}
+@media(max-width:350px){.top a{font-size:.8rem}.panel{padding:13px}.plot{font-size:.7rem}}
+.buyers{scroll-margin-top:16px;margin-bottom:18px;border-top:3px solid var(--fill)}
+.buyers .stats{grid-template-columns:1.04fr .86fr .95fr 1.15fr;padding-block:17px;margin-bottom:12px}
+.buyers dd{font-size:clamp(1.7rem,3vw,2.4rem)}
+.buyers .stats div:first-child dd{font-size:clamp(2.15rem,4vw,3rem)}
+.buyers small{font:500 .84rem -apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif;letter-spacing:0;color:var(--muted)}
+.buyers .hint strong{color:var(--ink);white-space:nowrap}
+.buyers details{margin-top:7px}.buyers summary{padding-bottom:0}.buyers details p{margin-top:7px}
+.buyer-rows{display:grid;grid-template-columns:minmax(0,.96fr) minmax(0,1.04fr);gap:24px;margin:12px 0;align-items:start}
+.buyer-rows table{margin:0}.buyer-rows th,.buyer-rows td{padding-block:9px}
+.buyer-rows td:last-child{font-size:inherit;color:var(--ink)}
+.buyer-rows tbody td:first-of-type{color:var(--accent);font-weight:600}
+@media(max-width:980px){.buyer-rows{grid-template-columns:1fr;gap:14px}}
+@media(max-width:720px){
+ .buyers .stats{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:15px}
+ .buyers .stats div:nth-child(odd){padding-left:0;border:0}.buyers .stats div:nth-child(even){padding-right:0}
+}
+@media(max-width:500px){
+ .buyer-rows table,.buyer-rows tbody{display:block}
+ .buyer-rows thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ .buyer-rows tbody tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.7fr) minmax(0,1.3fr);border-top:1px solid var(--stroke);padding-block:10px;gap:6px}
+ .buyer-rows tbody th,.buyer-rows tbody td{padding:0;border:none;width:auto;white-space:normal;overflow-wrap:anywhere}
+ .buyer-rows tbody th{grid-column:1/-1;font-weight:600}.buyer-rows td:first-of-type{text-align:left}
+ .buyer-rows td:before{content:attr(data-label);display:block;font-size:.73rem;font-weight:400;color:var(--muted);margin-bottom:3px}
+}
 </style></head>
 <body><main>
- <div class="top"><span class="brand"><img src="/icon.svg" width="36" height="35" alt="">Murr</span><nav class="tabs"><a href="/admin/seo/positions">Google и Яндекс</a><a href="/admin#visits">К посещениям</a></nav></div>
- <header><div><h1>Поисковый трафик</h1><p>${range} · ${esc(data.zone)}</p></div>
+ <div class="top"><span class="brand"><img src="/icon.svg" width="36" height="35" alt="">Murr</span><nav class="tabs"><a href="/admin/seo/positions">Google и Яндекс</a><a href="#buyers">Покупатели</a><a href="/admin#visits">К посещениям</a></nav></div>
+ <header><div><h1>Поисковый трафик</h1><p>${range} · ${esc(data.zone)}${yesterday?' · <a class="include-today" href="/admin/seo?days='+days+'">Включить сегодня</a>':''}</p></div>
  <nav class="period" aria-label="Период отчёта">${period}</nav></header>
+ ${buyersPanel(data.sales)}
  <section class="panel" aria-label="Сводка по поиску">
   <dl class="stats">
    <div><dt>Сессии из поиска</dt><dd>${number(sessions)}</dd></div>
@@ -151,7 +224,7 @@ footer{padding:13px 2px 0;max-width:88ch}footer p+p{margin-top:8px}
    <div><dt>Доля поиска</dt><dd>${share(sessions,total)}</dd></div>
    <div><dt>Все учтённые сессии</dt><dd>${number(total)}</dd></div>
   </dl>
-  <div class="heading"><h2>Сессии из поиска ${hours?'по часам':'по дням'}</h2><p class="hint">Сегодняшний день ещё идёт</p></div>
+  <div class="heading"><h2>Сессии из поиска ${hours?'по часам':'по дням'}</h2>${yesterday?'':'<p class="hint">Сегодняшний день ещё идёт</p>'}</div>
   ${chart||'<p class="empty">'+empty+'</p>'}
  </section>
  ${unknown?'<p class="omitted">Сессий без данных о странице входа — '+number(unknown)+'. Они исключены из всех показателей.</p>':''}

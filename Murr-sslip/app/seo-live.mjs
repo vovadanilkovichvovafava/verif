@@ -66,6 +66,15 @@ function liveClient(){
     $('impressions').textContent=number(n?impressions:null);
     $('ctr').textContent=percent(impressions?100*clicks/impressions:null);
     $('position').textContent=number(weight?weighted/weight:null);
+    // The full period here is independent of the query list and its filters.
+    // These are unique customer accounts, not a sum of per-engine counts.
+    $('sales-link').href='/admin/seo?days='+days+'&through=yesterday#buyers';
+    const sales=report.sales;
+    $('sales-count').textContent=number(sales?.buyers);
+    $('sales-note').textContent=sales
+      ?'Заказов — '+number(sales.orders)+' · Сумма — '+(sales.paidCents/100).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})+' USDT'
+      :'Данные об оплатах временно недоступны.';
+    $('sales-panel').hidden=false;
     $('counts').textContent='Строк с данными — '+number(n)+' из '+number(matches.length);
     const selected=report.providers.filter(p=>source==='all'||p.id===source);
     const connected=selected.some(p=>p.connected);
@@ -278,6 +287,10 @@ button:not(:disabled):hover,.action:hover{background:#f0ede6}
 .period button{background:transparent;white-space:nowrap;border:none}
 .period button[aria-pressed=true],.period button[aria-pressed=true]:hover,.primary{background:var(--ink);color:var(--sheet)}
 .primary:not(:disabled):hover{background:#48453d}
+#sales-panel{border-left:4px solid var(--accent);margin-bottom:16px;gap:14px}
+#sales-panel strong{font:400 2.4rem/1 var(--serif);color:var(--accent);margin-right:12px}
+#sales-panel h2{display:flex;align-items:center}
+#sales-panel .action{margin-left:auto}
 #sources{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start;margin-bottom:16px}
 .panel{min-width:0;background:var(--sheet);border:1px solid var(--stroke);border-radius:20px;padding:clamp(16px,2.4vw,25px)}
 .status{font-size:.8rem;border-radius:30px;background:#f2efe9;padding:5px 11px;color:var(--muted)}
@@ -320,6 +333,10 @@ footer{padding:14px 0;max-width:92ch}
 <div class="period" role="group" aria-label="Период">${[7,14,30,90].map(n=>'<button data-days="'+n+'" aria-pressed="'+(n===14)+'">'+n+' дней</button>').join('')}</div>
 </header>
 <noscript>Включите JavaScript для просмотра поисковой статистики.</noscript>
+<section class="panel row" id="sales-panel" hidden>
+<div><h2><strong id="sales-count">—</strong>Покупатели из поиска</h2><p id="sales-note"></p>
+<p>По всем поисковикам за выбранные даты. Фильтры запросов на покупки не влияют.</p></div>
+<a class="action" id="sales-link" href="/admin/seo#buyers">Покупатели по источникам и страницам →</a></section>
 <div id="sources" hidden>${providerBox('google','Google Search Console')}${providerBox('yandex','Яндекс Вебмастер')}</div>
 <section class="panel" id="results" hidden>
 <div class="row"><div><h2>Запросы</h2><p id="counts" aria-live="polite"></p></div><button id="refresh" class="primary" hidden>Обновить всё</button></div>

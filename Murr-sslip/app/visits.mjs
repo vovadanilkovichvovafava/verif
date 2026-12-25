@@ -108,6 +108,61 @@ export function organicEngine(body,site=''){
   return engine;
 }
 
+// Paid orders, not balance deposits, checkout attempts or client-reported goals.
+// Use the original charge date. A cancellation or a refund also removes the
+// order from the original day's report. Balances are denominated in USDT.
+const charges=" FROM murr_ledger l JOIN cabinet_orders o ON o.id=l.order_id AND o.user_id='user-'||l.user_id "+
+ "WHERE l.kind='order' AND l.amount_cents=-o.paid_cents AND o.paid_cents>0 AND o.status<>'cancelled' AND o.progress<>'cancelled' "+
+ "AND NOT EXISTS (SELECT 1 FROM murr_ledger r WHERE r.order_id<>'' AND r.order_id=o.id AND r.kind='refund')";
+const lookback=30*DAY;
+
+function searchPurchases(payments,visits){
+ const buyers=new Set(),first=new Set(),immediate=new Set(),engines=new Map(),pages=new Map();
+ let orders=0,paidCents=0;
+ const record=(map,name,id,cents)=>{
+  const row=map.get(name)||{name,users:new Set(),orders:0,paidCents:0};
+  row.users.add(id);row.orders++;row.paidCents+=cents;map.set(name,row);
+ };
+ const rows=map=>[...map.values()].map(({name,users,orders,paidCents})=>({name,buyers:users.size,orders,paidCents}))
+  .sort((a,b)=>b.buyers-a.buyers||b.paidCents-a.paidCents||a.name.localeCompare(b.name,'ru'));
+ // Visits arrive newest first for each browser. An anonymous entry can
+ // follow only the next identified session on this device. A different
+ // account always breaks the link. Never rely on questionnaire answers.
+ const byUser=new Map();
+ let browser=null,next=null;
+ for(const v of visits){
+  if(v.visitor!==browser){browser=v.visitor;next=null}
+  if(v.user_id)next=v;
+  if(!next)continue;
+  const id=next.user_id;
+  if(!byUser.has(id))byUser.set(id,[]);
+  const list=byUser.get(id);
+  const organic=!!v.search_engine&&!!knownLanding(v.landing);
+  const linked=Number(next.started);
+  if(organic||(!v.was_direct&&((v.source&&v.source!==NONE)||v.campaign||v.referrer))){
+   list.push({at:Number(v.started),linked,organic,visit:v.id,engine:v.search_engine,page:v.landing});
+  }
+  // An ad or another known non-search source can interrupt an open session.
+  // Never apply it retroactively to a purchase made before the new entrance.
+  if(v.interrupted!=null)list.push({at:Number(v.interrupted),linked,organic:false});
+ }
+ for(const list of byUser.values())list.sort((a,b)=>b.at-a.at||Number(a.organic)-Number(b.organic));
+ for(const p of payments){
+  const id=p.user_id,at=Date.parse(p.paid_at);
+  const touch=byUser.get(id)?.find(t=>t.linked<=at&&t.at<=at&&at-t.at<=lookback);
+  if(!touch?.organic)continue;
+  const cents=Number(p.cents);
+  buyers.add(id);
+  if(p.paid_at===p.first_at)first.add(id);
+  if(touch.visit===p.order_visit)immediate.add(id);
+  orders++;paidCents+=cents;
+  record(engines,touch.engine,id,cents);
+  record(pages,touch.page,id,cents);
+ }
+ return {buyers:buyers.size,firstBuyers:first.size,orders,paidCents,sameSessionBuyers:immediate.size,
+  engines:rows(engines),pages:rows(pages)};
+}
+
 export function createVisits({DB,site,zone='Europe/Moscow',log=()=>{}}){
   const q=(sql,...args)=>args.length?DB.prepare(sql).bind(...args):DB.prepare(sql);
   const run=(...statements)=>DB.batch(statements);
@@ -145,9 +200,20 @@ export function createVisits({DB,site,zone='Europe/Moscow',log=()=>{}}){
       const [moved]=await run(...step(key,user,kind,detail,now));
       return {again:moved.meta.changes!==1};
     }
-    const [open]=await run(q('SELECT id FROM murr_visits WHERE id='+CURRENT,key,now-GAP));
+    const [open]=await run(q('SELECT id,source FROM murr_visits WHERE id='+CURRENT,key,now-GAP));
     const what=deviceOf(ua,{touch:Number(body.touch)||0,model:body.model});
     const from=sourceOf({source:body.source,click:body.click,referrer:clean(body.referrer,500),site,browser:what.browser});
+    const tagged=!!(body.tagged||clean(body.medium,40)||clean(body.campaign,80)||clean(body.source,60)||clean(body.click,40));
+    // Keep an intervening non-search entry separate from the immutable landing.
+    // Keep only time and a direct-entry flag. A later source update must
+    // not retroactively erase the attribution of an earlier paid order.
+    if(!open.results.length&&from.source===NONE&&tagged)from.source='Переход с меткой';
+    if(open.results.length&&(from.source!==NONE||tagged)&&!organicEngine(body,site)){
+      const current=open.results[0];
+      await run(q("INSERT INTO murr_visit_events (visit,kind,detail,at) SELECT id,'external',?,? FROM murr_visits WHERE id=? AND events<? "+
+       "AND NOT EXISTS (SELECT 1 FROM murr_visit_events WHERE visit=? AND kind='external')",
+       current.source===NONE?'direct':'',now,current.id,LIMIT,current.id));
+    }
     // Someone who came directly and then followed a link from an advertisement is counted for that link.
     if(open.results.length&&from.source!==NONE)await run(q('UPDATE murr_visits SET source=?,campaign=?,referrer=? WHERE id=? AND source=?',from.source,clean(body.campaign,80),from.referrer,open.results[0].id,NONE));
     if(!open.results.length&&may()){
@@ -238,9 +304,34 @@ export function createVisits({DB,site,zone='Europe/Moscow',log=()=>{}}){
       list:list.results.map(row=>({...plainRow(row),live:Number(row.last)>Date.now()-LIVE,reached:reached.get(row.id)||[]}))};
   }
 
+  // One row per charged order. MIN runs over the buyer's full valid order
+  // history, before filtering by the report interval. No identity leaves here.
+  async function salesFor(since,until){
+    const from=begins(since),to=begins(until);
+    const start=new Date(from).toISOString(),end=new Date(to).toISOString();
+    const [paid,visits]=await run(
+      q("WITH valid AS (SELECT l.user_id,l.created AS paid_at,l.order_id,o.request_id,o.paid_cents AS cents,"+
+        "MIN(l.created) OVER (PARTITION BY l.user_id) AS first_at"+charges+" AND l.created<?) "+
+        "SELECT valid.*,link.visit AS order_visit FROM valid LEFT JOIN "+
+        "(SELECT o.user_id,REPLACE(o.request_id,'+','') AS cart,e.visit,ROW_NUMBER() OVER "+
+        "(PARTITION BY o.user_id,REPLACE(o.request_id,'+','') ORDER BY e.seq) AS rownum "+
+        "FROM murr_visit_events e JOIN cabinet_orders o ON o.id=e.detail WHERE e.kind='order' AND e.at>=? AND e.at<?) link "+
+        "ON link.user_id='user-'||valid.user_id AND link.cart=REPLACE(valid.request_id,'+','') AND link.rownum=1 "+
+        "WHERE paid_at>=?",end,from,to+GAP,start),
+      q("WITH payers AS (SELECT DISTINCT l.user_id"+charges+" AND l.created>=? AND l.created<?), "+
+        "devices AS (SELECT DISTINCT v.visitor FROM murr_visits v JOIN payers p ON v.user_id=p.user_id WHERE v.started>=? AND v.started<?) "+
+        "SELECT v.id,v.user_id,v.visitor,v.started,v.landing,v.search_engine,v.source,v.campaign,v.referrer,"+
+        "(SELECT MIN(e.at) FROM murr_visit_events e WHERE e.visit=v.id AND e.kind='external') AS interrupted,"+
+        "EXISTS (SELECT 1 FROM murr_visit_events e WHERE e.visit=v.id AND e.kind='external' AND e.detail='direct') AS was_direct "+
+        "FROM murr_visits v JOIN devices d ON d.visitor=v.visitor WHERE v.started>=? AND v.started<? ORDER BY v.visitor,v.started DESC,v.id DESC",
+        start,end,from-lookback,to,from-lookback,to));
+    return searchPurchases(paid.results,visits.results);
+  }
+
   async function seo(search){
-    const value=Number(search.get('days')),days=[1,7,30,90].includes(value)?value:7;
-    const today=local(Date.now()).day,since=shift(today,1-days),unit=days===1?'hour':'day';
+    const value=Number(search.get('days')),days=[1,7,14,30,90].includes(value)?value:7;
+    const throughYesterday=search.get('through')==='yesterday';
+    const today=shift(local(Date.now()).day,throughYesterday?-1:0),since=shift(today,1-days),unit=days===1?'hour':'day';
     const window=' FROM murr_visits WHERE day BETWEEN ? AND ?';
     const organic=window+" AND search_engine<>''";
     const [sum,counts,chart,engines,pages]=await run(
@@ -255,7 +346,8 @@ export function createVisits({DB,site,zone='Europe/Moscow',log=()=>{}}){
       return {slot,n:slots.get(slot)||0};
     });
     const breakdown=res=>res.results.map(row=>({name:row.name,n:Number(row.n)}));
-    return {days,zone,since,today,total,unknown,line,sessions:Number(counts.results[0].sessions),
+    const sales=await salesFor(since,shift(today,1));
+    return {days,zone,since,today,throughYesterday,sales,total,unknown,line,sessions:Number(counts.results[0].sessions),
       visitors:Number(counts.results[0].visitors),engines:breakdown(engines),pages:breakdown(pages)};
   }
 
@@ -273,5 +365,5 @@ export function createVisits({DB,site,zone='Europe/Moscow',log=()=>{}}){
     catch(err){log('tidy: '+err.message)}
   }
   async function start(){await tidy();setInterval(tidy,DAY).unref()}
-  return {start,report,mark,view,seo};
+  return {start,report,mark,view,seo,salesFor};
 }

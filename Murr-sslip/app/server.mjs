@@ -391,7 +391,11 @@ async function handle(req,res){
   try{
    if(read&&path==='/api/admin/search'){
     const report=await search.read(Number(url.searchParams.get('days')||14));
-    return result(200,{...report,yandexAuth:!local});
+    // A search console cannot identify buyers. Keep first-party sales
+    // separate and match the report dates, including its end yesterday.
+    const until=new Date(Date.parse(report.end)+86400000).toISOString().slice(0,10);
+    const sales=visits?await visits.salesFor(report.start,until).catch(()=>null):null;
+    return result(200,{...report,yandexAuth:!local,sales});
    }
    if(method!=='POST')return result(405,{error:'Недопустимый метод.'});
    if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return result(415,{error:'Требуется JSON.'});
