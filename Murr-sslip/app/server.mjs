@@ -10,6 +10,7 @@ import {createShop} from './shop.mjs';
 import {createAssistant} from './assistant.mjs';
 import {createNotifier} from './telegram.mjs';
 import {createReach} from './reach.mjs';
+import {createVisits} from './visits.mjs';
 
 process.umask(0o077);
 // PUBLIC_ORIGIN is the only address the site answers on. Outside the local test address it must be HTTPS.
@@ -75,7 +76,7 @@ if(databaseUrl){
   const {DatabaseSync}=await import('node:sqlite');
   const db=new DatabaseSync(join(data,'murr.sqlite'));
   db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;');
-  const migrations=['0000_cabinet.sql','0001_management.sql','0002_shop.sql','0003_feedback.sql','0004_balance.sql','0005_catalog.sql','0006_delivery.sql'];
+  const migrations=['0000_cabinet.sql','0001_management.sql','0002_shop.sql','0003_feedback.sql','0004_balance.sql','0005_catalog.sql','0006_delivery.sql','0007_visits.sql'];
   const version=db.prepare('PRAGMA user_version').get().user_version;
   if(version>migrations.length)throw Error('Schema is newer than this version');
   const transaction=fn=>{db.exec('BEGIN IMMEDIATE');try{const result=fn();db.exec('COMMIT');return result}catch(err){db.exec('ROLLBACK');throw err}};
@@ -129,8 +130,10 @@ const assistant=open?createAssistant({DB,key:helperKey,notifier,
 const reachActions={};
 const reach=open?createReach({DB,site:origin.origin,local,notifier,actions:reachActions,log:line=>console.log('[reach] '+line)}):null;
 const shop=open?createShop({DB,secure:!local,fixed:process.env.MURR_FX_FIXED||'',log:line=>console.log('[security] '+line),assistant,notifier,reach}):null;
+// How the storefront is used. The owner's own visits are not counted.
+const visits=open?createVisits({DB,site:origin.host,zone:process.env.MURR_TIMEZONE||'Europe/Moscow',log:line=>console.error('[visits] '+line)}):null;
 if(shop){
- await assistant.start();await shop.start();await reach.start();env.FX=shop.fx;env.REACH=reach.state;
+ await visits.start();await assistant.start();await shop.start();await reach.start();env.FX=shop.fx;env.REACH=reach.state;
  reachActions.write=async(user,text)=>(await shop.write(user,text))?.body.error||'';
  // The team chat acts with the owner's rights, through the same order rules as the admin page.
  const asOwner=async(path,body)=>{
@@ -291,7 +294,7 @@ async function handle(req,res){
  const json='application/json; charset=utf-8',cookies=[];
  const limited=()=>send(res,429,JSON.stringify({error:'Слишком много запросов. Попробуйте позже.'}),json);
  // No identity until one is proven below. A request that reaches the end without one is refused.
- let uid='',email='',login='',user=null,guest='';
+ let uid='',email='',login='',user=null,guest='',seat='';
  if(auth){uid='murr-owner';email=account}
  else{
   if(read&&['/admin','/admin/'].includes(path))return redirect(res,'/login?next=admin');
@@ -301,10 +304,11 @@ async function handle(req,res){
   if(read&&api&&!spend('read:'+clientOf(req),900))return limited();
   // Pages and scripts are the same for everyone, so only API calls look the session up in the database.
   user=api?await shop.identify(req):null;
-  if(!read&&!mayWrite(req,path,user)){note('write-limit',req,path);return limited()}
+  if(!read&&path!=='/api/visit'&&!mayWrite(req,path,user)){note('write-limit',req,path);return limited()}
   let token=readCookie(req,guestName);
   const known=/^[a-f0-9]{64}$/.test(token);
   if(known)guest='guest-'+sha(token).slice(0,32);
+  seat=guest||(user?user.uid:'');
   if(user){uid=user.uid;login=user.login;email='buyer@murr.invalid'}
   else{
    if(!known){token=randomBytes(32).toString('hex');cookies.push(guestCookie(token));guest='guest-'+sha(token).slice(0,32)}
@@ -321,6 +325,22 @@ async function handle(req,res){
   return send(res,200,found.bytes,found.name.toLowerCase().endsWith('.pdf')?'application/pdf':'application/octet-stream',
    {'Content-Length':found.bytes.length,'Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(found.name).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase())});
  }
+ // One browser is one visitor. Without its cookie a visit cannot be told from the next one, so it is not counted.
+ if(path==='/api/visit'){
+  if(read)return send(res,405);
+  if((req.headers['content-type']||'').split(';')[0].trim().toLowerCase()!=='application/json')return send(res,415);
+  let told;try{told=JSON.parse((await getBytes(req,4096)).toString('utf8'))}catch(err){if(err.message==='limit')throw err;return send(res,400)}
+  const who=clientOf(req);let out={again:false};
+  if(visits&&!auth&&seat&&spend('visit:'+who,1200))out=await visits.report({key:seat,user:user?.id||'',ua:String(req.headers['user-agent']||'').slice(0,400),
+   country:String(req.headers['cf-ipcountry']||'').toUpperCase(),city:Buffer.from(String(req.headers['cf-ipcity']||''),'latin1').toString('utf8'),
+   may:()=>spend('visit-new:'+who,60)&&spend('visit-new:*',20000,86400000)},told);
+  return send(res,200,JSON.stringify(out),json);
+ }
+ if(path==='/api/admin/visits'){
+  if(!read)return send(res,405);
+  if(!visits)return send(res,404,JSON.stringify({error:'Посещения считаются только на открытой витрине.'}),json);
+  const out=await visits.view(url.searchParams);return send(res,out.status,JSON.stringify(out.body),json);
+ }
  const filing=auth&&path==='/api/admin/file';
  const body=read?undefined:await getBytes(req,filing?fileLimit:auth&&path==='/api/admin/image'?pictureLimit:16384,filing?120000:15000);
  if(catalog.owns(path)){
@@ -330,6 +350,8 @@ async function handle(req,res){
  if(shop?.owns(path)){
   const out=await shop.handle({req,url,path,method,read,body,owner:auth,user,uid,guest,ip:clientOf(req)});
   const all=[...cookies,...out.cookies];
+  const act={'/api/account/register':'signup','/api/account/login':'signin','/api/support':'message','/api/messages':'message'}[path];
+  if(act&&!read&&!auth&&out.status===200)visits.mark(seat,act,{user:user?.id||'',login:out.body.login||''});
   return send(res,out.status,JSON.stringify(out.body),json,all.length?{'Set-Cookie':all}:{});
  }
  // Only a valid owner session, a buyer session or a guest cookie issued here can generate the worker identity. No user headers are forwarded.
@@ -339,8 +361,9 @@ async function handle(req,res){
  for(const name of ['origin','content-type','sec-fetch-site'])if(req.headers[name])headers.set(name,req.headers[name]);
  const response=await worker.fetch(new Request(url,{method,headers,body}),env);
  if(auth&&path==='/api/admin/delete'&&response.status===200){let count=0;try{count=JSON.parse(body.toString('utf8')).ids.length}catch{}note('owner-deleted-orders',req,'requested='+count)}
- const type=response.headers.get('content-type')||'text/plain; charset=utf-8';
- send(res,response.status,Buffer.from(await response.arrayBuffer()),type,cookies.length?{'Set-Cookie':cookies}:{});
+ const type=response.headers.get('content-type')||'text/plain; charset=utf-8',answer=Buffer.from(await response.arrayBuffer());
+ if(visits&&!auth&&path==='/api/orders'&&response.ok)visits.mark(seat,'order',{user:user?.id||'',detail:JSON.parse(answer.toString('utf8')).orders?.[0]?.id||''});
+ send(res,response.status,answer,type,cookies.length?{'Set-Cookie':cookies}:{});
 }
 const server=createServer({requestTimeout:130000,headersTimeout:12000},(req,res)=>handle(req,res).catch(e=>{
  if(e.message!=='limit')console.error('[error] '+req.method+' '+JSON.stringify(String(req.url).slice(0,120))+' '+e.message);

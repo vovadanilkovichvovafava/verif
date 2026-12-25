@@ -1,0 +1,165 @@
+// The owner's «Посещения» page: sessions, sources, devices, steps, and what is never recorded.
+// SQLite by default. TEST_DATABASE_URL runs the same checks against an empty PostgreSQL database.
+import {spawn} from 'node:child_process';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {once} from 'node:events';
+import {deviceOf,sourceOf} from '../app/visits.mjs';
+
+const agents={
+ iphone:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1',
+ android:'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36',
+ windows:'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0',
+ mac:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15'
+};
+const kind=(ua,extra)=>{const d=deviceOf(ua,extra);return [d.device,d.os,d.browser,d.model]};
+assert.deepEqual(kind(agents.iphone),['Телефон','iOS','Safari','']);
+assert.deepEqual(kind(agents.android),['Телефон','Android','Chrome','']);
+assert.deepEqual(kind(agents.android,{model:'Pixel 9'}),['Телефон','Android','Chrome','Pixel 9']);
+assert.deepEqual(kind(agents.windows),['Компьютер','Windows','Edge','']);
+assert.deepEqual(kind(agents.mac),['Компьютер','macOS','Safari','']);
+assert.deepEqual(kind(agents.mac,{touch:5}),['Планшет','iPadOS','Safari','']);
+assert.deepEqual(kind('Mozilla/5.0 (Linux; Android 14; SM-X710 Build/UP1A) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36'),['Планшет','Android','Chrome','SM-X710']);
+assert.deepEqual(kind('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 YaBrowser/25.12 Safari/537.36').slice(1,3),['Windows','Яндекс Браузер']);
+const from=(input,site='murr.ac')=>sourceOf({site,...input}).source;
+assert.equal(from({referrer:'https://t.me/'}),'Telegram');
+assert.equal(from({referrer:'https://www.google.com/'}),'Google');
+assert.equal(from({referrer:'https://yandex.ru/search?text=x'}),'Яндекс');
+assert.equal(from({referrer:'https://evil-google.example/'}),'evil-google.example');
+assert.equal(from({referrer:'https://murr.ac/terms'}),'Прямой заход');
+assert.equal(from({referrer:'https://t.me/',source:'blogger_anna'}),'blogger_anna');
+assert.equal(from({referrer:'https://www.google.com/',click:'gclid'}),'Google, реклама');
+assert.equal(from({browser:'Instagram'}),'Instagram');
+assert.equal(from({click:'constructor'}),'Прямой заход');
+
+const dir=mkdtempSync(tmpdir()+'/murr-visits-'),origin='http://127.0.0.1:14788',password=randomUUID();
+const env={...process.env,PUBLIC_ORIGIN:origin,PORT:'14788',DATA_DIR:dir,MURR_PASSWORD:password,MURR_STOREFRONT:'public',MURR_FX_FIXED:'EUR=0.9,RUB=90'};
+delete env.DATABASE_URL;delete env.TELEGRAM_BOT_TOKEN;delete env.OPENROUTER_API_KEY;
+if(process.env.TEST_DATABASE_URL)env.DATABASE_URL=process.env.TEST_DATABASE_URL;
+let server,seat=10;
+const start=async()=>{server=spawn(process.execPath,['container.mjs'],{env,stdio:['ignore','pipe','inherit']});assert.match((await once(server.stdout,'data')).toString(),/ready/)};
+const stop=async()=>{if(server&&server.exitCode===null){server.kill('SIGTERM');await once(server,'exit')}};
+function browser(ua=agents.windows,extra={}){
+ const jar=new Map(),address='192.0.2.'+(seat++);
+ const call=async(path,code=200,body,type='application/json')=>{
+  const post=body!==undefined;
+  const res=await fetch(origin+path,{method:post?'POST':'GET',redirect:'manual',body:post?(type==='application/json'?JSON.stringify(body):body):undefined,
+   headers:{cookie:[...jar].map(([k,v])=>k+'='+v).join('; '),'cf-connecting-ip':address,'user-agent':ua,...extra,...(post?{origin,'content-type':type}:{})}});
+  for(const line of res.headers.getSetCookie()){const [pair]=line.split(';'),at=pair.indexOf('=');if(pair.slice(at+1))jar.set(pair.slice(0,at),pair.slice(at+1));else jar.delete(pair.slice(0,at))}
+  const said=await res.text();assert.equal(res.status,code,path+' '+res.status+' '+said.slice(0,160));
+  try{return JSON.parse(said)}catch{return said}
+ };
+ call.address=address;return call;
+}
+// Direct access to the stored rows, to move time and to see everything that was written.
+async function sql(text){
+ if(env.DATABASE_URL){const {default:pg}=await import('pg');const client=new pg.Client(env.DATABASE_URL);await client.connect();try{return (await client.query(text)).rows}finally{await client.end()}}
+ const {DatabaseSync}=await import('node:sqlite');const db=new DatabaseSync(join(dir,'murr.sqlite'));
+ try{db.exec('PRAGMA busy_timeout=5000');const query=db.prepare(text);if(query.columns().length)return query.all();query.run();return []}finally{db.close()}
+}
+try{
+ await start();
+ const owner=browser();
+ await owner('/login?next=admin',303,'password='+encodeURIComponent(password),'application/x-www-form-urlencoded');
+ const look=(search='')=>owner('/api/admin/visits'+search);
+ const empty=await look();
+ assert.deepEqual([empty.sessions,empty.visitors,empty.average,empty.list.length,empty.line.length],[0,0,0,0,7]);
+
+ // A phone from Telegram, with a label, a product and a cart.
+ const phone=browser(agents.iphone,{'cf-ipcountry':'RU','cf-ipcity':Buffer.from('Казань','utf8').toString('latin1')});
+ await phone('/');
+ assert.deepEqual(await phone('/api/visit',200,{kind:'product',detail:'cp'}),{again:true},'a step without a session asks for an introduction');
+ await phone('/api/visit',200,{kind:'open',referrer:'https://t.me/channel?secret=1',campaign:'winter',zone:'Europe/Moscow',language:'ru-RU',screen:'390×844',touch:5});
+ assert.deepEqual(await phone('/api/visit',200,{kind:'product',detail:'cp'}),{again:false});
+ await phone('/api/visit',200,{kind:'cart',detail:'cp'});
+ await phone('/api/visit',200,{kind:'checkout'});
+ // Only the server may say that an order was made.
+ for(const forged of ['order','signup','message','nonsense',7,null])await phone('/api/visit',200,{kind:forged,detail:'x'});
+ await phone('/api/account/register',200,{login:'visitor_one',password:'long enough password'});
+ await owner('/api/admin/balance',200,{login:'visitor_one',amount:50});
+ const bill={requestId:randomUUID(),items:[{id:'cp',qty:1}],method:'sbp',total:20};
+ const placed=await phone('/api/orders',200,bill);
+ await phone('/api/orders',200,bill);
+ await phone('/api/messages',200,{body:'Секретный текст сообщения'});
+ await phone('/api/visit',200,{kind:'ping'});
+
+ // A computer without a source, a crawler, a visitor without cookies, and the owner.
+ const desk=browser(agents.windows,{'cf-ipcountry':'DE'});
+ await desk('/');await desk('/api/visit',200,{kind:'open',referrer:'',screen:'<b>'});
+ // A link with a label names the source of a session that began without one, and only then.
+ const late=browser(agents.mac);await late('/');await late('/api/visit',200,{kind:'open'});
+ for(const source of ['tg','google'])await late('/api/visit',200,{kind:'open',source});
+ const named=(await look()).list.find(v=>v.os==='macOS');assert.equal(named.source,'Telegram');
+ await sql("DELETE FROM murr_visits WHERE id='"+named.id+"'");await sql("DELETE FROM murr_visit_events WHERE visit='"+named.id+"'");
+ const crawler=browser('Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)');
+ await crawler('/');await crawler('/api/visit',200,{kind:'open'});
+ await browser()('/api/visit',200,{kind:'open'});
+ await owner('/api/visit',200,{kind:'open'});
+
+ const all=await look();
+ assert.deepEqual([all.sessions,all.visitors,all.fresh,all.live],[2,2,2,2]);
+ assert.equal(all.line.reduce((sum,slot)=>sum+slot.sessions,0),2);
+ assert.deepEqual(Object.fromEntries(all.steps.map(s=>[s.kind,s.n])),{product:1,cart:1,checkout:1,auth:0,signup:1,order:1});
+ assert.deepEqual(all.products.map(p=>[p.id,p.name,p.n]),[['cp','Claude Pro',1]]);
+ assert.deepEqual(all.groups.source.map(g=>g.name).sort(),['Telegram','Прямой заход']);
+ assert.deepEqual(all.groups.country.map(g=>g.name).sort(),['DE','RU']);
+ assert.deepEqual(all.groups.device.map(g=>g.name).sort(),['Компьютер','Телефон']);
+ const row=all.list.find(v=>v.login==='visitor_one');
+ assert.deepEqual([row.source,row.referrer,row.campaign,row.country,row.city,row.os,row.browser,row.zone,row.screen,row.live],['Telegram','t.me','winter','RU','Казань','iOS','Safari','Europe/Moscow','390×844',true]);
+ assert.equal(all.list.find(v=>!v.login).screen,'');
+ assert.equal((await look('?days=1')).line.length,24);
+ assert.equal((await look('?days=1')).sessions,2);
+ assert.equal((await look('?days=30')).line.length,30);
+ assert.equal((await look('?days=999')).days,7);
+
+ // Filters narrow the list, not the totals.
+ for(const [search,count] of [['source=Telegram',1],['country=DE',1],['country=DE&source=Telegram',0],['step=order',1],['product=cp',1],['product=cm',0],["source=%27%20OR%201%3D1%20--",0]]){
+  const part=await look('?'+search);assert.deepEqual([part.found,part.list.length,part.sessions],[count,count,2],search);
+ }
+ const story=await look('?id='+row.id);
+ assert.deepEqual(story.steps.map(s=>s.kind),['open','product','cart','checkout','signup','order','message'],'one purchase is recorded once');
+ assert.equal(story.steps.find(s=>s.kind==='order').detail,placed.orders[0].id);
+ assert.equal(story.steps[1].name,'Claude Pro');
+ await owner('/api/admin/visits?id='+'0'.repeat(24),404);await owner('/api/admin/visits?id=1',404);
+ await phone('/api/admin/visits',401);
+
+ // Neither the address, nor the full link, nor what was typed is stored.
+ const stored=JSON.stringify([await sql('SELECT * FROM murr_visits'),await sql('SELECT * FROM murr_visit_events')]);
+ for(const secret of [phone.address,desk.address,'secret=1','Секретный','long enough','Mozilla'])assert.ok(!stored.includes(secret),secret);
+
+ // Time counts between close signals only. Half an hour of silence ends the session.
+ const at=Date.now();
+ await sql('UPDATE murr_visits SET active=0,last='+(at-20000));
+ await phone('/api/visit',200,{kind:'ping'});
+ const close=(await look()).list.find(v=>v.login).active;assert.ok(close>=20000&&close<30000,'active '+close);
+ await sql('UPDATE murr_visits SET last='+(Date.now()-600000));
+ assert.deepEqual(await phone('/api/visit',200,{kind:'ping'}),{again:false});
+ assert.equal((await look()).list.find(v=>v.login).active,close,'a pause is not time on the site');
+ await sql('UPDATE murr_visits SET last='+(Date.now()-31*60000));
+ assert.equal((await look()).live,0);
+ assert.deepEqual(await phone('/api/visit',200,{kind:'ping'}),{again:true});
+ await Promise.all([1,2,3].map(()=>phone('/api/visit',200,{kind:'open',source:'tg'})));
+ const later=await look();
+ assert.deepEqual([later.sessions,later.visitors,later.fresh],[3,2,2],'tabs opened together are one session');
+ const second=await look('?id='+later.list[0].id);
+ assert.deepEqual([second.fresh,second.login,second.others.length,second.others[0].id],[false,'visitor_one',1,row.id]);
+
+ // Requests that do not come from the site, and bodies that are not JSON.
+ await phone('/api/visit',405);
+ await phone('/api/visit',415,'kind=open','text/plain');
+ await phone('/api/visit',413,{kind:'open',referrer:'x'.repeat(5000)});
+ const foreign=await fetch(origin+'/api/visit',{method:'POST',headers:{origin:'https://other.test','content-type':'application/json'},body:'{"kind":"open"}'});
+ assert.equal(foreign.status,403);
+
+ // Old visits disappear on the next start, newer ones stay.
+ await stop();
+ await sql("UPDATE murr_visits SET day='2020-01-01' WHERE id='"+row.id+"'");
+ await start();
+ assert.equal((await sql("SELECT * FROM murr_visits WHERE id='"+row.id+"'")).length,0);
+ assert.equal((await sql("SELECT * FROM murr_visit_events WHERE visit='"+row.id+"'")).length,0);
+ assert.equal((await sql('SELECT * FROM murr_visits')).length,2);
+ console.log('PASS visits');
+}finally{await stop();rmSync(dir,{recursive:true,force:true})}
