@@ -5,62 +5,62 @@ export function adDemo(en=false){
  const heading=en?'Check your numbers':'Проверьте свои цифры';
  const rates=['CTR','CPC, USD','CR','CPA, USD'];
  const groups=example.map((values,i)=>`<fieldset><legend>${en?'Campaign':'Кампания'} ${i?'B':'A'}</legend>
- <div class="ad-fields">${fields.map((label,j)=>`<label>${label}<input type="text" id="ad-${i}-${j}" inputmode="${j===2?'decimal':'numeric'}" value="${values[j]}" autocomplete="off" aria-describedby="ad-format ad-error"></label>`).join('')}</div></fieldset>`).join('');
- return `<section class="ad-demo" id="ad-demo" hidden aria-labelledby="ad-heading">
- <h2 id="ad-heading">${heading}</h2>
- <p id="ad-format">${en?'Type whole counts and spend to the nearest cent. Your numbers stay in this tab.':'Укажите целые количества и расход с точностью до цента. Все расчёты остаются в этой вкладке.'}</p>
- <div class="ad-forms">${groups}</div>
- <p role="status" id="ad-error"></p>
- <div id="ad-results" aria-live="polite" aria-atomic="true">
- <div class="ad-scroll" tabindex="0" role="region" aria-label="${en?'Campaign comparison':'Сравнение кампаний'}">
+ <div class="metrics-fields">${fields.map((label,j)=>`<label>${label}<input type="text" id="metrics-${i}-${j}" inputmode="${j===2?'decimal':'numeric'}" value="${values[j]}" autocomplete="off" aria-describedby="metrics-format metrics-error"></label>`).join('')}</div></fieldset>`).join('');
+ return `<section class="metrics-demo" id="metrics-demo" hidden aria-labelledby="metrics-heading">
+ <h2 id="metrics-heading">${heading}</h2>
+ <p id="metrics-format">${en?'Type whole counts and spend to the nearest cent. Your numbers stay in this tab.':'Показы, клики и покупки вводите целыми числами, расходы — с точностью до цента. Расчёты остаются в этой вкладке.'}</p>
+ <div class="metrics-forms">${groups}</div>
+ <p role="status" id="metrics-error"></p>
+ <div id="metrics-results" aria-live="polite" aria-atomic="true">
+ <div class="metrics-scroll" tabindex="0" role="region" aria-label="${en?'Campaign comparison':'Сравнение кампаний'}">
  <table><caption>${en?'Rates calculated from totals':'Показатели по суммам'}</caption>
  <thead><tr><th scope="col">${en?'Metric':'Метрика'}</th><th scope="col">A</th><th scope="col">B</th><th scope="col">${en?'Total':'Итого'}</th></tr></thead>
- <tbody>${rates.map((label,j)=>`<tr><th scope="row">${label}</th>${[0,1,2].map(i=>`<td id="ad-rate-${i}-${j}"></td>`).join('')}</tr>`).join('')}</tbody></table>
- </div><p id="ad-totals"></p></div>
+ <tbody>${rates.map((label,j)=>`<tr><th scope="row">${label}</th>${[0,1,2].map(i=>`<td id="metrics-rate-${i}-${j}"></td>`).join('')}</tr>`).join('')}</tbody></table>
+ </div><p id="metrics-totals"></p></div>
  <p>${en?'CR counts purchases per click. A dash means the denominator is zero.':'CR — доля покупок от числа кликов. Прочерк означает, что делитель равен нулю.'}</p>
- <div class="ad-actions"><button type="button" id="ad-download">${en?'Download input CSV':'Скачать данные CSV'}</button>
- <button type="button" id="ad-reset">${en?'Restore example':'Вернуть пример'}</button></div>
- </section><script defer src="/ads-demo.js"></script>`;
+ <div class="metrics-actions"><button type="button" id="metrics-download">${en?'Download input CSV':'Скачать данные CSV'}</button>
+ <button type="button" id="metrics-reset">${en?'Restore example':'Вернуть пример'}</button></div>
+ </section><script defer src="/campaign-math.js"></script>`;
 }
 
 export const adDemoCSS=`
-.read .ad-jump{display:none}
-.read article:has(.ad-demo:not([hidden])) .ad-jump{display:block}
-.read .ad-demo{scroll-margin-top:24px;background:#eeebe2;border-radius:20px;margin-block:28px;padding:clamp(14px,3vw,24px);font-size:1rem}
-.read .ad-demo h2{margin-top:0}
-.ad-demo [hidden],.ad-demo[hidden],.ad-demo #ad-error:empty{display:none}
-.ad-demo fieldset{margin:0;padding:0;border:0;min-width:0}
-.ad-demo legend,.ad-demo caption{font-weight:600;text-align:left;padding:0 0 8px}
-.ad-forms,.ad-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
-.ad-fields{gap:10px}
-.ad-fields label{font-size:.875rem;display:grid;gap:4px;align-content:end}
-.ad-fields input{width:100%;min-width:0;box-sizing:border-box;font:inherit;font-size:1rem;border:1px solid #b5afa2;background:#fffefa;color:#252421;border-radius:10px;padding:9px}
-.ad-fields input[aria-invalid=true]{border-color:#a33f20}
-.ad-demo #ad-error{margin:14px 0;color:#912f16}
-.ad-demo :focus-visible{outline:2px solid #9c4125;outline-offset:2px}
-.ad-scroll{overflow:auto;margin-block:20px 10px}
-.read .ad-demo th,.read .ad-demo td{white-space:nowrap;overflow-wrap:normal;padding:8px 4px;font-size:.92rem}
-.read .ad-demo td:last-child{font-weight:600;color:#84371e}
-.ad-demo p{font-size:.9rem}
-.ad-actions{display:flex;gap:10px;flex-wrap:wrap}
-.ad-actions button{border:1px solid #afa798;color:#252421;background:#fffefa;border-radius:24px;padding:10px 15px;cursor:pointer;font:inherit}
-.ad-actions button:first-child{color:#fffefa;background:#27241f;border-color:#27241f}
-.ad-actions button:disabled{opacity:.54;cursor:default}
-@media(max-width:650px){.ad-forms{grid-template-columns:1fr}}
-@media(max-width:420px){.read .ad-demo th,.read .ad-demo td{font-size:.8rem;padding-inline:3px}.ad-actions button{flex-grow:1}}
+.read .metrics-jump{display:none}
+.read article:has(.metrics-demo:not([hidden])) .metrics-jump{display:block}
+.read .metrics-demo{scroll-margin-top:24px;background:#eeebe2;border-radius:20px;margin-block:28px;padding:clamp(14px,3vw,24px);font-size:1rem}
+.read .metrics-demo h2{margin-top:0}
+.metrics-demo [hidden],.metrics-demo[hidden],.metrics-demo #metrics-error:empty{display:none}
+.metrics-demo fieldset{margin:0;padding:0;border:0;min-width:0}
+.metrics-demo legend,.metrics-demo caption{font-weight:600;text-align:left;padding:0 0 8px}
+.metrics-forms,.metrics-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.metrics-fields{gap:10px}
+.metrics-fields label{font-size:.875rem;display:grid;gap:4px;align-content:end}
+.metrics-fields input{width:100%;min-width:0;box-sizing:border-box;font:inherit;font-size:1rem;border:1px solid #b5afa2;background:#fffefa;color:#252421;border-radius:10px;padding:9px}
+.metrics-fields input[aria-invalid=true]{border-color:#a33f20}
+.metrics-demo #metrics-error{margin:14px 0;color:#912f16}
+.metrics-demo :focus-visible{outline:2px solid #9c4125;outline-offset:2px}
+.metrics-scroll{overflow:auto;margin-block:20px 10px}
+.read .metrics-demo th,.read .metrics-demo td{white-space:nowrap;overflow-wrap:normal;padding:8px 4px;font-size:.92rem}
+.read .metrics-demo td:last-child{font-weight:600;color:#84371e}
+.metrics-demo p{font-size:.9rem}
+.metrics-actions{display:flex;gap:10px;flex-wrap:wrap}
+.metrics-actions button{border:1px solid #afa798;color:#252421;background:#fffefa;border-radius:24px;padding:10px 15px;cursor:pointer;font:inherit}
+.metrics-actions button:first-child{color:#fffefa;background:#27241f;border-color:#27241f}
+.metrics-actions button:disabled{opacity:.54;cursor:default}
+@media(max-width:650px){.metrics-forms{grid-template-columns:1fr}}
+@media(max-width:420px){.read .metrics-demo th,.read .metrics-demo td{font-size:.8rem;padding-inline:3px}.metrics-actions button{flex-grow:1}}
 `;
 
 function setupAds(){
  const get=id=>document.getElementById(id);
- const root=get('ad-demo');
+ const root=get('metrics-demo');
  if(!root)return;
  const en=document.documentElement.lang==='en';
  const numbers=new Intl.NumberFormat(en?'en-US':'ru-RU');
  const pct=new Intl.NumberFormat(en?'en-US':'ru-RU',{style:'percent',maximumFractionDigits:2});
  const cash=n=>new Intl.NumberFormat(en?'en-US':'ru-RU',{minimumFractionDigits:n,maximumFractionDigits:n});
  const money=cash(2),cpc=cash(3);
- const fields=[0,1].map(i=>[0,1,2,3].map(j=>get('ad-'+i+'-'+j)));
- const download=get('ad-download'),error=get('ad-error'),results=get('ad-results');
+ const fields=[0,1].map(i=>[0,1,2,3].map(j=>get('metrics-'+i+'-'+j)));
+ const download=get('metrics-download'),error=get('metrics-error'),results=get('metrics-results');
  function read(value,spend){
   const text=value.trim();
   if(!spend)return /^\d{1,12}$/.test(text)?Number(text):null;
@@ -82,15 +82,15 @@ function setupAds(){
   const ratio=(n,d,fmt)=>d?fmt.format(n/d):'—';
   [...rows,sums].forEach(([views,clicks,cents,orders],i)=>{
    const metrics=[ratio(clicks,views,pct),ratio(cents,100*clicks,cpc),ratio(orders,clicks,pct),ratio(cents,100*orders,money)];
-   metrics.forEach((value,j)=>{get('ad-rate-'+i+'-'+j).textContent=value});
+   metrics.forEach((value,j)=>{get('metrics-rate-'+i+'-'+j).textContent=value});
   });
   const [v,c,s,p]=sums.map((n,j)=>j===2?money.format(n/100):numbers.format(n));
-  get('ad-totals').textContent=en?`Impressions ${v} · Clicks ${c} · Spend $${s} · Purchases ${p}`:
+  get('metrics-totals').textContent=en?`Impressions ${v} · Clicks ${c} · Spend $${s} · Purchases ${p}`:
     `Показы ${v} · Клики ${c} · Расход ${s} USD · Покупки ${p}`;
   return rows;
  }
  root.addEventListener('input',update);
- get('ad-reset').addEventListener('click',()=>{
+ get('metrics-reset').addEventListener('click',()=>{
   fields.flat().forEach(el=>{el.value=el.defaultValue});
   update();fields[0][0].focus();
  });

@@ -498,5 +498,5 @@ export async function guidePage(requestPath,base,DB){
   const offer=active.has(post.key)?`<div class="more"><a class="btn dark" href="${en?'/en':''}${pathOf(post)}">${en?'View the PDF in Russian →':'Посмотреть учебный PDF →'}</a><small>${en?'Paid material':'Платный материал'} · ${esc((en?englishMaterials:materials)[post.key].heading)}</small></div>`:'';
   return render({...context,kind:'Article',label:post.label,title:post.title,description:post.description,lead:post.lead,
     calc:post.key==='team',exercise:!!post.name||post.section==='practice',sectionId:post.section,ads:post.key==='adMetrics',
-    content:'<article>'+(post.key==='adMetrics'?`<p class="ad-jump"><a href="#ad-demo">${en?'Jump to the CTR, CPC and CPA calculator':'К калькулятору CTR, CPC и CPA'} ↓</a></p>`:'')+post.lesson+(post.key==='adMetrics'?adDemo(en):'')+offer+'</article>'+group(en?'Read next':'Читайте также',next,'related')});
+    content:'<article>'+(post.key==='adMetrics'?`<p class="metrics-jump"><a href="#metrics-demo">${en?'Jump to the CTR, CPC and CPA calculator':'К калькулятору CTR, CPC и CPA'} ↓</a></p>`:'')+post.lesson+(post.key==='adMetrics'?adDemo(en):'')+offer+'</article>'+group(en?'Read next':'Читайте также',next,'related')});
 }
