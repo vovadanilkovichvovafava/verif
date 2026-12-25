@@ -22,6 +22,7 @@ function indexLine(snapshot,id,label){
  const excluded=source.rows.filter(r=>r.status==='excluded').length;
  const unknown=count-indexed-excluded;
  if(unknown<0)return label+' — нет данных';
+ if(unknown===count)return label+' — нет данных по '+count+' стр.';
  return label+' — в поиске '+indexed+' из '+count+', исключено '+excluded+', без данных '+unknown+
    (source.error?' (есть ошибка обновления)':'');
 }

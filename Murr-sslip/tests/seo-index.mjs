@@ -45,6 +45,12 @@ async function fake(url,options){
  assert.equal(method,'GET');assert.equal(body,undefined);
  if(url===user)return Response.json({user_id:1234});
  if(yandexStatus!==200)return new Response(tokens.yandex,{status:yandexStatus});
+ if(url===host+'/recrawl/queue?limit=100&offset=0')return Response.json({tasks:[
+  {url:urls[3],task_id:tokens.yandex,state:'DONE',added_time:'2026-12-01T04:05:06,000+0300'},
+  {url:urls[3],task_id:tokens.yandex,state:'IN_PROGRESS',added_time:'2026-12-03T03:04:05,000+0300'},
+  {url:urls[2],task_id:tokens.yandex,state:'DONE',added_time:'2026-12-02T03:04:05,000+0300'},
+  {url:site+'other',state:'DONE',added_time:'2026-12-02T03:04:05,000+0300'}
+ ]});
  if(url===host+'/important-urls')return Response.json({urls:[
   {url:urls[0],search_status:{searchable:true}},
   {url:urls[1],search_status:{searchable:false,excluded_url_status:'NOT_CANONICAL'}},
@@ -79,9 +85,11 @@ try{
  const [g,y]=(await monitor.read()).providers;
  assert.equal(g.error,'');assert.equal(y.error,'');
  assert.deepEqual(requests.filter(r=>r.id==='google').map(r=>JSON.parse(r.body).inspectionUrl),urls);
- assert.equal(requests.filter(r=>r.id==='yandex').length,4);
+ assert.equal(requests.filter(r=>r.id==='yandex').length,5);
  assert.deepEqual(g.rows.map(r=>r.status),['indexed','excluded','excluded','unknown','unknown']);
  assert.deepEqual(y.rows.map(r=>r.status),['indexed','excluded','indexed','unknown','unknown']);
+ assert.equal(y.rows[3].recrawl,'IN_PROGRESS');
+ assert.equal(y.rows[2].recrawl,'DONE');
  assert.match(y.rows[1].reason,/канонический/);
  assert.equal(y.rows[2].lastCrawl,null);
  assert.match(y.rows[2].reason,/2026-12-02/);
@@ -92,18 +100,18 @@ try{
  await assert.rejects(monitor.sync('google'),{code:'RATE'});
  clock+=day-1;
  await another.tick();
- assert.equal(requests.length,9);
+ assert.equal(requests.length,10);
  googleStatus=403;yandexStatus=429;
  clock++;
  await monitor.tick();
  const [forbidden,limited]=(await monitor.read()).providers;
- assert.equal(requests.length,12,'stop on first permission/quota error');
+ assert.equal(requests.length,13,'stop on first permission/quota error');
  assert.match(forbidden.error,/доступ/);assert.match(limited.error,/Лимит/);
  assert.equal(forbidden.lastSync,g.lastSync);assert.deepEqual(forbidden.rows,g.rows);
  assert.deepEqual(limited.rows,y.rows);
  clock+=2*3600000;
  await assert.rejects(another.sync('yandex'),{code:'RATE'});
- await monitor.tick();assert.equal(requests.length,12);
+ await monitor.tick();assert.equal(requests.length,13);
  assert.doesNotMatch(JSON.stringify([cached(),await monitor.read()]),/secret-|hidden/);
  current=[urls[2],site+'new'];
  const changed=await monitor.read();
@@ -128,5 +136,30 @@ try{
  const result=await disconnected.sync('google');
  assert.equal(result.providers[0].lastSync,null);
  assert(!cached().some(row=>row.provider==='google'));
+ // Temporary outage on one endpoint must not hide a successful inspection.
+ current=urls;
+ const partial=createIndexMonitor({...options,fetchImpl:async(url,params)=>{
+  if(url===host+'/important-urls')return new Response(tokens.yandex,{status:503});
+  if(url===host+'/summary')return Response.json({searchable_pages_count:3});
+  return fake(url,params);
+ }});
+ const report=(await partial.sync('yandex')).providers[1];
+ assert.equal(report.partial,true);
+ assert.equal(report.rows[2].status,'indexed');
+ assert.equal(report.rows[3].status,'unknown');
+ assert.equal(report.rows[3].recrawl,'IN_PROGRESS');
+ assert.match(report.notes.join(' '),/HTTP 503/);
+ assert.match(report.notes.join(' '),/3 стр/);
+ assert.equal(report.nextRun,new Date(clock+6*3600000).toISOString());
+ clock+=day;
+ const waiting=createIndexMonitor({...options,fetchImpl:async(url,params)=>{
+  if(url===user||url.includes('recrawl/queue'))return fake(url,params);
+  return Response.json({error_code:'HOST_NOT_LOADED',error_message:tokens.yandex},{status:404});
+ }});
+ const queued=(await waiting.sync('yandex')).providers[1];
+ assert.ok(queued.rows.every(row=>row.status==='unknown'));
+ assert.equal(queued.rows[2].recrawl,'DONE');
+ assert.match(queued.notes.join(' '),/готовятся/);
+ assert.doesNotMatch(JSON.stringify(cached()),/secret-/);
  console.log('PASS index monitor: fixed read-only APIs, provider statuses, pagination, cache, limits, concurrent jobs and disconnect');
 }finally{db.close()}

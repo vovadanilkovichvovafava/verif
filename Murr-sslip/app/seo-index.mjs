@@ -14,7 +14,7 @@ const messages={
  SIZE:'В карте больше 2 000 адресов. Это превышает суточную квоту проверки Google.',
  EMPTY:'В карте сайта пока нет страниц для проверки.'
 };
-const fail=code=>Object.assign(new Error(messages[code]),{code});
+const fail=(code,status)=>Object.assign(new Error(messages[code]),{code,status});
 const unknown=url=>({url,status:'unknown',reason:'',lastCrawl:null});
 function iso(value){
  if(typeof value==='string')value=Date.parse(value.replace(',','.'));
@@ -34,7 +34,7 @@ function client(fetchImpl,id,token){
   const checkHost=id==='yandex'&&reply.status===404;
   if(reply.status!==200&&!checkHost){
    await reply.body?.cancel().catch(()=>{});
-   throw fail(reply.status===429?'RATE':[401,403].includes(reply.status)?'AUTH':'NETWORK');
+   throw fail(reply.status===429?'RATE':[401,403].includes(reply.status)?'AUTH':'NETWORK',reply.status);
   }
   const parts=[];
   let size=0;
@@ -46,7 +46,10 @@ function client(fetchImpl,id,token){
   let json;
   try{json=JSON.parse(Buffer.concat(parts).toString('utf8'))}catch{throw fail('INVALID')}
   if(!json||typeof json!=='object'||Array.isArray(json))throw fail('INVALID');
-  if(checkHost)throw fail(json.error_code==='HOST_NOT_VERIFIED'?'AUTH':'NETWORK');
+  if(checkHost){
+   if(['HOST_NOT_INDEXED','HOST_NOT_LOADED'].includes(json.error_code))throw fail('PENDING',404);
+   throw fail(['HOST_NOT_VERIFIED','HOST_NOT_FOUND'].includes(json.error_code)?'AUTH':'NETWORK',404);
+  }
   return json;
  };
 }
@@ -90,48 +93,94 @@ async function yandex(request,urls){
  if(!(Number.isSafeInteger(id)&&id>0||typeof id==='string'&&/^[1-9]\d{0,18}$/.test(id)))throw fail('INVALID');
  const host=user+'/'+id+'/hosts/https:murr.ac:443';
  const rows=new Map(urls.map(url=>[url,unknown(url)])),notes=[];
- const tracked=await request(host+'/important-urls');
- if(!Array.isArray(tracked.urls))throw fail('INVALID');
- for(const item of tracked.urls){
-  const row=rows.get(address(item?.url));
-  if(!row)continue;
-  const s=item.search_status;
-  row.lastCrawl=iso(item.indexing_status?.access_date)||iso(s?.last_access);
-  if(s?.searchable===true)row.status='indexed';
-  if(s?.searchable===false){
-   row.status='excluded';
-   row.reason=exclusions.get(s.excluded_url_status)||'Яндекс сообщает, что страница не участвует в поиске.';
+ // The search sample and the owner's selected URLs are separate reports.
+ // Retain a working source when the other is still being prepared or offline.
+ let complete=0,partial=false;
+ async function report(label,fn){
+  try{await fn();complete++}
+  catch(e){
+   if(e?.code==='AUTH'||e?.code==='RATE')throw e;
+   partial=true;
+   const code=Number.isInteger(e?.status)&&e.status>=400&&e.status<=599?' (HTTP '+e.status+')':'';
+   const why=e?.code==='PENDING'?'данные ещё готовятся':e?.code==='INVALID'?'ответ неполный':'отчёт временно недоступен'+code;
+   notes.push(label+' — '+why+'.');
   }
  }
- let count=50000,offset=0,conflict=false,pages=0;
- const found=new Set();
- while(offset<Math.min(count,50000)){
-  if(++pages>500)throw fail('INVALID');
-  const page=await request(host+'/search-urls/in-search/samples?limit=100&offset='+offset);
-  count=typeof page.count==='string'&&/^\d+$/.test(page.count)?Number(page.count):page.count;
-  if(!Number.isSafeInteger(count)||count<0||!Array.isArray(page.samples)||page.samples.length>100)throw fail('INVALID');
-  if(!page.samples.length){
-   if(offset<count)notes.push('Яндекс вернул неполную выборку страниц в поиске.');
-   break;
+ await report('Важные страницы',async()=>{
+  const tracked=await request(host+'/important-urls');
+  if(!Array.isArray(tracked.urls))throw fail('INVALID');
+  for(const item of tracked.urls){
+   const row=rows.get(address(item?.url));
+   if(!row)continue;
+   const s=item.search_status;
+   row.lastCrawl=iso(item.indexing_status?.access_date)||iso(s?.last_access);
+   if(s?.searchable===true)row.status='indexed';
+   if(s?.searchable===false){
+    row.status='excluded';
+    row.reason=exclusions.get(s.excluded_url_status)||'Яндекс сообщает, что страница не участвует в поиске.';
+   }
   }
-  for(const sample of page.samples){
-   if(typeof sample?.url!=='string')throw fail('INVALID');
-   const row=rows.get(address(sample.url));
-   if(!row||found.has(row.url))continue;
-   found.add(row.url);
-   if(row.status==='excluded'){
-    conflict=true;row.status='unknown';row.reason='Данные двух отчётов Яндекса расходятся.';
-   }else row.status='indexed';
-   // This is the date of the searchable version, not the latest crawl.
-   const version=iso(sample.last_access);
-   if(version&&!row.reason)row.reason='Версия в поиске от '+version.slice(0,10)+' (UTC).';
+ });
+ await report('Страницы в поиске',async()=>{
+  let count=50000,offset=0,conflict=false,pages=0;
+  const found=new Set();
+  while(offset<Math.min(count,50000)){
+   if(++pages>500)throw fail('INVALID');
+   const page=await request(host+'/search-urls/in-search/samples?limit=100&offset='+offset);
+   count=typeof page.count==='string'&&/^\d+$/.test(page.count)?Number(page.count):page.count;
+   if(!Number.isSafeInteger(count)||count<0||!Array.isArray(page.samples)||page.samples.length>100)throw fail('INVALID');
+   if(!page.samples.length){
+    if(offset<count)notes.push('Яндекс вернул неполную выборку страниц в поиске.');
+    break;
+   }
+   for(const sample of page.samples){
+    if(typeof sample?.url!=='string')throw fail('INVALID');
+    const row=rows.get(address(sample.url));
+    if(!row||found.has(row.url))continue;
+    found.add(row.url);
+    if(row.status==='excluded'){
+     conflict=true;row.status='unknown';row.reason='Данные двух отчётов Яндекса расходятся.';
+    }else row.status='indexed';
+    // This is the date of the searchable version, not the latest crawl.
+    const version=iso(sample.last_access);
+    if(version&&!row.reason)row.reason='Версия в поиске от '+version.slice(0,10)+' (UTC).';
+   }
+   offset+=page.samples.length;
+   if(found.size===rows.size)break;
   }
-  offset+=page.samples.length;
-  if(found.size===rows.size)break;
+  if(conflict)notes.push('При расхождении отчётов Яндекса статус остаётся неизвестным.');
+ });
+ // An accepted recrawl request does not prove that the page is in search.
+ // Store only the newest state for a sitemap URL, never user or task IDs.
+ await report('Переобход',async()=>{
+  const {tasks}=await request(host+'/recrawl/queue?limit=100&offset=0');
+  if(!Array.isArray(tasks))throw fail('INVALID');
+  const latest=new Map();
+  for(const task of tasks){
+   const url=address(task?.url),when=iso(task?.added_time);
+   if(!rows.has(url)||!when||!['IN_PROGRESS','DONE','FAILED'].includes(task.state))continue;
+   if(!latest.has(url)||latest.get(url).when<when)latest.set(url,{state:task.state,when});
+  }
+  for(const [url,{state,when}] of latest){
+   const row=rows.get(url);
+   row.recrawl=state;row.submitted=when;
+  }
+  if(latest.size){
+   const total=state=>[...latest.values()].filter(r=>r.state===state).length;
+   notes.push('Заявки на переобход по адресам карты · в очереди '+total('IN_PROGRESS')+', обработано '+total('DONE')+', ошибок '+total('FAILED')+'.');
+  }
+ });
+ if(partial||![...rows.values()].some(r=>r.status!=='unknown')){
+  await report('Сводка сайта',async()=>{
+   const summary=await request(host+'/summary');
+   const count=summary.searchable_pages_count;
+   if(!/^\d+$/.test(String(count))||!Number.isSafeInteger(Number(count)))throw fail('INVALID');
+   notes.push('В поиске по всему сайту · '+Number(count)+' стр. Отдельные адреса сверяем по отчётам Вебмастера.');
+  });
  }
- if(conflict)notes.push('При расхождении отчётов Яндекса статус остаётся неизвестным.');
- if([...rows.values()].some(r=>r.status==='unknown'))notes.push('Вебмастер даёт выборку до 50 000 адресов. Отсутствие страницы в ней не означает исключение из поиска.');
- return {rows:[...rows.values()],notes};
+ if(!complete)throw fail('NETWORK');
+ if([...rows.values()].some(r=>r.status==='unknown'))notes.push('Если Яндекс не указал статус адреса, он остаётся без данных. Переобход и попадание в поиск считаем отдельно.');
+ return {rows:[...rows.values()],notes,partial};
 }
 
 function unpack(row){
@@ -151,7 +200,7 @@ export function createIndexMonitor({DB,getToken,getUrls,fetchImpl=fetch,now=Date
   return {urls,providers:providers.map(id=>{
    const cached=results.find(r=>r.provider===id),data=unpack(cached);
    const byUrl=new Map(data.rows.map(row=>[row.url,row]));
-   return {id,lastSync:data.lastSync||null,nextRun:cached?.next_run?iso(Number(cached.next_run)):null,
+   return {id,partial:!!data.partial,lastSync:data.lastSync||null,nextRun:cached?.next_run?iso(Number(cached.next_run)):null,
     error:data.error||'',notes:data.notes,rows:urls.map(url=>byUrl.get(url)||unknown(url))};
   })};
  }
@@ -160,7 +209,10 @@ export function createIndexMonitor({DB,getToken,getUrls,fetchImpl=fetch,now=Date
   const time=now(),old=unpack(saved);
   // A lease expires if the process dies. Compare-and-swap also protects
   // disconnects, reconnects and simultaneous workers on a shared database.
-  if(Number(saved?.next_run)>time&&(!manual||old.lease||old.error||!old.manualAfter||time<old.manualAfter))return 'RATE';
+  // Upgrade a failed, pre-queue Yandex snapshot once. Do not retry quota,
+  // permission or in-flight requests, or any recent successful report.
+  const upgrade=id==='yandex'&&!old.lease&&!old.attempted&&!old.lastSync&&old.error===messages.NETWORK;
+  if(!upgrade&&Number(saved?.next_run)>time&&(!manual||old.lease||old.error||!old.manualAfter||time<old.manualAfter))return 'RATE';
   const lease=JSON.stringify({...old,lease:randomUUID()}),expires=time+10*60000;
   const claim=saved?
    await query('UPDATE murr_index_cache SET report=?,next_run=? WHERE provider=? AND report=? AND next_run=?',lease,expires,id,saved.report,saved.next_run):
@@ -181,10 +233,10 @@ export function createIndexMonitor({DB,getToken,getUrls,fetchImpl=fetch,now=Date
    // Stay within 2,000 site inspections/day, including manual refreshes.
    const spacing=id==='google'?Math.max(hour,Math.ceil(day/Math.floor(2000/urls.length))):hour;
    report={...data,lastSync:iso(finish),manualAfter:finish+spacing,error:''};
-   due=finish+day;
+   due=finish+(data.partial?6*hour:day);
   }catch(err){
    const code=typeof err?.code==='string'&&Object.hasOwn(messages,err.code)?err.code:'NETWORK';
-   report={lastSync:old.lastSync,error:messages[code],rows:old.rows,notes:old.notes};
+   report={attempted:true,lastSync:old.lastSync,error:messages[code],rows:old.rows,notes:old.notes};
    due=now()+(['AUTH','RATE','SIZE'].includes(code)?day:hour);
   }
   await query('UPDATE murr_index_cache SET report=?,next_run=? WHERE provider=? AND report=?',JSON.stringify(report),due,id,lease);

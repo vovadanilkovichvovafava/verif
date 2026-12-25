@@ -95,20 +95,21 @@ function listing(urls){
  ${table(['Материал','Русская версия','English'],rows,'В карте сайта пока нет страниц.')}</section>`;
 }
 function indexView({urls,providers},stamp,connections){
+ const crawl={IN_PROGRESS:'Заявка на переобход в очереди',DONE:'Робот обошёл страницу',FAILED:'Ошибка переобхода'};
  const status={indexed:tag('В индексе','ok'),excluded:tag('Не в индексе','off'),unknown:tag('Нет данных')};
  const cards=providers.map(p=>{
   const account=connections.find(c=>c.id===p.id),connected=account?.connected&&!account.blocked;
   const n=kind=>p.rows.filter(r=>r.status===kind).length;
   const pct=kind=>100*n(kind)/Math.max(urls.length,1);
   return `<section><div class="row"><h2>${sources[p.id]}</h2><a href="/admin/seo/positions?source=${p.id}">${connected?'Подключение':account?.blocked?'Повторить вход':'Подключить'}</a></div>
-   <div class="stats">${detail('В индексе',n('indexed')+' / '+urls.length)}${detail('Не в индексе',n('excluded'))}${detail('Нет данных',n('unknown'))}</div>
+   <div class="stats">${detail('В индексе',n('unknown')===urls.length?'—':n('indexed')+' / '+urls.length)}${detail('Не в индексе',n('unknown')===urls.length?'—':n('excluded'))}${detail('Нет данных',n('unknown'))}</div>
    <div class="bar" aria-hidden="true"><i style="width:${pct('indexed')}%"></i><b style="width:${pct('excluded')}%"></b></div>
-   ${text('Последняя проверка · '+stamp(p.lastSync))}${error(p.error)}${p.notes.map(text).join('')}
+   ${text('Последняя проверка · '+stamp(p.lastSync))}${p.partial||p.error?text('Следующая проверка · '+stamp(p.nextRun)):''}${error(p.error)}${p.notes.map(text).join('')}
    <form class="actions" data-tool="index" method="post"><input type="hidden" name="provider" value="${p.id}">${submit(p.lastSync?'Проверить ещё раз':'Проверить',!connected)}</form></section>`;
  }).join('');
  const rows=urls.map((url,i)=>`<tr><td><a target="_blank" rel="noopener" href="${esc(url)}">${esc(new URL(url).pathname)} ↗</a></td>${providers.map(p=>{
   const r=p.rows[i];
-  return `<td>${status[r?.status]||status.unknown}${r?.reason?'<small>'+esc(r.reason)+'</small>':''}${r?.lastCrawl?'<small>Обход · '+esc(stamp(r.lastCrawl))+'</small>':''}</td>`;
+  return `<td>${status[r?.status]||status.unknown}${r?.reason?'<small>'+esc(r.reason)+'</small>':''}${r?.recrawl?'<small>'+esc(crawl[r.recrawl])+' · заявка от '+esc(stamp(r.submitted))+'</small>':''}${r?.lastCrawl?'<small>Обход · '+esc(stamp(r.lastCrawl))+'</small>':''}</td>`;
  }).join('')}</tr>`).join('');
  return `<div class="row"><span class="sub">Ежедневная проверка страниц из sitemap.xml</span><a href="/admin/seo/pages">Открыть страницы →</a></div>
  <div class="grid">${cards}</div><section><h2>Статус по страницам</h2>
