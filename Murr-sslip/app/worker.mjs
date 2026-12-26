@@ -561,6 +561,7 @@ ${studyStrip}
 </main>
 <footer><div class="wrap"><a class="brand" href="#" aria-label="Murr, главная"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 46 44" width="40" height="38" aria-hidden="true"><path fill="#252421" d="M4 23 3 6Q3 2 7 5L16 11Q23 9 30 11L39 4Q43 1 43 7L42 23Q44 41 23 41Q2 41 4 23Z"/><g transform="rotate(-7 23 25)"><ellipse fill="#fff6e2" cx="16" cy="24" rx="5" ry="7"/><ellipse fill="#fff6e2" cx="30" cy="24" rx="5" ry="7"/><ellipse cx="17.4" cy="23" rx="2.4" ry="4.3"/><ellipse cx="31.4" cy="23" rx="2.4" ry="4.3"/><path fill="#e4774a" d="M20 30Q23 28 26 30L23 33Z"/></g><path fill="#d5633e" d="m22 0 1.8 4 4.2 1.4-4.2 1.3L22 11l-1.6-4.3-4.5-1.3L20.4 4Z"/></svg>Murr</a><button data-a="sources">О тарифах</button><button data-a="privacy">Данные и конфиденциальность</button><a class="mail" href="/terms">Пользовательское соглашение</a><a class="mail" href="/privacy">Политика конфиденциальности</a><a class="mail" href="mailto:support@murr.ac">support@murr.ac</a><form id="ownerout" method="post" action="/logout" style="margin:0" hidden><button style="cursor:pointer;font:inherit;font-size:14px;color:#625b50;border:0;background:transparent;padding:6px" type="submit">Выйти</button></form><span>© 2026 Murr</span></div></footer>
 <button id="help" class="help" data-a="support" aria-label="Поддержка" hidden><i data-i="chat"></i><span>Поддержка</span><b id="nhelp" hidden></b></button>
+<div id="hello" class="hello" role="status" hidden></div>
 <dialog id="modal" aria-labelledby="dtitle"><section id="panel"></section></dialog><dialog id="alarm" aria-labelledby="altitle"></dialog><div class="toast" role="status" aria-live="polite"></div><script src="/recorder.js" defer></script><script src="/app.js" defer></script></body></html>`],
   "/style.css":["text/css", `*{box-sizing:border-box}
 :root{--ink:#252420;--accent:#c85533;--paper:#f8f6f0;--line:#dedbd2;--muted:#615f57;--soft:#ece9e1;--serif:'Iowan Old Style','Palatino Linotype','Times New Roman',serif;color:var(--ink);background:var(--paper);font:16px/1.48 -apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif;scroll-behavior:smooth;-webkit-font-smoothing:antialiased}
@@ -652,6 +653,17 @@ footer .mail{color:var(--ink);font-weight:500;text-decoration:underline;text-und
 .help{position:fixed;right:22px;bottom:22px;z-index:5;display:flex;align-items:center;gap:9px;height:50px;padding:0 20px 0 16px;border-radius:999px;background:var(--ink);color:var(--paper);font-weight:500;font-size:.96rem;box-shadow:0 10px 26px #23160633;transition:transform .25s,background .25s}
 .help:hover{background:#494640;transform:translateY(-2px)}
 .help .ico{width:21px;height:21px}
+.hello{position:fixed;right:22px;bottom:86px;z-index:5;width:310px;max-width:calc(100vw - 28px);background:#fffefb;color:var(--ink);border:1px solid #e4dfd3;border-radius:20px 20px 6px 20px;box-shadow:0 14px 34px #23160629;animation:hello .32s ease-out}
+.hello[hidden]{display:none}
+.hello-text{display:flex;gap:12px;align-items:flex-start;width:100%;padding:16px 24px 16px 16px;text-align:left;border-radius:inherit}
+.hello-text svg{flex:none;width:38px;height:38px;padding:5px;border-radius:50%;background:#f9e4d8}
+.hello-text b{display:block;font-size:.84rem;font-weight:560;color:var(--muted);margin-bottom:3px}
+.hello-text span span{display:block;font-size:.96rem;line-height:1.42}
+.hello-text span span+span{margin-top:5px}
+.hello-x{position:absolute;top:4px;right:4px;width:44px;height:44px;display:grid;place-items:center;border-radius:50%;color:var(--muted)}
+.hello-x:hover{color:var(--ink)}
+.hello-x .ico{width:17px;height:17px}
+@keyframes hello{from{opacity:0;transform:translateY(12px)}}
 .help b{position:absolute;top:-4px;right:-2px;min-width:20px;padding:0 5px;font-size:12px;line-height:20px;border-radius:40px;background:var(--accent);color:#fff;text-align:center}
 .fld{display:block;margin:14px 0}
 .fld span{display:block;font-size:.9rem;color:var(--muted);margin-bottom:6px}
@@ -686,8 +698,8 @@ footer .mail{color:var(--ink);font-weight:500;text-decoration:underline;text-und
 #typing{margin:0 2px 6px;font-style:italic}
 .msg p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
 .msg time{display:block;font-size:.75rem;color:var(--muted);margin-top:3px}
-@media(max-width:780px){.cur{height:38px;padding:0 2px 0 8px}.help{right:14px;bottom:14px;width:50px;padding:0;justify-content:center}.help span{display:none}}
-@media print{header,main,footer,.toast,.help,.noprint,.panel-top .round{display:none!important}dialog#modal{position:static;width:auto;max-height:none;margin:0;box-shadow:none;border-radius:0;animation:none;background:#fff}dialog::backdrop{display:none}}
+@media(max-width:780px){.cur{height:38px;padding:0 2px 0 8px}.hello{right:14px;bottom:74px}.help{right:14px;bottom:14px;width:50px;padding:0;justify-content:center}.help span{display:none}}
+@media print{header,main,footer,.toast,.help,.hello,.noprint,.panel-top .round{display:none!important}dialog#modal{position:static;width:auto;max-height:none;margin:0;box-shadow:none;border-radius:0;animation:none;background:#fff}dialog::backdrop{display:none}}
 .pill{font-size:.83rem;padding:5px 9px;border-radius:10px;background:var(--soft)}.order .btn{font-size:.94rem;min-height:40px;padding:10px 14px}.compare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:20px;row-gap:14px}.compare-grid section{display:grid;grid-row:span 6;grid-template-rows:subgrid;align-items:start;padding:16px;border:1px solid var(--line);background:#fffdfa;border-radius:18px}.compare-grid .features{margin:0;border-bottom:0}.compare-grid .btn{font-size:.95rem;align-self:end;margin:0;padding:12px 6px}.compare-grid .hint{display:block}.compare-grid .price{white-space:normal}.selectBox{position:relative}.selectBox select{font-size:1rem;font-weight:550;letter-spacing:-.025em;background:var(--soft);border:0;border-radius:10px;padding:12px 31px 12px 9px;appearance:none;width:100%;cursor:pointer;text-overflow:ellipsis}.selectBox .ico{pointer-events:none;position:absolute;right:9px;top:50%;transform:translateY(-50%);width:17px}
 .toast{position:fixed;left:50%;bottom:28px;max-width:90vw;width:max-content;background:var(--ink);color:white;padding:13px 23px;font-size:.96rem;border-radius:16px;box-shadow:0 10px 22px #1112;opacity:0;pointer-events:none;transform:translate(-50%,18px);transition:opacity .2s,transform .28s;z-index:8}.toast.show{opacity:1;transform:translate(-50%,0)}.error{color:#8f2f25;background:#fff0e8;padding:12px;margin:14px 0;border-radius:8px}.menu a,.menu button{display:flex;gap:14px;align-items:center;padding:14px 0;border-bottom:1px solid var(--line);width:100%;font-size:1.1rem}
 @media(min-width:1450px){.hero{min-height:526px}}
@@ -767,7 +779,7 @@ async function api(url,data){const res=await fetch('/api/'+url,{method:data?(url
  $('#manage').hidden=!info.admin;$('#ownerout').hidden=!info.admin;return info}
 async function ask(url,data){const res=await fetch('/api/'+url,{method:data?'POST':'GET',headers:data?{'Content-Type':'application/json'}:{},body:data?JSON.stringify(data):undefined,cache:'no-store'});let info;try{info=await res.json()}catch{throw Error('Не удалось загрузить данные. Обновите страницу.')}if(!res.ok)throw Object.assign(Error(info.error||'Повторите попытку.'),{status:res.status});return info}
 function currencies(){const el=$('#currency'),list=Object.keys(fx.rates);el.parentElement.hidden=list.length<2;el.innerHTML=list.map(c=>'<option value="'+c+'"'+(c===cur()?' selected':'')+'>'+({USD:'$ USD',EUR:'€ EUR',RUB:'₽ RUB'})[c]+'</option>').join('')}
-function helpBadge(n){const el=$('#nhelp');el.hidden=!n;el.textContent=n;$('#help').hidden=!me||me.admin}
+function helpBadge(n){n=n||(memory('murr-hello')==='new'&&me&&!me.admin?1:0);const el=$('#nhelp');el.hidden=!n;el.textContent=n;$('#help').hidden=!me||me.admin}
 function mailBadge(n){if(me)me.inbox=n;const el=$('#nmail');el.hidden=!n;el.textContent=n;$('.user').setAttribute('aria-label','Личный кабинет'+(n?', новых сообщений: '+n:''))}
 function flash(text){const el=$('#msg');if(!d.open||!el)return notify(text);el.hidden=false;el.textContent=text;el.classList.add('fine');el.scrollIntoView({block:'nearest'})}
 const storageKey=()=>me?'murr-bag-'+me.email:null;
@@ -882,14 +894,29 @@ function receipt(id){
  const c=o.currency||'USD';
  panel('receipt','Чек № '+num(o),\`<div class="receipt"><div class="pair"><b class="shop">Murr</b><span class="pill \${o.status}">\${statusName[o.status]}</span></div><dl><div><dt>Дата заказа</dt><dd>\${when(o.created)}</dd></div><div><dt>Покупатель</dt><dd data-private>\${esc(me.account?me.account.login:me.email)}</dd></div><div><dt>Способ оплаты</dt><dd>\${o.paid?'С баланса аккаунта':'Без списания с баланса'}</dd></div></dl>\${o.items.map(it=>\`<div class="row"><div class="sp"><b>\${esc(it.name)}</b><small>\${it.qty} × \${show(it.shown??it.price,c)}</small></div><b>\${paid(o,it)}</b></div>\`).join('')}<div class="total">Итого<b>\${show(o.shown??o.total,c)}</b></div><div class="pair sub"><span>В расчётной валюте</span><span>\${o.total.toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})} USDT</span></div><h3>Выдача</h3>\${steps(o)}\${o.message?\`<div class="delivery"><strong>Сообщение магазина</strong><p data-private>\${esc(o.message)}</p></div>\`:''}<div class="pair sub"><span>Вопросы по заказу</span><a class="plainlink" href="mailto:support@murr.ac">support@murr.ac</a></div>\${o.paid?\`<p class="note">Оплачено с баланса: \${usdt(o.paid)}.</p>\`:''}</div><button class="btn dark full noprint" data-a="print">Распечатать или сохранить в PDF</button><button class="btn full noprint" data-a="user">К заказам</button>\`,'side')
 }
-const thread=()=>talking().messages.map(m=>\`<div class="msg \${m.author==='user'?'mine':'theirs'}\${m.corrected?' old':''}">\${m.bot?'<span class="bot">Автоматический помощник'+(m.corrected?' · уточнено оператором ниже':'')+'</span>':''}<p>\${esc(m.body)}</p><time>\${when(m.created)}</time></div>\`).join('')||\`<p class="hint">\${mode==='messages'?'Сообщений пока нет. Когда по заказу понадобится верификация или уточнение, мы напишем сюда.':'Напишите нам. Ответ появится в этом окне.'}</p>\`;
+const thread=()=>talking().messages.map(m=>\`<div class="msg \${m.author==='user'?'mine':'theirs'}\${m.corrected?' old':''}">\${m.bot?'<span class="bot">Автоматический помощник'+(m.corrected?' · уточнено оператором ниже':'')+'</span>':''}<p>\${esc(m.body)}</p><time>\${when(m.created)}</time></div>\`).join('')||(mode==='messages'?'<p class="hint">Сообщений пока нет. Когда по заказу понадобится верификация или уточнение, мы напишем сюда.</p>':'');
+// The assistant's first words. They live in the page only: a visitor who never writes leaves no conversation in the shop's list.
+const HELLO=['Здравствуйте! Рады видеть вас в Murr.','Здесь можно задать любой вопрос о тарифах, оплате или заказе, и мы ответим.'];
+const greeting=()=>'<div class="msg theirs"><span class="bot">Автоматический помощник</span><p>'+HELLO.join(' ')+'</p></div>';
+// Kept in this browser: nothing yet, then "new" while the greeting waits to be read, then "read".
+function hushed(){const el=$('#hello');if(el.contains(document.activeElement))$('#help').focus({preventScroll:true});el.hidden=true;el.innerHTML='';memory('murr-hello','read')}
+function welcome(){
+ if(!me||me.admin||memory('murr-hello'))return;
+ if(me.account||me.orders.length)return memory('murr-hello','read');
+ if(document.hidden||d.open||alarm.open||mode)return void setTimeout(welcome,3000);
+ const el=$('#hello');memory('murr-hello','new');helpBadge(me.unread);
+ el.hidden=false;el.innerHTML='<button class="hello-text" data-a="support">'+paw+'<span><b>Помощник Murr</b>'+HELLO.map(t=>'<span>'+t+'</span>').join('')+'</span></button><button class="hello-x" data-a="hushed" aria-label="Закрыть приветствие">'+ic('x')+'</button>';
+ // It folds into the mark on the button, so it does not cover the page for long.
+ const fold=()=>{if(el.hidden)return;if(el.matches(':hover,:focus-within'))return void setTimeout(fold,4000);el.hidden=true;el.innerHTML=''};
+ setTimeout(fold,20000)
+}
 // Two conversations share the same view: support, and the shop's messages in the account.
 const talking=()=>mode==='messages'?mail:chat;
 const letters=()=>\`<div class="chat" id="chat" data-private></div><label class="fld"><span>Сообщение магазину</span><textarea id="chatbox" rows="3" maxlength="1000" placeholder="Напишите ответ"></textarea></label><button class="btn accent full" data-a="sendmail">Отправить</button><p class="hint">Здесь магазин пишет вам по заказам и верификации. Отвечает человек, без автоматического помощника.</p>\${reachable()?'':'<p class="hint">Чтобы не пропустить сообщение, <button class="plainlink" data-a="alarm">включите уведомления</button>.</p>'}\`;
 async function messages(){mail=await ask('messages?open=1');mailBadge(0);account('messages');redraw()}
-function redraw(){const list=$('#chat');if(list){list.innerHTML=thread();list.scrollTop=list.scrollHeight}}
+function redraw(){const list=$('#chat');if(list){list.innerHTML=(mode==='support'?greeting():'')+thread();list.scrollTop=list.scrollHeight}}
 async function support(){
- chat=await ask('support?open=1');helpBadge(0);track('support');
+ chat=await ask('support?open=1');hushed();helpBadge(0);track('support');
  panel('support','Поддержка',\`<div class="chat" id="chat" data-private></div><p class="hint" id="typing" hidden>Помощник печатает…</p><label class="fld"><span>Сообщение</span><textarea id="chatbox" rows="3" maxlength="1000" placeholder="Опишите вопрос"></textarea></label><button class="btn accent full" data-a="sendmsg">Отправить</button><p class="hint">Можно написать и на почту <a class="plainlink" href="mailto:support@murr.ac">support@murr.ac</a>.</p>\${chat.assistant?'<p class="hint">Сначала отвечает автоматический помощник. Сложные вопросы он передаёт оператору.</p>':''}\${me.account||me.admin?'':'<p class="hint">Переписка привязана к этому браузеру. Создайте аккаунт в профиле, чтобы не потерять её.</p>'}\`,'side');
  redraw()
 }
@@ -1081,6 +1108,7 @@ async function run(btn){
  }
  case 'pushoff':{const sub=await silence();await sub?.unsubscribe();memory('murr-push','off');account('profile');flash('Уведомления в этом браузере выключены.');break}
  case 'tgoff':await ask('reach',{telegram:false});tgUrl='';await api('me');account('profile');flash('Telegram отключён.');break;
+ case 'hushed':hushed();helpBadge(me?.unread||0);break;
  case 'support':await initial;if(!me)return noauth();await support();break;
  case 'sendmsg':actionsBusy(true);try{await say()}finally{actionsBusy(false);$('#chatbox')?.focus()}break;
  case 'join':after='checkout';account('profile');break;
@@ -1126,7 +1154,7 @@ if(matchMedia('(pointer:fine) and (prefers-reduced-motion:no-preference)').match
 }
 async function loadMe(){await api('me');try{let stored=JSON.parse(sessionStorage.getItem(storageKey())||'[]');if(Array.isArray(stored))cart=stored.filter(j=>{const p=get(j?.id);return p&&Number.isInteger(j.qty)&&j.qty>=p.min&&j.qty<=p.max}).map(j=>({id:j.id,qty:j.qty}))}catch{}refresh()}
 $('#cards').innerHTML='<p class="hint">Загружаем каталог…</p>';
-const initial=loadMe().then(catalog).then(async()=>{track('open');film();await resume();follow();if(!d.open)remind()}).catch(()=>{me=null;$('#cards').innerHTML=empty('bag','Не удалось загрузить каталог','Проверьте соединение и обновите страницу.','Обновить','reload')});
+const initial=loadMe().then(catalog).then(async()=>{track('open');film();await resume();follow();if(!d.open)remind();setTimeout(welcome,2500)}).catch(()=>{me=null;$('#cards').innerHTML=empty('bag','Не удалось загрузить каталог','Проверьте соединение и обновите страницу.','Обновить','reload')});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!working&&me){api('me').then(()=>{linkedUp();refresh();if(d.open&&['user','saved','profile'].includes(mode)&&!['pname','pcontact','pold','pnew','alogin','apass'].includes(document.activeElement?.id))account(mode);else if(d.open&&['cart','checkout'].includes(mode))bag()}).catch(()=>{})}});
 
 
