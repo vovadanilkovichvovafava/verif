@@ -39,11 +39,11 @@ try{
  await owner('/login?next=admin',303,'password='+encodeURIComponent(password),'application/x-www-form-urlencoded');
  const ids=list=>list.map(item=>item.id);
 
- // The five plans that used to live in the code are the starting catalog.
+ // The public catalog has five priced plans plus three inquiries.
  let shop=await buyer('/api/me');
- assert.deepEqual(ids(shop.plans),['cp','cm','cu','ts','tp']);
- assert.deepEqual(shop.sections,[{id:'self',name:'Для себя'},{id:'team',name:'Для команды'}]);
- assert.deepEqual([shop.plans[3].price,shop.plans[3].min,shop.plans[3].max,shop.plans[3].section,shop.plans[3].features.length],[25,2,150,'team',3]);
+ assert.deepEqual(ids(shop.plans),['cp','chatgpt','pay-claude','pay-chatgpt','cm','cu','ts','tp']);
+ assert.deepEqual(shop.sections,[{id:'self',name:'Для себя'},{id:'team',name:'Для команды'},{id:'murr-gpt',name:'ChatGPT'},{id:'murr-pay',name:'Оплата подписки'}]);
+ assert.deepEqual([shop.plans[6].price,shop.plans[6].min,shop.plans[6].max,shop.plans[6].section,shop.plans[6].features.length],[25,2,150,'team',3]);
 
  // Only the owner edits it.
  for(const path of ['product','product/delete','section','section/delete','arrange','image','file'])await buyer('/api/admin/'+path,401,{});
@@ -70,7 +70,7 @@ try{
  const id=(await owner('/api/admin/product',200,fresh)).id;
  assert.match(id,/^p[a-f0-9]{16}$/);
  shop=await buyer('/api/me');
- assert.deepEqual(shop.plans.at(-1),{id,...fresh,brand:'',auto:false});assert.equal(shop.sections.at(-1).name,'Игры & ключи');
+ assert.deepEqual(shop.plans.at(-1),{id,...fresh,brand:'',auto:false});assert.equal(shop.sections.find(c=>c.id===games).name,'Игры & ключи');
 
  // It can be bought like any other, within its quantity limits, and the order keeps its own copy of the name and price.
  await buyer('/api/account/register',200,{login:'catalog_buyer',password:'long-enough-1'});
@@ -93,7 +93,7 @@ try{
  await owner('/api/admin/arrange',200,{kind:'products',ids:[id,'cp','cm','cu','ts','tp']});
  await owner('/api/admin/arrange',200,{kind:'sections',ids:[games,'team','self']});
  shop=await buyer('/api/me');
- assert.equal(shop.plans[0].id,id);assert.deepEqual(ids(shop.sections),[games,'team','self']);
+ assert.equal(shop.plans[0].id,id);assert.deepEqual(ids(shop.sections),[games,'team','self','murr-gpt','murr-pay']);
 
  // A hidden product is seen only by the owner and cannot be ordered.
  await owner('/api/admin/plan',200,{id,price:16,available:false});
@@ -114,11 +114,27 @@ try{
  assert.equal(desk.items[0].name,fresh.name);
  await owner('/api/admin/order',200,{id:desk.id,status:'working',updated:desk.updated,note:'',message:''});
 
+ // A quote can be activated only by an owner with a real price. The old
+ // deep link stays valid and a hidden paid product cannot revive its enquiry.
+ const quotes=(await owner('/api/admin')).inquiries;
+ assert.deepEqual(ids(quotes),['chatgpt','pay-claude','pay-chatgpt']);
+ const {id:offer,name,note,body,features,period,min,max}=quotes[1];
+ const payable={offer,name,note,body,features,period,min,max,price:13.33,available:true,section:'self'};
+ await buyer('/api/admin/product',401,payable);
+ await owner('/api/admin/product',400,{...payable,price:0});
+ await owner('/api/admin/product',400,{...payable,offer:'untrusted'});
+ await owner('/api/admin/product',400,{...payable,period:'month'});
+ await owner('/api/admin/product',200,payable);
+ await owner('/api/admin/product',409,payable);
+ const single=(await buyer('/api/me')).plans.filter(row=>row.id===offer);
+ assert.equal(single.length,1);assert.equal(single[0].price,13.33);assert.equal(single[0].brand,'pay-claude');assert(!single[0].inquiry);
+ await owner('/api/admin/plan',200,{id:offer,price:13.33,available:false});
+ assert(!(await buyer('/api/me')).plans.some(p=>p.id===offer));
  // The catalog and pictures survive a restart.
  await owner('/api/admin/plan',200,{id:'cp',price:44.95,available:true});
  await stop();await start();
  shop=await buyer('/api/me');
- assert.equal(shop.plans.find(item=>item.id==='cp').price,44.95);assert.deepEqual(ids(shop.sections),['team','self']);
+ assert.equal(shop.plans.find(item=>item.id==='cp').price,44.95);assert.deepEqual(ids(shop.sections),['team','self','murr-gpt','murr-pay']);
  assert((await buyer(image,200,undefined,undefined,true)).bytes.equals(png));
  console.log('PASS starting catalog, sections, products, pictures, limits, order of items, hidden and removed products on '+(env.DATABASE_URL?'PostgreSQL':'SQLite'));
 }finally{await stop();rmSync(dir,{recursive:true,force:true})}

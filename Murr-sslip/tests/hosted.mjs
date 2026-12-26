@@ -85,7 +85,9 @@ try{
  for(const path of ['/admin.js','/admin.css','/api/admin'])await call(path,401,{headers:guest});
  await call('/api/admin/plan',401,{headers:guest,json:{id:'cp',price:1,available:true}});
  const mine=JSON.parse((await call('/api/me',200,{headers:guest})).txt);
- assert.equal(mine.admin,false);assert.equal(mine.email,'Гость');assert.equal(mine.plans.length,5);assert.equal(mine.orders.length,0);
+ assert.equal(mine.admin,false);assert.equal(mine.email,'Гость');assert.equal(mine.plans.length,8);
+ assert.deepEqual(mine.plans.filter(p=>p.inquiry).map(p=>[p.id,p.price]),[['chatgpt',null],['pay-claude',null],['pay-chatgpt',null]]);
+ assert.equal(mine.orders.length,0);
  await call('/api/orders',403,{headers:{...guest,origin:'https://other.example.test'},json:{requestId:randomUUID(),items:[{id:'cp',qty:1}],method:'sbp',total:20}});
  // A guest cannot order. With an account and money on the balance the order goes through and is paid.
  await call('/api/orders',403,{headers:guest,json:{requestId:randomUUID(),items:[{id:'cp',qty:1}],method:'sbp',total:20}});
@@ -95,6 +97,8 @@ try{
  const buyer={cookie:guest.cookie+'; '+session.split(';')[0]};
  await call('/api/orders',402,{headers:buyer,json:{requestId:randomUUID(),items:[{id:'cp',qty:1}],method:'sbp',total:20}});
  await call('/api/admin/balance',200,{headers:owner,json:{login:'hosted_buyer',amount:50}});
+ for(const id of ['chatgpt','pay-claude','pay-chatgpt'])await call('/api/orders',400,{headers:buyer,json:{requestId:randomUUID(),items:[{id,qty:1}],method:'sbp',total:1}});
+ assert.equal(JSON.parse((await call('/api/me',200,{headers:buyer})).txt).balance,50);
  const bought=JSON.parse((await call('/api/orders',200,{headers:buyer,json:{requestId:randomUUID(),items:[{id:'cp',qty:1}],method:'sbp',total:20}})).txt);
  const placed=bought.orders;
  assert.equal(placed.length,1);assert.equal(placed[0].status,'new');assert.equal(placed[0].paid,20);assert.equal(bought.balance,30);

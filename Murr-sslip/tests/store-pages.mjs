@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {activePlans,firstCards,storePage,storeRoutes} from '../app/store-pages.mjs';
 
+const requests=[
+   ['chatgpt','Подписка ChatGPT'],['pay-claude','Оплата Claude'],['pay-chatgpt','Оплата ChatGPT']
+];
 const base='https://murr.ac';
 const sql=new DatabaseSync(':memory:');
 const db={
@@ -28,20 +31,35 @@ try{
  add('invalid','Negative',-15);
  add('p" onclick="bad','Bad identifier');
  add('../private','Bad path');
+ assert.deepEqual(await activePlans(db),[],'No enquiries without a sellable plan');
  add('cb','Claude Team',2999,5,20,1);
  add('ca','Claude Pro',1250,1,1,1);
  add('cc-1_v2','Claude <Pro> & "Max"',2000,1,1,2,1,'month','claude','</p><script>alert(1)</script>');
  for(let i=1;i<=4;i++)add('test'+i,'Variant '+i);
  const plans=await activePlans(db);
- assert.deepEqual(plans.map(p=>p.id),['ca','cb','cc-1_v2','test1','test2','test3','test4']);
+ assert.deepEqual(plans.map(p=>p.id),['ca',...requests.map(([id])=>id),'cb','cc-1_v2','test1','test2','test3','test4']);
  assert.ok(!plans.some(p=>'private_note' in p));
+ for(const [id,name] of requests){
+   const item=plans.find(p=>p.id===id);
+   assert.equal(item.name,name);
+   assert.equal(item.inquiry,true);
+   assert.equal(item.price,null);
+ }
  const cards=firstCards(plans);
  assert.equal(cards.match(/<article\b/g)?.length,6);
  assert.ok(cards.includes('Claude Pro')&&cards.includes('Claude Team')&&!cards.includes('Variant 4'));
+ assert.equal(cards.match(/price by-request/g)?.length,3);
  assert.match(cards,/12,5 \$<small>в месяц/);
  assert.match(cards,/29,99 \$<small>за место в месяц/);
  const prices=await storePage('/prices',base,db);
  for(const html of [cards,prices]){
+   const count=html===cards?6:plans.length;
+   assert.equal(html.match(/class="replacement"/g)?.length,count);
+   assert.equal(html.match(/Бесплатная замена при блокировке/g)?.length,count);
+   assert.equal(html.match(/пополняли аккаунт через Murr/g)?.length,count);
+   assert.equal(html.match(/>По запросу</g)?.length,3);
+   assert.equal(html.match(/Уточнить цену/g)?.length,3);
+   assert.doesNotMatch(html,/NaN|undefined|>0 \$|>null|по запросу<\/strong> в месяц/);
    assert.ok(html.includes('Claude &lt;Pro&gt; &amp; &quot;Max&quot;'));
    assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
    assert.doesNotMatch(html,/<script>alert|private-marker|onclick=|Unavailable|One-off|Other brand/);
@@ -67,6 +85,11 @@ try{
    const title=html.match(/<title>([^<]+)<\/title>/)?.[1];
    const description=html.match(/<meta name="description" content="([^"]+)"/)?.[1];
    assert.ok(title?.includes('Murr')&&description?.length>30);
+   assert.ok(title.includes('Claude')&&title.includes('ChatGPT'));
+   for(const [id,name] of requests){
+    assert.ok(html.includes('href="/#plan/'+id+'"'),path+' links '+id);
+    assert.ok(html.includes(name),path+' mentions '+name);
+   }
    titles.add(title);descriptions.add(description);
    assert.equal(html.match(/rel="canonical"/g)?.length,1);
    assert.ok(html.includes('rel="canonical" href="'+url+'"'));
@@ -86,5 +109,23 @@ try{
  assert.equal(titles.size,3);
  assert.equal(descriptions.size,3);
  for(const path of ['/admin','/','/prices/extra','/guides','__proto__'])assert.equal(await storePage(path,base,db),null);
+ // New paid entries must replace matching enquiries, including a different ID.
+ add('paid-gpt','Подписка ChatGPT',2749,1,1,3,1,'month','');
+ add('pay-claude','Оплата Claude',3950,1,1,4,1,'once','');
+ add('stopped','  оплата chatGPT  ',2100,1,1,5,0,'once','');
+ const updated=await activePlans(db);
+ assert.ok(!updated.some(p=>p.inquiry));
+ assert.ok(!updated.some(p=>['chatgpt','pay-chatgpt','stopped'].includes(p.id)));
+ assert.equal(updated.find(p=>p.id==='paid-gpt').brand,'chatgpt');
+ assert.equal(updated.find(p=>p.id==='pay-claude').brand,'pay-claude');
+ const revised=await storePage('/prices',base,db);
+ assert.ok(revised.includes('27,49 $')&&revised.includes('39,5 $</strong> разово'));
+ assert.doesNotMatch(revised,/href="\/#plan\/(?:chatgpt|pay-chatgpt|stopped)"|Уточнить цену/);
+ assert.equal(revised.match(/class="replacement"/g)?.length,updated.length);
+ for(const path of storeRoutes.keys()){
+   const page=await storePage(path,base,db);
+   assert.doesNotMatch(page,/href="\/#plan\/(?:chatgpt|pay-chatgpt|stopped)"|Оплата ChatGPT/);
+   assert.ok(page.includes('href="/#plan/paid-gpt"'));
+ }
  console.log('PASS store pages: live catalog, prices, team minimum, escaping, links, metadata and breadcrumbs');
 }finally{sql.close()}

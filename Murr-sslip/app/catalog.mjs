@@ -1,5 +1,6 @@
 // The shop's catalog: products, sections, product pictures and the files a buyer gets right after paying.
 // The owner edits them in the admin.
+import {offers} from './offers.mjs';
 import {randomBytes} from 'node:crypto';
 
 export const productFields='id,name,note,body,features,price_cents,available,section,period,min_qty,max_qty,image,brand,delivery,gift,updated';
@@ -143,6 +144,15 @@ export function createCatalog({DB}){
       const [done]=await run(q('UPDATE murr_products SET name=?,note=?,body=?,features=?,price_cents=?,available=?,section=?,period=?,min_qty=?,max_qty=?,image=?,updated=?,delivery=?,gift=? WHERE id=?',
         ...values,body.id),tidy(),...attach(body.id));
       return done.meta.changes===1?ok({id:body.id}):fail(404,'Товар не найден. Возможно, его уже удалили.');
+    }
+    if(body.offer!==undefined){
+      const o=offers.find(p=>p.id===body.offer);
+      if(!o||body.period!==o.period||auto||attached.length||gift||body.min!==1||body.max!==1)
+        return fail(400,'Проверьте вид услуги и период. Подписку и оплату оформляет оператор, по одной за заказ.');
+      const [created]=await run(q('INSERT INTO murr_products (name,note,body,features,price_cents,available,section,period,min_qty,max_qty,image,updated,delivery,gift,id,brand,position) '+
+        'SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(position),0)+1 FROM murr_products) WHERE (SELECT COUNT(*) FROM murr_products)<'+PRODUCTS+
+        ' AND NOT EXISTS (SELECT 1 FROM murr_products WHERE id=?) ON CONFLICT(id) DO NOTHING',...values,o.id,o.brand,o.id));
+      return created.meta.changes===1?ok({id:o.id}):fail(409,'Товар уже добавлен или каталог заполнен. Обновите каталог.');
     }
     const id='p'+randomBytes(8).toString('hex');
     const [made]=await run(q('INSERT INTO murr_products (name,note,body,features,price_cents,available,section,period,min_qty,max_qty,image,updated,delivery,gift,id,position) '+

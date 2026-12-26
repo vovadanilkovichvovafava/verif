@@ -4,6 +4,8 @@
 import {randomBytes} from 'node:crypto';
 import {knownLanding} from './guides.mjs';
 import {FILMED} from './replay.mjs';
+import {offers} from './offers.mjs';
+const offerName=id=>offers.find(p=>p.id===id)?.name||'';
 
 const DAY=86400000,GAP=30*60000,STEP=45000,KEEP=180,LIMIT=300,PAGE=25,LIVE=75000;
 // What the site's own script may report. Orders, accounts and messages are recorded by the server when they really happen.
@@ -342,7 +344,7 @@ export function createVisits({DB,site,zone='Europe/Moscow',recordings=async()=>[
     const row=found.results[0];if(!row)return null;
     // Earlier visits of the same browser, or of the same account on another device.
     const [others]=await run(q("SELECT v.*,"+FILMED+" AS filmed,u.login FROM murr_visits v LEFT JOIN murr_users u ON u.id=v.user_id WHERE v.id<>? AND (v.visitor=? OR (v.user_id<>'' AND v.user_id=?)) ORDER BY v.started DESC LIMIT 20",id,row.visitor,row.user_id));
-    return {...plainRow(row),live:Number(row.last)>Date.now()-LIVE,steps:steps.results.map(item=>({kind:item.kind,at:Number(item.at),name:item.name||'',
+    return {...plainRow(row),live:Number(row.last)>Date.now()-LIVE,steps:steps.results.map(item=>({kind:item.kind,at:Number(item.at),name:item.name||(['product','cart'].includes(item.kind)?offerName(item.detail):''),
       ...(item.kind==='open'?{detail:'',link:readOpening(item.detail)}:{detail:item.detail})})),recordings:await recordings(id),others:others.results.map(plainRow)};
   }
 
@@ -409,7 +411,7 @@ export function createVisits({DB,site,zone='Europe/Moscow',recordings=async()=>[
     const quality={mode:cleanView?'clean':'all',total:Number(totals.total),tests:Number(totals.tests),suspicious:Number(totals.suspicious)};
     return {quality,tracked,origins:[...origins.values()].sort((a,b)=>b.paid-a.paid||b.clients-a.clients||b.sessions-a.sessions),days,zone,keep:KEEP,live:Number(live.results[0].n),sessions,visitors:Number(total.visitors),fresh:Number(total.fresh),average:sessions?Math.round(Number(total.active)/sessions):0,
       line:names.map(slot=>({slot,...(slots.get(slot)||{sessions:0,visitors:0})})),steps:STEPS.map(kind=>({kind,n:tally.get(kind)||0})),
-      products:products.results.map(row=>({id:row.detail,name:row.name||'',n:Number(row.n)})),
+      products:products.results.map(row=>({id:row.detail,name:row.name||offerName(row.detail),n:Number(row.n)})),
       groups:Object.fromEntries(GROUPS.map((name,index)=>[name,groups[index].results.map(row=>({name:row.name,n:Number(row.n)}))])),
       found:Number(count.results[0].n),page,pages:Math.max(1,Math.ceil(Number(count.results[0].n)/PAGE)),
       list:list.results.map(row=>({...plainRow(row),quality:row.quality,live:Number(row.last)>Date.now()-LIVE,reached:reached.get(row.id)||[]}))};

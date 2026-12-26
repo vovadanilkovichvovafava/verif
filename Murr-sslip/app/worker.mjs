@@ -1,4 +1,5 @@
 import {seoLinks,railStyle} from './seo-nav.mjs';
+import {offers,offerSections,combineOffers,protection} from './offers.mjs';
 import {storeCSS,firstCards,activePlans} from './store-pages.mjs';
 import {studyStrip,studyCSS,studyLinks} from './guides.mjs';
 import {HEARD,entrySignal} from './visits.mjs';
@@ -169,7 +170,7 @@ async function cabinet(request, env) {
       statements.push(sql(
         "INSERT INTO cabinet_favorites (user_id, favorites) VALUES (?, ?) " +
         "ON CONFLICT(user_id) DO UPDATE SET favorites = excluded.favorites",
-        uid, JSON.stringify([...new Set(body.favorites)].filter(id => base.has(id)))));
+        uid, JSON.stringify([...new Set(body.favorites)].filter(id => base.has(id)||offers.some(p=>p.id===id)))));
     }
 
     if (pathname === "/api/admin/plan") {
@@ -429,6 +430,15 @@ async function cabinet(request, env) {
     const result = { email: admin ? 'Администратор' : login || 'Гость', plans: manage ? listed : listed.filter(p => p.available),
       sections: batch.at(-3).results.map(row => ({ id: row.id, name: row.name })), orders,
       fx: { currency: auto, rates: fx.rates, updated: fx.updated } };
+    if(env.publicStore){
+      const combined=combineOffers(listed);
+      const extras=combined.filter(p=>p.inquiry);
+      if(manage)result.inquiries=extras;
+      else {
+        result.plans=combined.filter(p=>p.available);
+        result.sections.push(...offerSections.filter(c=>result.plans.some(p=>p.section===c.id)&&!result.sections.some(t=>t.id===c.id)));
+      }
+    }
     if (removing >= 0) result.removed = batch[removing].meta.changes;
     if (!manage) {
       const saved = batch[extra.saved].results[0];
@@ -443,7 +453,7 @@ async function cabinet(request, env) {
       const reach = typeof env.REACH === "function" ? env.REACH() : { key: "", bot: "" };
       result.reach = { ...reach, telegram: !!profile?.telegram };
       result.admin = admin;
-      result.favorites = saved ? JSON.parse(saved.favorites).filter(id => listed.some(p => p.id === id)) : [];
+      result.favorites = saved ? JSON.parse(saved.favorites).filter(id => result.plans.some(p => p.id === id)) : [];
     }
     return reply(result);
   } catch {
@@ -454,7 +464,7 @@ async function cabinet(request, env) {
 
 const files = {
   "/":["text/html", `<!doctype html>
-<html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#f8f6f0"><title>Купить подписку Claude (Клод) — тарифы и оплата через СБП | Murr</title><meta name="description" content="Сравните цены на подписки Claude Pro и Max в Murr. Пополните баланс через СБП и получите доступ к готовому аккаунту в личном кабинете."><link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192"><link rel="apple-touch-icon" href="/icon-192.png"><link rel="manifest" href="/manifest.webmanifest"><link rel="stylesheet" href="/style.css"></head>
+<html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#f8f6f0"><title>Купить подписку Claude (Клод) — тарифы и оплата через СБП | Murr</title><meta name="description" content="Подписки Claude Pro, Max и ChatGPT в Murr. Можно оплатить свой аккаунт через СБП. При блокировке аккаунта, пополненного через Murr, бесплатно заменим его."><link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192"><link rel="apple-touch-icon" href="/icon-192.png"><link rel="manifest" href="/manifest.webmanifest"><link rel="stylesheet" href="/style.css"></head>
 <body>
 <header><div class="wrap bar">
 <a class="brand" href="#" aria-label="Murr, главная"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 46 44" width="40" height="38" aria-hidden="true"><path fill="#252421" d="M4 23 3 6Q3 2 7 5L16 11Q23 9 30 11L39 4Q43 1 43 7L42 23Q44 41 23 41Q2 41 4 23Z"/><g transform="rotate(-7 23 25)"><ellipse fill="#fff6e2" cx="16" cy="24" rx="5" ry="7"/><ellipse fill="#fff6e2" cx="30" cy="24" rx="5" ry="7"/><ellipse cx="17.4" cy="23" rx="2.4" ry="4.3"/><ellipse cx="31.4" cy="23" rx="2.4" ry="4.3"/><path fill="#e4774a" d="M20 30Q23 28 26 30L23 33Z"/></g><path fill="#d5633e" d="m22 0 1.8 4 4.2 1.4-4.2 1.3L22 11l-1.6-4.3-4.5-1.3L20.4 4Z"/></svg><span>Murr</span></a>
@@ -470,7 +480,7 @@ const files = {
 <main><section class="wrap hero">
 <div class="intro">
 <h1>Купить подписку<br><em>Claude</em></h1>
-<p>Выберите тариф Claude (Клод) и пополните баланс через СБП. После выдачи заказа данные для входа в готовый аккаунт появятся в кабинете Murr.</p>
+<p>Выберите подписку Claude (Клод) или ChatGPT. Уже есть аккаунт? Поможем оплатить его через СБП. Если после пополнения через Murr аккаунт заблокируют, бесплатно заменим его.</p>
 <div class="ctas"><a class="btn accent" href="#catalog"><i data-i="grid"></i>Выбрать подписку</a><button class="btn compare" data-a="compare"><i data-i="compare"></i>Сравнить</button></div></div>
 <div class="scene"><svg class="etch" viewBox="0 0 640 428" aria-hidden="true" fill="none" xmlns="http://www.w3.org/2000/svg">
 <defs>
@@ -539,7 +549,7 @@ const files = {
 <path d="M114 172q-6 18 2 28M124 170l5 13M209 128l17 10M219 110l19 2" stroke-width="2.3"/>
 </g></svg></div></section>
 <section class="wrap catalog" id="catalog">
-<div class="topline"><h2>Тарифы Claude</h2><div class="tools" data-nosnippet><button id="sbtn" class="round" data-a="search" aria-label="Поиск по каталогу"><i data-i="search"></i></button><button data-a="sort" id="sortbtn" class="round" aria-label="Сортировка" aria-expanded="false"><i data-i="sort"></i></button><div id="sortmenu" hidden></div></div></div>
+<div class="topline"><h2>Подписки и оплата</h2><div class="tools" data-nosnippet><button id="sbtn" class="round" data-a="search" aria-label="Поиск по каталогу"><i data-i="search"></i></button><button data-a="sort" id="sortbtn" class="round" aria-label="Сортировка" aria-expanded="false"><i data-i="sort"></i></button><div id="sortmenu" hidden></div></div></div>
 <div class="filters" role="group" aria-label="Для кого нужна подписка"></div>
 <div id="find" hidden><i data-i="search"></i><input id="query" type="search" aria-label="Искать по названию или функции" placeholder="Например, Claude Code или видео" autocomplete="off"><button data-a="clear" class="round" aria-label="Закрыть поиск"><i data-i="x"></i></button></div>
 <div id="cards" class="grid" data-nosnippet><!--public-catalog--></div><div class="extra" data-nosnippet><button class="btn outline" data-a="more" id="more">Все тарифы</button></div>
@@ -555,9 +565,10 @@ ${studyStrip}
 <details><summary>Что входит в стоимость?</summary><p>Для подписок указана цена за месяц, для Claude Team за одно место в месяц. Гайды и другие разовые товары оплачиваются один раз. Что входит, написано в карточке товара. Валюту можно сменить в шапке сайта.</p></details>
 <details><summary>Можно ли оплатить через СБП?</summary><p>Да, через СБП можно пополнить баланс аккаунта, а с него оплачиваются заказы. Напишите в поддержку: оператор подскажет, как перевести деньги, и зачислит их.</p></details>
 <details><summary>Где посмотреть заказ?</summary><p>В кабинете, во вкладке «Заказы». Там видны статус, чек и сообщение магазина, а купленные файлы можно скачать прямо из заказа.</p></details>
+<details><summary>Что делать, если аккаунт заблокировали?</summary><p>Если вы пополняли этот аккаунт Claude или ChatGPT через Murr, мы заменим его бесплатно. Напишите в поддержку и укажите номер заказа. Не присылайте пароль и коды подтверждения. Замена аккаунта не восстанавливает прежние переписки.</p></details>
 <details><summary>Как связаться с поддержкой?</summary><p>Откройте окно «Поддержка» в углу сайта и напишите нам, ответ придёт туда же. Можно написать и на почту <a class="plainlink" href="mailto:support@murr.ac">support@murr.ac</a>.</p></details>
 <details><summary>Как продлить или отменить подписку?</summary><p>Чтобы продлить, нажмите «Продлить» у выданного заказа в кабинете: стоимость спишется с баланса. Пока заказ не выдан, его можно отменить там же, и деньги вернутся на баланс.</p></details>
-<details><summary>Какой аккаунт нужен для покупки?</summary><p>Нужен только аккаунт Murr: придумайте логин и пароль в кабинете. Свой аккаунт Claude не требуется, вы получите данные для входа в готовый.</p></details>
+<details><summary>Какой аккаунт нужен для покупки?</summary><p>Для заказа зарегистрируйтесь в Murr. Если у вас уже есть аккаунт, выберите «Оплата Claude» или «Оплата ChatGPT». Для готовой подписки Claude свой аккаунт не нужен.</p></details>
 </div></section>
 </main>
 <footer><div class="wrap"><a class="brand" href="#" aria-label="Murr, главная"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 46 44" width="40" height="38" aria-hidden="true"><path fill="#252421" d="M4 23 3 6Q3 2 7 5L16 11Q23 9 30 11L39 4Q43 1 43 7L42 23Q44 41 23 41Q2 41 4 23Z"/><g transform="rotate(-7 23 25)"><ellipse fill="#fff6e2" cx="16" cy="24" rx="5" ry="7"/><ellipse fill="#fff6e2" cx="30" cy="24" rx="5" ry="7"/><ellipse cx="17.4" cy="23" rx="2.4" ry="4.3"/><ellipse cx="31.4" cy="23" rx="2.4" ry="4.3"/><path fill="#e4774a" d="M20 30Q23 28 26 30L23 33Z"/></g><path fill="#d5633e" d="m22 0 1.8 4 4.2 1.4-4.2 1.3L22 11l-1.6-4.3-4.5-1.3L20.4 4Z"/></svg>Murr</a><button data-a="sources">О тарифах</button><button data-a="privacy">Данные и конфиденциальность</button><a class="mail" href="/terms">Пользовательское соглашение</a><a class="mail" href="/privacy">Политика конфиденциальности</a><a class="mail" href="mailto:support@murr.ac">support@murr.ac</a><form id="ownerout" method="post" action="/logout" style="margin:0" hidden><button style="cursor:pointer;font:inherit;font-size:14px;color:#625b50;border:0;background:transparent;padding:6px" type="submit">Выйти</button></form><span>© 2026 Murr</span></div></footer>
@@ -595,6 +606,13 @@ h2{font-size:clamp(2rem,3.2vw,3rem);letter-spacing:-.05em;line-height:1.13}
 #sortmenu{position:absolute;background:#fffefa;right:0;top:52px;padding:6px;border-radius:16px;box-shadow:0 13px 36px #4535261c;border:1px solid var(--line);width:225px;animation:enter .2s both}
 #sortmenu button{padding:10px 12px;display:flex;width:100%;gap:8px;align-items:center;justify-content:space-between;font-size:.94rem;border-radius:12px}#sortmenu button:hover{background:var(--paper)}
 .grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}.card{--tint:#d66642;position:relative;background:#fffefa;border:1px solid #dedbd4;border-radius:22px;padding:26px;min-width:0;display:flex;flex-direction:column;isolation:isolate;overflow:hidden;animation:enter .53s var(--delay,0s) backwards;transition:transform .36s ease,border-color .3s,box-shadow .4s}
+.card.chatgpt,.card.pay-chatgpt{--tint:#176a57}.card.pay-claude{--tint:#ba5233}
+.service-pay{display:grid;place-items:center;border-radius:14px;background:#fae3d8;color:#ad4328}.service-pay.gpt-pay{background:#dcefe5;color:#165643}.service-pay .ico{width:26px;height:26px}
+.replacement{display:flex;align-items:flex-start;gap:10px;color:#214f3f;background:#eef6ee;border:1px solid #cadece;border-radius:14px;margin:6px 0 18px;padding:13px 14px;line-height:1.38;text-align:left;overflow-wrap:anywhere;letter-spacing:-.01em}
+.replacement svg{flex:none;margin-top:1px}.replacement strong{display:block;color:#154635;font-weight:630;font-size:.96rem;line-height:1.27}.replacement span{display:block;font-size:.88rem;margin-top:5px}
+.card .replacement{margin-top:auto;margin-bottom:12px;padding:11px 12px}.card:has(.replacement) p{margin-bottom:15px}.card .replacement+.foot{margin-top:0}.card .replacement strong{font-size:.91rem}.card .replacement span{font-size:.825rem}
+.price.by-request,.catalog .price.by-request{font-size:1.02rem;letter-spacing:-.015em;white-space:normal}
+.foot:has(.by-request){gap:10px;flex-wrap:wrap}.foot:has(.by-request) .btn{flex:none}
 .card.cm,.card.tp{--tint:#588171}.card.cu{--tint:#9674ae}.card:hover{border-color:color-mix(in srgb,var(--tint) 48%,var(--line));transform:translateY(-5px);box-shadow:0 14px 26px #4937210b}.card:before{content:'';position:absolute;inset:0;background:radial-gradient(ellipse at 98% -9%,color-mix(in srgb,var(--tint) 11%,transparent),transparent 58%);z-index:-1}
 .waves{position:absolute;right:-4px;top:-3px;width:62%;height:auto;color:var(--tint);opacity:.59;pointer-events:none;z-index:-1;transition:transform .8s cubic-bezier(.23,.9,.29,1);transform-origin:top right}.card:hover .waves{transform:scale(1.13) rotate(-5deg)}
 .mark{width:48px;height:48px;flex:none;transition:transform .45s}.card:hover .mark{transform:scale(1.06) rotate(-7deg)}
@@ -753,7 +771,8 @@ self.addEventListener('notificationclick',e=>{
 });
 `],
   "/icon.svg":["image/svg+xml", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="#e4774a"><path d="M32 31c-9.5 0-17.5 7.4-17.5 15.6 0 6.2 4.9 9.9 10.6 9.9 3 0 4.9-1.6 6.9-1.6s3.9 1.6 6.9 1.6c5.7 0 10.6-3.7 10.6-9.9C49.5 38.4 41.5 31 32 31Z"/><ellipse cx="11.5" cy="29.5" rx="5.6" ry="7.4" transform="rotate(-24 11.5 29.5)"/><ellipse cx="23.8" cy="16" rx="6.2" ry="8.4" transform="rotate(-8 23.8 16)"/><ellipse cx="40.2" cy="16" rx="6.2" ry="8.4" transform="rotate(8 40.2 16)"/><ellipse cx="52.5" cy="29.5" rx="5.6" ry="7.4" transform="rotate(24 52.5 29.5)"/></g></svg>`],
-  "/app.js":["text/javascript", `const companies={claude:{label:'Claude',site:'https://claude.com/pricing',vendor:'Anthropic'}};
+  "/app.js":["text/javascript", `const companies={claude:{label:'Claude',site:'https://claude.com/pricing',vendor:'Anthropic'},chatgpt:{label:'ChatGPT',site:'https://chatgpt.com/pricing/',vendor:'OpenAI'}};
+${protection.toString()}
 let plans=[],sections=[];
 const $=q=>document.querySelector(q), $$=q=>Array.from(document.querySelectorAll(q));
 const paths={load:'M12 3v12m-5-5 5 5 5-5M4 20h16',chat:'M4 5h16v11H9l-5 4V5Zm4 4.5h8M8 13h5',manage:'M4 3h7v8H4zM15 3h5v5h-5zM4 15h7v6H4zM15 12h5v9h-5z',heart:'M20.9 5.6a5.6 5.6 0 0 0-7.9 0l-1 1-1-1a5.6 5.6 0 0 0-7.9 7.9L12 22l8.9-8.5a5.6 5.6 0 0 0 0-7.9Z',bag:'M4 7h16l1.2 12.5a2 2 0 0 1-2 2.2H4.8a2 2 0 0 1-2-2.2L4 7Zm4 2V6a4 4 0 1 1 8 0v3',user:'M19.5 21v-1a5.5 5.5 0 0 0-5.5-5.5h-4A5.5 5.5 0 0 0 4.5 20v1M16.2 7a4.2 4.2 0 1 1-8.4 0a4.2 4.2 0 1 1 8.4 0Z',search:'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0ZM16 16l5.5 5.5',menu:'M3 6h18M3 12h18M3 18h18',grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',compare:'M3 5.5h6.5v13H3Zm11.5-3H21v19h-6.5Z',sort:'M4 7h9m4 0h3m-16 10h3m4 0h9M17 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM11 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z',x:'M5 5l14 14M5 19 19 5',tick:'M4 12l5 5L20 6',down:'M6 9l6 6 6-6',plus:'M4 12h16M12 4v16',trash:'M3 6h18M5.5 6l1 15h11l1-15M9 6V3h6v3m-5 5v6m4-6v6',card:'M3 5h18v14H3zM3 10h18M7 15h3',qr:'M3 3h7v7H3Zm11 0h7v7h-7zM3 14h7v7H3Zm11 0v3h3v4m4-7v3m0 4v.1',receipt:'M5 3l2 1.5L9 3l3 1.5L15 3l2 1.5L19 3v18l-3-1.5-4 1.5-4-1.5L5 21V3Zm4 6h6m-6 5h4'};
@@ -767,7 +786,7 @@ function logo(b){
 }
 // A product shows its own picture, the Claude mark, or the shop's paw.
 const paw='<svg aria-hidden="true" class="mark" viewBox="0 0 64 64"><g fill="#e4774a"><path d="M32 31c-9.5 0-17.5 7.4-17.5 15.6 0 6.2 4.9 9.9 10.6 9.9 3 0 4.9-1.6 6.9-1.6s3.9 1.6 6.9 1.6c5.7 0 10.6-3.7 10.6-9.9C49.5 38.4 41.5 31 32 31Z"/><ellipse cx="11.5" cy="29.5" rx="5.6" ry="7.4" transform="rotate(-24 11.5 29.5)"/><ellipse cx="23.8" cy="16" rx="6.2" ry="8.4" transform="rotate(-8 23.8 16)"/><ellipse cx="40.2" cy="16" rx="6.2" ry="8.4" transform="rotate(8 40.2 16)"/><ellipse cx="52.5" cy="29.5" rx="5.6" ry="7.4" transform="rotate(24 52.5 29.5)"/></g></svg>';
-const mark=p=>p?.image?\`<img class="mark pic" src="\${esc(p.image)}" alt="">\`:p?.brand==='claude'?logo():paw;
+const mark=p=>p?.image?\`<img class="mark pic" src="\${esc(p.image)}" alt="">\`:p?.brand==='claude'?logo():p?.brand==='chatgpt'?'<svg aria-hidden="true" class="mark gpt-mark" viewBox="0 0 48 48"><rect x="1" y="1" width="46" height="46" rx="14" fill="#176a57"/><path d="M12 18a5 5 0 0 1 5-5h14a5 5 0 0 1 5 5v9a5 5 0 0 1-5 5h-8l-7 5v-5a5 5 0 0 1-4-5Z" fill="none" stroke="#fff9ee" stroke-width="2.2" stroke-linejoin="round"/><path d="M18 20h12m-12 5h7" stroke="#fff9ee" stroke-width="2.1" stroke-linecap="round"/></svg>':p?.brand?.startsWith('pay-')?'<span class="mark service-pay '+(p.brand==='pay-chatgpt'?'gpt-pay':'')+'">'+ic('card')+'</span>':paw;
 const term=p=>p.period==='once'?'Разовая покупка':'1 месяц';
 const waves=b=>\`<svg class="waves" viewBox="0 0 240 127" fill="none" stroke="currentColor" stroke-width=".92" aria-hidden="true">\${Array.from({length:25},(_,i)=>\`<path d="\${b==='cp'||b==='ts'?\`M\${10+i*5} -4Q\${13+i*5} \${48+i} \${95+i*2} \${40-i*.8}T250 \${124-i*4}\`:b==='cm'||b==='tp'?\`M\${18+i*6} -4C\${72+i*3} \${87-i*.9} \${163+i*1.6} \${0-i*2.8} 250 \${121-i*3.1}\`:\`M\${40+i*3} -5C\${114+i*5.2} \${87-i*2} \${120+i*4} \${-42+i*.75} 253 \${111-i*4.4}\`}"/>\`).join('')}</svg>\`;
 const d=$('#modal'), box=$('#panel'), show=(v,c)=>c==='RUB'?v.toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽':(c==='EUR'?'€':'$')+v.toLocaleString('ru-RU',{minimumFractionDigits:v%1?2:0,maximumFractionDigits:2}), cur=()=>chosen&&fx.rates[chosen]?chosen:fx.currency, unit=(n,c=cur())=>{const cents=Math.round(n*100);return (c==='RUB'?Math.round(cents*fx.rates.RUB/100)*100:c==='EUR'?Math.round(cents*fx.rates.EUR):cents)/100}, fmt=(n,q=1)=>show(Math.round(unit(n)*100)*q/100,cur()), shownSum=arr=>arr.reduce((s,j)=>s+Math.round(unit(get(j.id).price)*100)*j.qty,0)/100, esc=s=>String(s).replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c])), get=id=>plans.find(p=>p.id===id), sum=arr=>arr.reduce((s,j)=>s+Math.round(get(j.id).price*100)*j.qty,0)/100;
@@ -778,7 +797,7 @@ let cart=[];
 const textsort=['По умолчанию','Сначала дешевле','Сначала дороже'];
 async function api(url,data){const res=await fetch('/api/'+url,{method:data?(url==='favorites'?'PUT':'POST'):'GET',headers:data?{'Content-Type':'application/json'}:{},body:data?JSON.stringify(data):undefined,cache:'no-store'});if(res.status===401){location.replace('/login?next=shop');throw Error('Войдите в Murr ещё раз.')} let info;try{info=await res.json()}catch{throw Error('Не удалось загрузить данные. Обновите страницу.')}if(!res.ok)throw Object.assign(Error(info.error||'Повторите попытку.'),{status:res.status});
  const prev=JSON.stringify([plans,sections,fx.rates,cur()]);me=info;if(info.fx)fx=info.fx;sections=info.sections||[];
- if(info.plans){plans=info.plans.filter(p=>p.available!==false);cart=cart.filter(it=>get(it.id)).map(it=>({id:it.id,qty:Math.min(get(it.id).max,Math.max(get(it.id).min,it.qty))}));if(prev!==JSON.stringify([plans,sections,fx.rates,cur()]))catalog()}
+ if(info.plans){plans=info.plans.filter(p=>p.available!==false);cart=cart.filter(it=>get(it.id)&&!get(it.id).inquiry).map(it=>({id:it.id,qty:Math.min(get(it.id).max,Math.max(get(it.id).min,it.qty))}));if(prev!==JSON.stringify([plans,sections,fx.rates,cur()]))catalog()}
  currencies();helpBadge(info.unread||0);mailBadge(info.inbox||0);
  $('#manage').hidden=!info.admin;$('#ownerout').hidden=!info.admin;return info}
 async function ask(url,data){const res=await fetch('/api/'+url,{method:data?'POST':'GET',headers:data?{'Content-Type':'application/json'}:{},body:data?JSON.stringify(data):undefined,cache:'no-store'});let info;try{info=await res.json()}catch{throw Error('Не удалось загрузить данные. Обновите страницу.')}if(!res.ok)throw Object.assign(Error(info.error||'Повторите попытку.'),{status:res.status});return info}
@@ -793,8 +812,8 @@ function state(){
 }
 const param=(key,id)=>\`data-a="\${key}" data-id="\${esc(id)}"\`;
 function like(id){const active=me?.favorites.includes(id)||false;return \`<button class="round like" \${param('like',id)} aria-pressed="\${active}" aria-label="\${active?'Убрать из избранного':'В избранное'} · \${esc(get(id).name)}">\${ic('heart')}</button>\`}
-function ad(p,small=false){const inside=cart.some(it=>it.id===p.id);return \`<button class="btn \${inside?'incart ':''}\${small?'':'dark full'}" \${param('add',p.id)} aria-label="\${inside?'В корзине':'В корзину'} · \${esc(p.name)}">\${inside?ic('tick'):small?'':ic('bag')}\${inside?'В корзине':'В корзину'}</button>\`}
-const price=p=>\`<div class="price">\${fmt(p.price)}<small>\${p.period==='once'?(p.max>1?'за штуку':''):p.max>1?'за место':'/ мес.'}</small></div>\`;
+function ad(p,small=false){if(p.inquiry)return \`<button class="btn \${small?'':'dark full'}" \${param('quote',p.id)} aria-label="Уточнить цену · \${esc(p.name)}">Уточнить цену</button>\`;const inside=cart.some(it=>it.id===p.id);return \`<button class="btn \${inside?'incart ':''}\${small?'':'dark full'}" \${param('add',p.id)} aria-label="\${inside?'В корзине':'В корзину'} · \${esc(p.name)}">\${inside?ic('tick'):small?'':ic('bag')}\${inside?'В корзине':'В корзину'}</button>\`}
+const price=p=>p.inquiry?'<div class="price by-request">По запросу</div>':\`<div class="price">\${fmt(p.price)}<small>\${p.period==='once'?(p.max>1?'за штуку':''):p.max>1?'за место':'/ мес.'}</small></div>\`;
 const details=p=>\`\${p.features.length?\`<ul class="features">\${p.features.map(x=>\`<li>\${ic('tick')}\${esc(x)}</li>\`).join('')}</ul>\`:''}\`;
 const empty=(icon,title,sub,button='К каталогу',action='back')=>\`<section class="empty">\${ic(icon)}<h3>\${title}</h3><span>\${sub}</span><button class="btn outline" data-a="\${action}">\${button}</button></section>\`;
 function catalog(){
@@ -802,10 +821,10 @@ function catalog(){
  const shown=sections.filter(c=>plans.some(p=>p.section===c.id));
  if(branch!=='all'&&!shown.some(c=>c.id===branch))branch='all';
  $('.filters').innerHTML=shown.length?[{id:'all',name:'Все'},...shown].map(c=>\`<button \${param('filter',c.id)} class="\${c.id===branch?'active':''}" aria-pressed="\${c.id===branch}">\${esc(c.name)}</button>\`).join(''):'';
- $('#catalog h2').textContent=plans.length&&plans.every(p=>p.brand==='claude')?'Тарифы Claude':'Каталог';
- let data=plans.filter(p=>(branch==='all'||p.section===branch)&&[p.name,p.note,p.body,companies[p.brand]?.label||'',companies[p.brand]?.vendor||'',...p.features].join(' ').toLowerCase().includes(q));
- if(sort)data.sort((a,b)=>(a.price-b.price)*(sort===1?1:-1));
- $('#cards').innerHTML=data.slice(0,expanded||q?99:6).map((p,i)=>\`<article class="card \${esc(p.id)}" style="--delay:\${Math.min(.24,i*.05)}s">\${p.image?\`<img class="cover" src="\${esc(p.image)}" alt="\${esc(p.name)}" loading="lazy">\`:waves(p.id)+mark(p)}\${like(p.id)}<h3><button \${param('detail',p.id)}>\${esc(p.name)}</button></h3><p>\${esc(p.note)}</p><div class="foot">\${price(p)}\${ad(p,true)}</div></article>\`).join('')||empty('search','Ничего не нашлось','Попробуйте другое название или снимите фильтры.','Сбросить фильтры','reset');
+ $('#catalog h2').textContent=plans.length&&plans.every(p=>p.brand==='claude')?'Тарифы Claude':plans.some(p=>p.inquiry)?'Подписки и оплата':'Каталог';
+ let data=plans.filter(p=>(branch==='all'||p.section===branch)&&[p.name,p.note,p.body,companies[p.brand]?.label||'',companies[p.brand]?.vendor||'',p.brand?.includes('chatgpt')?'чатгпт чат гпт gpt'+(p.brand==='pay-chatgpt'?' оплата гпт':''):p.brand?.includes('claude')?'клод клауд':'',...p.features].join(' ').toLowerCase().includes(q));
+ if(sort)data.sort((a,b)=>a.inquiry||b.inquiry?Number(!!a.inquiry)-Number(!!b.inquiry):(a.price-b.price)*(sort===1?1:-1));
+ $('#cards').innerHTML=data.slice(0,expanded||q?99:6).map((p,i)=>\`<article class="card \${esc(p.id)}" style="--delay:\${Math.min(.24,i*.05)}s">\${p.image?\`<img class="cover" src="\${esc(p.image)}" alt="\${esc(p.name)}" loading="lazy">\`:waves(p.id)+mark(p)}\${like(p.id)}<h3><button \${param('detail',p.id)}>\${esc(p.name)}</button></h3><p>\${esc(p.note)}</p>\${protection(p)}<div class="foot">\${price(p)}\${ad(p,true)}</div></article>\`).join('')||empty('search','Ничего не нашлось','Попробуйте другое название или снимите фильтры.','Сбросить фильтры','reset');
  if(!plans.length)$('#cards').innerHTML=empty('bag','В каталоге пока пусто','Загляните позже.','Обновить','reload');
  $('[data-a="compare"]').hidden=plans.length<2;
  $('.extra').hidden=data.length<=6||!!q;
@@ -825,7 +844,7 @@ function panel(which,title,html,size=''){
 function detail(id){
  const p=get(id);if(!p){if(d.open)d.close();return notify('Этот товар больше недоступен')}
  itemId=id;const maker=companies[p.brand];
- panel('detail',esc(p.name),\`\${p.image?\`<img class="cover big" src="\${esc(p.image)}" alt="">\`:''}<div class="pair">\${p.image?'<span></span>':mark(p)}\${like(p.id)}</div>\${p.note?\`<p class="text">\${esc(p.note)}</p>\`:''}<div class="pair pricebox">\${price(p)}<small>\${p.period==='once'?'Разовая покупка':p.max>1?'В месяц'+(p.min>1?', от '+p.min+' мест':', за место'):'Один месяц'}</small></div>\${p.body?\`<p class="text long">\${esc(p.body)}</p>\`:''}\${details(p)}\${p.auto?\`<p class="note">\${me?.orders.some(o=>o.status==='issued'&&o.items.some(i=>i.auto&&i.id===p.id))?'Вы уже купили этот товар. Он лежит в кабинете, в разделе «Заказы».':'Откроется в кабинете сразу после оплаты, ждать оператора не нужно.'}</p>\`:''}\${ad(p)}\${maker?link(maker.site,'Тарифы на сайте '+maker.label,'btn outline full'):''}<button class="btn full" \${plans.length<2?'hidden':''} \${param('vs',p.id)}>\${ic('compare')}Сравнить с другим</button><p class="hint">Заказ оплачивается с баланса аккаунта Murr.\${maker?' Цена на сайте '+maker.vendor+' может отличаться.':''}</p>\`)
+ panel('detail',esc(p.name),\`\${p.image?\`<img class="cover big" src="\${esc(p.image)}" alt="">\`:''}<div class="pair">\${p.image?'<span></span>':mark(p)}\${like(p.id)}</div>\${p.note?\`<p class="text">\${esc(p.note)}</p>\`:''}\${protection(p,true)}<div class="pair pricebox">\${price(p)}<small>\${p.inquiry?'В чате Murr':p.period==='once'?'Разовая покупка':p.max>1?'В месяц'+(p.min>1?', от '+p.min+' мест':', за место'):'Один месяц'}</small></div>\${p.body?\`<p class="text long">\${esc(p.body)}</p>\`:''}\${details(p)}\${p.auto?\`<p class="note">\${me?.orders.some(o=>o.status==='issued'&&o.items.some(i=>i.auto&&i.id===p.id))?'Вы уже купили этот товар. Он лежит в кабинете, в разделе «Заказы».':'Откроется в кабинете сразу после оплаты, ждать оператора не нужно.'}</p>\`:''}\${ad(p)}\${maker?link(maker.site,'Тарифы на сайте '+maker.label,'btn outline full'):''}<button class="btn full" \${plans.length<2?'hidden':''} \${param('vs',p.id)}>\${ic('compare')}Сравнить с другим</button><p class="hint">\${p.inquiry?'Откроется чат с готовым вопросом. Вы сами решаете, отправлять ли его. Деньги не спишутся.':'Заказ оплачивается с баланса аккаунта Murr.'}\${maker?' Цена на сайте '+maker.vendor+' может отличаться.':''}</p>\`)
 }
 function comparison(){
  if(plans.length<2)return notify('Для сравнения нужны два товара.');
@@ -857,7 +876,7 @@ function checkout(){
 // Renewal: the same plans at today's prices, paid from the balance and linked to the order they continue.
 function renew(id){
  const o=me.orders.find(x=>x.id===id);if(!o)return;
- const items=o.items.filter(it=>get(it.id)?.period==='month').map(it=>({id:it.id,qty:Math.min(get(it.id).max,Math.max(get(it.id).min,it.qty))}));
+ const items=o.items.filter(it=>get(it.id)?.period==='month'&&!get(it.id).inquiry).map(it=>({id:it.id,qty:Math.min(get(it.id).max,Math.max(get(it.id).min,it.qty))}));
  if(!items.length)return notify('Этот товар больше недоступен.');
  const total=sum(items),enough=cents(me.balance)>=cents(total);
  extend={id,items};pending='';
@@ -885,7 +904,7 @@ function account(view='user'){
  if(!me)return noauth();
  const acc=me.account,who=acc?acc.name||acc.login:me.admin?'Администратор':'Гость';
  const tab=\`\${me.admin?'<a class="btn outline manage-link" href="/admin">'+ic('manage')+'Управление магазином</a>':''}<div class="row" style="padding-top:2px">\${ic('user')}<div class="sp" data-private><b>\${esc(who)}</b><small>\${acc?'Логин '+esc(acc.login):me.admin?'Владелец магазина':'Без аккаунта'}</small></div>\${acc?\`<button class="wallet" data-a="profile" aria-label="Баланс">\${usdt(me.balance)}</button>\`:''}</div><div class="tabs"><button class="\${view==='user'?'active':''}" data-a="user">Заказы · \${me.orders.length}</button>\${acc?\`<button class="\${view==='messages'?'active':''}" data-a="messages">Сообщения\${me.inbox?' · '+me.inbox:''}</button>\`:''}<button class="\${view==='saved'?'active':''}" data-a="saved">Избранное · \${me.favorites.filter(get).length}</button><button class="\${view==='profile'?'active':''}" data-a="profile">Профиль</button></div>\`;
- const entries=view==='messages'?letters():view==='profile'?profile():view==='saved'?me.favorites.map(id=>get(id)).filter(Boolean).map(p=>\`<div class="row">\${mark(p)}<button class="sp" style="text-align:left" \${param('detail',p.id)}><b>\${esc(p.name)}</b><small>\${fmt(p.price)}\${p.period==='once'?'':' в месяц'}</small></button>\${like(p.id)}</div>\`).join('')||empty('heart','Список пока пуст','Сохраняйте товары сердечком на карточке.'):(!acc&&!me.admin&&me.orders.length?\`<div class="note">Заказы привязаны к этому браузеру. <button class="plainlink" data-a="profile">Создайте аккаунт</button>, чтобы видеть их с любого устройства.</div>\`:'')+(acc&&me.orders.length&&!me.reach.telegram&&me.reach.bot?\`<a class="btn outline full tglink" target="_blank" rel="noopener">\${ic('chat')}Следить за заказом в Telegram</a>\`:'')+me.orders.map(o=>\`<article class="order"><div class="pair"><b>№ \${num(o)}</b><span class="pill \${o.status}">\${statusName[o.status]}</span></div><small>\${new Date(o.created).toLocaleDateString('ru-RU')}\${o.paid?' · Оплачено с баланса':''}\${o.renews?' · Продление':''}</small>\${o.items.map(it=>\`<div class="row">\${mark(get(it.id))}<div class="sp">\${esc(it.name)}\${it.qty>1?' × '+it.qty:''}</div><b>\${paid(o,it)}</b></div>\${goods(it)}\`).join('')}\${o.items[0].auto?'':steps(o)}\${o.message&&o.message!=='Файлы и материалы лежат в этом заказе.'?\`<div class="delivery"><strong>Сообщение магазина</strong><p data-private>\${esc(o.message)}</p></div>\`:''}<div class="pair"><b>\${show(o.shown??o.total,o.currency||'USD')}</b><span class="order-actions"><button class="btn outline" \${param('receipt',o.id)}>Чек</button>\${(o.status==='new'||o.status==='working')?\`<button class="btn outline" \${param('cancel',o.id)}>Отменить</button>\`:!o.items[0].auto&&o.items.some(z=>get(z.id))?(o.status==='issued'&&me.account&&o.items.some(z=>get(z.id)?.period==='month')?\`<button class="btn outline" \${param('renew',o.id)}>Продлить</button>\`:\`<button class="btn outline" \${param('repeat',o.id)}>В корзину</button>\`):''}</span></div></article>\`).join('')||empty('receipt','Заказов пока нет','Здесь появятся ваши заказы.');
+ const entries=view==='messages'?letters():view==='profile'?profile():view==='saved'?me.favorites.map(id=>get(id)).filter(Boolean).map(p=>\`<div class="row">\${mark(p)}<button class="sp" style="text-align:left" \${param('detail',p.id)}><b>\${esc(p.name)}</b><small>\${p.inquiry?'По запросу':fmt(p.price)+(p.period==='once'?'':' в месяц')}</small></button>\${like(p.id)}</div>\`).join('')||empty('heart','Список пока пуст','Сохраняйте товары сердечком на карточке.'):(!acc&&!me.admin&&me.orders.length?\`<div class="note">Заказы привязаны к этому браузеру. <button class="plainlink" data-a="profile">Создайте аккаунт</button>, чтобы видеть их с любого устройства.</div>\`:'')+(acc&&me.orders.length&&!me.reach.telegram&&me.reach.bot?\`<a class="btn outline full tglink" target="_blank" rel="noopener">\${ic('chat')}Следить за заказом в Telegram</a>\`:'')+me.orders.map(o=>\`<article class="order"><div class="pair"><b>№ \${num(o)}</b><span class="pill \${o.status}">\${statusName[o.status]}</span></div><small>\${new Date(o.created).toLocaleDateString('ru-RU')}\${o.paid?' · Оплачено с баланса':''}\${o.renews?' · Продление':''}</small>\${o.items.map(it=>\`<div class="row">\${mark(get(it.id))}<div class="sp">\${esc(it.name)}\${it.qty>1?' × '+it.qty:''}</div><b>\${paid(o,it)}</b></div>\${goods(it)}\`).join('')}\${o.items[0].auto?'':steps(o)}\${o.message&&o.message!=='Файлы и материалы лежат в этом заказе.'?\`<div class="delivery"><strong>Сообщение магазина</strong><p data-private>\${esc(o.message)}</p></div>\`:''}<div class="pair"><b>\${show(o.shown??o.total,o.currency||'USD')}</b><span class="order-actions"><button class="btn outline" \${param('receipt',o.id)}>Чек</button>\${(o.status==='new'||o.status==='working')?\`<button class="btn outline" \${param('cancel',o.id)}>Отменить</button>\`:!o.items[0].auto&&o.items.some(z=>get(z.id))?(o.status==='issued'&&me.account&&o.items.some(z=>get(z.id)?.period==='month')?\`<button class="btn outline" \${param('renew',o.id)}>Продлить</button>\`:\`<button class="btn outline" \${param('repeat',o.id)}>В корзину</button>\`):''}</span></div></article>\`).join('')||empty('receipt','Заказов пока нет','Здесь появятся ваши заказы.');
  panel(view,'Личный кабинет',tab+entries,'side');fillTelegram();
  if(view==='profile'&&!acc&&!me.admin)track('auth')
 }
@@ -1001,7 +1020,7 @@ function follow(){
  const [hash,productId,...rest]=part.split('/');
  if(hash==='plan'&&!rest.length&&productId&&me){
    history.replaceState(null,'',location.pathname+location.search);
-   const p=plans.find(p=>p.id===productId&&p.period==='month'&&p.brand==='claude');
+   const p=plans.find(p=>p.id===productId&&p.available!==false);
    if(!p)return notify('Этот тариф сейчас недоступен.');
    detail(p.id);if(d.open&&mode==='detail')track('product',p.id);return;
  }
@@ -1080,7 +1099,17 @@ async function run(btn){
   const fav=me.favorites.includes(id);if(!fav)burst(btn);
   try{await api('favorites',{favorites:fav?me.favorites.filter(k=>k!==id):[...me.favorites,id]});refresh();if(d.open&&mode==='saved')account('saved');else if(d.open&&mode==='detail')detail(itemId);else notify(fav?'Удалено из избранного':'Сохранено в избранном')}finally{fbusy=false}break
  }
- case 'add':await initial;if(!get(id))return notify('Этот товар больше недоступен');if(!cart.some(i=>i.id===id)){cart.push({id,qty:get(id).min});pending='';track('cart',id)}animateBag();refresh();bag();break;
+ case 'quote':{
+   const p=get(id);if(!p?.inquiry)return notify('Обновите каталог, условия изменились.');
+   await support();
+   if(mode==='support'){
+     const field=$('#chatbox');
+     if(!field.value)field.value='Здравствуйте! Сколько стоит «'+p.name+'» и что нужно для оформления?';
+     field.focus();
+   }
+   break
+ }
+ case 'add':await initial;if(get(id)?.inquiry)return detail(id);if(!get(id))return notify('Этот товар больше недоступен');if(!cart.some(i=>i.id===id)){cart.push({id,qty:get(id).min});pending='';track('cart',id)}animateBag();refresh();bag();break;
  case 'cart':await initial;bag();break;
  case 'remove':cart=cart.filter(it=>it.id!==id);change();break;
  case 'plus':case 'minus':{let it=cart.find(x=>x.id===id);it.qty=Math.min(get(id).max,Math.max(get(id).min,it.qty+(a==='plus'?1:-1)));change();break}
@@ -1163,7 +1192,7 @@ if(matchMedia('(pointer:fine) and (prefers-reduced-motion:no-preference)').match
  },{passive:true});
  scene.addEventListener('click',()=>{$('.paw').animate([{transform:'rotate(0)'},{transform:'rotate(12deg)'},{transform:'rotate(0)'}],{duration:480});$('.spark>g').animate([{transform:'rotate(0)'},{transform:'rotate(200deg)'}],{duration:760,easing:'ease-out'})})
 }
-async function loadMe(){await api('me');try{let stored=JSON.parse(sessionStorage.getItem(storageKey())||'[]');if(Array.isArray(stored))cart=stored.filter(j=>{const p=get(j?.id);return p&&Number.isInteger(j.qty)&&j.qty>=p.min&&j.qty<=p.max}).map(j=>({id:j.id,qty:j.qty}))}catch{}refresh()}
+async function loadMe(){await api('me');try{let stored=JSON.parse(sessionStorage.getItem(storageKey())||'[]');if(Array.isArray(stored))cart=stored.filter(j=>{const p=get(j?.id);return p&&!p.inquiry&&Number.isInteger(j.qty)&&j.qty>=p.min&&j.qty<=p.max}).map(j=>({id:j.id,qty:j.qty}))}catch{}refresh()}
 $('#cards').innerHTML='<p class="hint">Загружаем каталог…</p>';
 const initial=loadMe().then(catalog).then(async()=>{track('open');film();await resume();follow();if(!d.open)remind();setTimeout(welcome,2500)}).catch(()=>{me=null;$('#cards').innerHTML=empty('bag','Не удалось загрузить каталог','Проверьте соединение и обновите страницу.','Обновить','reload')});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!working&&me){api('me').then(()=>{linkedUp();refresh();if(d.open&&['user','saved','profile'].includes(mode)&&!['pname','pcontact','pold','pnew','alogin','apass'].includes(document.activeElement?.id))account(mode);else if(d.open&&['cart','checkout'].includes(mode))bag()}).catch(()=>{})}});
@@ -1472,8 +1501,10 @@ const terms=p=>sectionName(p.section)+' · '+(p.period==='once'?'разово':'
 const mover=(kind,id,i,n,name)=>\`<span class="mover">\${button('up','','nudge up',\`type="button" data-kind="\${kind}" data-id="\${escapeHTML(id)}" \${i?'':'disabled'} aria-label="Поднять · \${name}" title="Поднять"\`)}\${button('down','','nudge',\`type="button" data-kind="\${kind}" data-id="\${escapeHTML(id)}" \${i<n-1?'':'disabled'} aria-label="Опустить · \${name}" title="Опустить"\`)}</span>\`;
 function prices(){
  const list=data.plans,parts=data.sections;
+ const inquiries=(data.inquiries||[]).map(p=>\`<div class="sec-row"><div class="p-info">\${thumb(p)}<div><b>\${escapeHTML(p.name)}</b><small>\${escapeHTML(p.note)}</small></div></div><div class="cat-actions"><a class="btn outline" href="/#plan/\${escapeHTML(p.id)}" target="_blank" rel="noopener">На витрине ↗</a>\${button('priceoffer','Указать цену','btn dark',\`data-id="\${escapeHTML(p.id)}"\`)}</div></div>\`).join('');
  root.innerHTML=\`<div class="box"><div class="box-title"><div><h2>Товары</h2><p class="box-sub">Цены в USDT, это единая валюта расчёта. Порядок здесь такой же, как на витрине.</p></div><div class="cat-actions"><a class="btn outline" href="/">Витрина</a>\${button('prodnew','Добавить товар','btn accent')}</div></div>
  <div class="list-plan">\${list.map((p,i)=>{const n=escapeHTML(p.name);return \`<form class="price-row" data-id="\${escapeHTML(p.id)}">\${mover('products',p.id,i,list.length,n)}<div class="p-info">\${thumb(p)}<div><b>\${n}</b><small>\${escapeHTML(terms(p))}</small>\${button('prodedit','Изменить','plainlink edit',\`type="button" data-id="\${escapeHTML(p.id)}" aria-label="Изменить · \${n}"\`)}</div></div><div class="p-actions"><label class="edit-price"><input inputmode="decimal" autocomplete="off" name="price" aria-label="Цена \${n}" value="\${p.price.toFixed(2).replace('.',',')}">USDT</label><label class="switch"><input type="checkbox" name="available" aria-label="Показывать \${n}" \${p.available?'checked':''}><span>\${p.available?'На витрине':'Скрыт'}</span></label><button class="btn dark save" disabled>Сохранить</button></div><div role="alert" class="error" hidden></div></form>\`}).join('')||'<p class="hint cat-empty">Товаров пока нет. Добавьте первый, и он появится на витрине.</p>'}</div></div>
+ \${inquiries?\`<div class="box"><div class="box-title"><div><h2>Цена по запросу</h2><p class="box-sub">Покупатели видят эти карточки на витрине и могут уточнить стоимость в чате. Укажите цену, чтобы включить продажу через корзину.</p></div></div><div class="list-plan">\${inquiries}</div></div>\`:''}
  <div class="box"><div class="box-title"><div><h2>Разделы</h2><p class="box-sub">Кнопки над каталогом на витрине. Раздел без видимых товаров покупателям не показывается.</p></div>\${button('secnew','Добавить раздел','btn dark')}</div>
  <div class="list-plan">\${parts.map((c,i)=>{const n=escapeHTML(c.name),count=list.filter(p=>p.section===c.id).length;return \`<div class="sec-row">\${mover('sections',c.id,i,parts.length,n)}<div class="p-info"><div><b>\${n}</b><small>Товаров: \${count}</small></div></div><div class="cat-actions">\${button('secedit','Переименовать','btn outline',\`data-id="\${escapeHTML(c.id)}"\`)}\${button('secdrop','Удалить','btn outline',\`data-id="\${escapeHTML(c.id)}"\`)}</div></div>\`}).join('')||'<p class="hint cat-empty">Разделов пока нет. Без них витрина показывает все товары подряд.</p>'}</div></div>
  <p class="footnote">Изменения действуют с момента сохранения. В уже оформленных заявках название и цена останутся прежними.</p><div class="box" id="fxbox"></div>\`;
@@ -1484,9 +1515,9 @@ let draft=null;
 const entry=(name,id,v,limit,extra='',attrs='')=>\`<label class="field"><span>\${name}</span><input id="\${id}" maxlength="\${limit}" autocomplete="off" value="\${escapeHTML(v)}" \${attrs}>\${extra?\`<small>\${extra}</small>\`:''}</label>\`;
 const area=(name,id,v,limit,rows,extra='')=>\`<label class="field"><span>\${name}</span><textarea id="\${id}" rows="\${rows}" maxlength="\${limit}">\${escapeHTML(v)}</textarea>\${extra?\`<small>\${extra}</small>\`:''}</label>\`;
 const shot=()=>draft.image?\`<img src="\${escapeHTML(draft.image)}" alt="Картинка товара">\`:'<span>Картинки нет, на витрине будет значок.</span>';
-function editProduct(id){
- const p=id?planBy(id):{name:'',note:'',body:'',features:[],price:0,available:true,section:'',period:'month',min:1,max:1,image:'',auto:false,gift:'',files:[]};if(!p)return;
- draft={id,image:p.image,files:[...p.files]};
+function editProduct(id,offer){
+ const p=id?planBy(id):offer?{...offer,section:'',files:[],gift:''}:{name:'',note:'',body:'',features:[],price:0,available:true,section:'',period:'month',min:1,max:1,image:'',auto:false,gift:'',files:[]};if(!p)return;
+ draft={id,offer:offer?.id,image:p.image,files:[...p.files]};
  pop(id?'Изменить товар':'Новый товар',\`\${entry('Название','pname',p.name,80)}
  <label class="field"><span>Раздел</span>\${pick('psection','Раздел',[['','Без раздела'],...data.sections.map(c=>[c.id,c.name])],p.section)}</label>
  <div class="field"><span>Картинка</span><div class="shot" id="pshot">\${shot()}</div><div class="cat-actions">\${button('picpick','Загрузить картинку','btn outline')}\${button('picdrop','Убрать','btn outline','id="picdrop" '+(p.image?'':'hidden'))}</div><input type="file" id="pfile" accept="image/png,image/jpeg,image/webp" hidden><small>PNG, JPG или WebP. Лучше горизонтальная, 16 на 9: на карточке края обрезаются.</small></div>
@@ -1552,7 +1583,7 @@ async function saveProduct(){
  if(auto&&!draft.files.length&&!$('#pgift').value.trim())wrong('#pgift','Добавьте файл или текст, который получит покупатель.');
  const features=$('#pfeatures').value.split('\\n').map(x=>x.trim()).filter(Boolean);
  if(features.length>12||features.some(x=>x.length>120))wrong('#pfeatures','«Что входит»: до 12 пунктов, каждый до 120 знаков.');
- await ask('admin/product',{...(draft.id?{id:draft.id}:{}),name:$('#pname').value,note:$('#pnote').value,body:$('#pbody').value,features,price,available:$('#pavailable').checked,section:$('#psection').value,period:auto?'once':$('#pperiod').value,min,max,image:draft.image,auto,gift:$('#pgift').value,files:draft.files.map(f=>f.id)});
+ await ask('admin/product',{...(draft.id?{id:draft.id}:{}),...(draft.offer?{offer:draft.offer}:{}),name:$('#pname').value,note:$('#pnote').value,body:$('#pbody').value,features,price,available:$('#pavailable').checked,section:$('#psection').value,period:auto?'once':$('#pperiod').value,min,max,image:draft.image,auto,gift:$('#pgift').value,files:draft.files.map(f=>f.id)});
  await settled(draft.id?'Товар сохранён':'Товар добавлен')
 }
 function editSection(id){
@@ -1812,6 +1843,7 @@ async function run(b){
  switch(op){
  case 'create':createOrder();break;
  case 'prodnew':editProduct();break;
+ case 'priceoffer':{const item=data.inquiries?.find(p=>p.id===id);if(item)editProduct(undefined,item);break}
  case 'prodedit':editProduct(id);break;
  case 'secnew':editSection();break;
  case 'secedit':editSection(id);break;
