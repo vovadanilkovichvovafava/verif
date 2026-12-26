@@ -16,14 +16,14 @@ function publicMetrics(id,storePaths){
   if(!storefront&&!library)return;
   // The store resolves the public plan id, removes the hash and reports a
   // product view only after the actual item has been found and opened.
-  const safeHash=()=>!location.hash||(path==='/prices'&&location.hash==='#compare')||(path==='/'&&/^#plan\/[a-zA-Z0-9_-]{1,64}$/.test(location.hash))||/^#(?:catalog|how|faq|guides|metrics-demo|top)$/.test(location.hash);
+  const safeHash=()=>!location.hash||((path==='/prices'||(storefront&&path.startsWith('/claude/')))&&location.hash==='#compare')||(path==='/'&&/^#plan\/[a-zA-Z0-9_-]{1,64}$/.test(location.hash))||/^#(?:catalog|how|faq|guides|metrics-demo|top)$/.test(location.hash);
   if(!safeHash())return;
   // Never load the library on a link carrying unknown parameters. Even with
   // manual hit(), a tag on the page could otherwise read the raw query string.
   const allowed={
     utm_source:/^(?:x|twitter|threads|telegram|tg|instagram|youtube|vk|tiktok|google|yandex)$/i,
     utm_medium:/^(?:organic_social|organic|social|referral|cpc|email)$/i,
-    utm_campaign:/^(?:murr_20\d{6}_(?:morning|afternoon|evening)|bio|profile)$/i
+    utm_campaign:/^(?:murr_20\d{6}_(?:morning|afternoon|day|evening)|murr_payment_outreach|murr_payment_ai_seller|bio|profile)$/i
   };
   const page=new URL(path,site);
   for(const [name,value] of new URLSearchParams(location.search)){

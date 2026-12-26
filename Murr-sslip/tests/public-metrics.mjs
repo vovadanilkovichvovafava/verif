@@ -75,7 +75,7 @@ assert.deepEqual(v.calls[1],[12345678,'hit','https://murr.ac/?utm_source=x&utm_m
 for(const name of ['cart','checkout','order','password','test@example.org','ping','open','profile'])v.window.murrGoal(name,'secret');
 assert.deepEqual(v.calls.slice(2),['product','cart','checkout','order'].map(name=>[12345678,'reachGoal',name]));
 for(const path of ['/admin','/admin/seo','/api/account','/orders','/profile','/login','/payment/confirm','/checkout',
-  '/#plan/abc/def','/#plan/xxx%40mail','/prices#plan/pro','/claude/max/admin','/en/claude/pro','/claude/pro#compare','/claude/other','/#profile','/#support','/?email=me@mail.com','/?utm_source=email%40example.org','/?utm_source=x&utm_source=yandex',
+  '/#plan/abc/def','/#plan/xxx%40mail','/prices#plan/pro','/claude/max/admin','/en/claude/pro','/claude/pro#private','/claude/other#compare','/claude/other','/support#compare','/prices?utm_campaign=murr_payment_outreach_personal','/#profile','/#support','/?email=me@mail.com','/?utm_source=email%40example.org','/?utm_source=x&utm_source=yandex',
   '/?utm_campaign=qa_murr_123','/?code=123','https://other.invalid/']){
   const other=launch(path,{settings:v.settings});
   assert.equal(other.js.length,0,path);
@@ -95,6 +95,17 @@ for (const path of ['/prices','/support','/payment','/claude/pro','/claude/max',
 }
 const compare=launch('/prices#compare',{settings:v.settings});compare.load();
 assert.equal(compare.calls[1][2],'https://murr.ac/prices');
+for(const slug of ['pro','max','ultra']){
+  const page=launch('/claude/'+slug+'#compare',{settings:v.settings});page.load();
+  assert.equal(page.calls[1][2],'https://murr.ac/claude/'+slug);
+}
+for(const campaign of ['murr_payment_outreach','murr_payment_ai_seller','murr_20261226_day']){
+  const link='/prices?utm_source=telegram&utm_medium=organic_social&utm_campaign='+campaign;
+  const guest=launch(link+'#compare');
+  assert.equal(guest.js.length,0);
+  const opted=launch(link+'#compare',{settings:v.settings});opted.load();
+  assert.equal(opted.calls[1][2],'https://murr.ac'+link);
+}
 // Exercise the actual storefront follow() code, including its hash cleanup,
 // not a synthetic product hit. Consent on /prices must survive the navigation.
 const settings=new Map();
