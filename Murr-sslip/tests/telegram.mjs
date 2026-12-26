@@ -208,6 +208,11 @@ try{
  await owner('/api/admin/telegram',200,{test:true});
  await message('Проверка уведомлений Murr');
  assert.equal(sent.slice(paymentStart,-1).length,3);
+ const probe=await payer('/api/support',200,{body:'ТЕСТ Murr — заявка на оплату Claude, заказ не оформлять'});
+ const probeNotice=await message('🧪 ТЕСТ Murr · заявка на оплату №'+probe.messages.at(-1).id);
+ assert.equal(String(probeNotice.chat_id),team);
+ assert.match(probeNotice.text,/Проверка уведомлений\. Заказ не оформлять\./);
+ assert.equal(probe.assistant,false);
  assert.doesNotMatch(JSON.stringify(sent.slice(paymentStart)),/quote_buyer|PRIVATE_/);
  assert.equal(prompts.length,beforePrompts);
  assert(!output.includes(token));

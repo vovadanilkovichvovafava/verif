@@ -1,3 +1,4 @@
+import {paymentCompare} from './comparison.mjs';
 import {activePlans} from './store-pages.mjs';
 import {storeHeader,storeDialogs} from './store-shell.mjs';
 
@@ -38,8 +39,7 @@ const schema=entry=>'<script type="application/ld+json">'+JSON.stringify({'@cont
 const money=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
 
 // Only direct monthly offers for one account have a product URL.
-async function catalogue(db){
- const publicRows=await activePlans(db);
+function catalogue(publicRows){
  const live=new Map();
  for(const [path,plan] of plans){
   const row=publicRows.find(p=>p.id===plan.id&&p.brand==='claude'&&p.period==='month'&&!p.inquiry&&Number(p.min_qty)===1);
@@ -48,18 +48,19 @@ async function catalogue(db){
  return live;
 }
 export async function liveClaudePaths(db){
- return [...(await catalogue(db)).keys()];
+ return [...catalogue(await activePlans(db)).keys()];
 }
 
 export async function claudePage(path,base,db){
  const plan=plans.get(path);
  if(!plan)return null;
- const live=await catalogue(db),row=live.get(path);
+ const rows=await activePlans(db),live=catalogue(rows),row=live.get(path);
  if(!row)return null;
  const origin=new URL(base).origin,url=origin+path,src='/visual/'+plan.image,image=origin+src;
  const usd=Number(row.price_cents)/100,price=money.format(usd)+' $';
  const title='Купить подписку '+plan.name+' на месяц — цена и оплата | Murr';
  const description='Новый аккаунт с подпиской '+plan.name+' на месяц за '+price+'. '+plan.lead+' Оплата через СБП и условия продления в Murr.';
+ const comparison=paymentCompare(rows,n=>money.format(n)+' $',escape,plan.name);
  const crumbs=[['Главная','/'],['Цены','/prices'],[plan.name,path]];
  const related=[...live.keys()].filter(key=>key!==path).map(key=>'<a href="'+key+'">'+plans.get(key).name+'</a>');
  return `<!doctype html><html lang="ru"><head>
@@ -84,10 +85,11 @@ ${schema({'@type':'Product',name:row.name,sku:row.id,url,image,description:plan.
    <h1>Купить подписку <em>${plan.name}</em></h1>
    <p class="claude-lead">${plan.lead}</p>
    <p class="claude-cost"><strong><span data-usd="${usd}">${price}</span></strong> за месяц на новом аккаунте</p>
-   <div class="claude-actions"><a class="btn accent" href="/#plan/${plan.id}">Выбрать ${plan.name}</a><a href="/prices#compare">Сравнить цены</a></div>
+   <div class="claude-actions"><a class="btn accent" href="/#plan/${plan.id}">Выбрать ${plan.name}</a><a href="${comparison?'#compare':'/prices'}">Сравнить цены</a></div>
   </div>
   <img class="claude-illustration" src="${src}" width="480" height="270" fetchpriority="high" alt="Подписка ${plan.name} в Murr">
  </section>
+ ${comparison?'<div id="compare" data-plan-name="'+plan.name+'">'+comparison+'</div>':''}
  <section class="claude-choice">
   <h2>${plan.heading}</h2>
   <p>${plan.limits}</p>
@@ -122,6 +124,7 @@ export const claudeCSS=`
 .claude-intro>div{min-width:0}
 .claude-page h1{font-size:clamp(2.2rem,4.7vw,3.8rem);letter-spacing:-.05em;margin-bottom:16px}
 .claude-page h1 em{display:block}
+.claude-page #compare{padding-top:28px;margin-bottom:24px}
 .claude-page .claude-lead{font-size:clamp(1.06rem,1.8vw,1.25rem);color:var(--muted);line-height:1.45}
 .claude-illustration{width:100%;height:auto;aspect-ratio:16/9;object-fit:contain;border-radius:20px;display:block;min-width:0}
 .claude-page .claude-cost{display:flex;flex-wrap:wrap;gap:0 10px;align-items:baseline;margin:18px 0;color:var(--muted);font-size:1rem}

@@ -91,10 +91,12 @@ export function createNotifier({DB,token='',chat='',base,site,zone='Europe/Mosco
   }
 
   const where=part=>site+'/admin#'+part;
-  function payment(seq,intent){
+  function payment(seq,intent,test=false){
     const title=paymentTitle(intent);
     if(!title||!messageNumber(seq)||!target?.id.startsWith('-'))return;
-    notify('💳 Заявка на оплату №'+seq+'\n'+title+'\nОплата не подтверждена. Согласуйте сумму с клиентом.\n'+
+    const prefix=test?'🧪 ТЕСТ Murr · заявка на оплату №':'💳 Заявка на оплату №';
+    const note=test?'Проверка уведомлений. Заказ не оформлять.':'Оплата не подтверждена. Согласуйте сумму с клиентом.';
+    notify(prefix+seq+'\n'+title+'\n'+note+'\n'+
       site+'/admin?message='+seq+'#support',undefined,target.id);
   }
   const line=o=>'№ '+short(o.id)+' · '+clip(o.customer,60)+' · '+o.items.map(item=>clip(item.name,60)+' × '+item.qty).join(', ')+' · '+number(o.total)+' USDT';

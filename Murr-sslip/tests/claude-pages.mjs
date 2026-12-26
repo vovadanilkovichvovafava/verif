@@ -66,7 +66,10 @@ try{
   assert.ok(html.includes('src="/visual/'+image+'" width="480" height="270"'));
   assert.ok(html.includes('max-image-preview:large'));
   assert.ok(html.includes('href="/prices" aria-current="page"'));
-  for(const href of ['/prices#compare','/#plan/'+id,'/support','/terms','/payment','/style.css','https://claude.com/pricing',...paths.filter(other=>other!==path)]){
+  assert.ok(html.includes('id="compare" data-plan-name="'+name+'"'));
+  assert.ok(html.includes('<option value="'+name+'" selected>'));
+  assert.equal(html.match(/ selected>/g)?.length,1);
+  for(const href of ['#compare','/#plan/'+id,'/support','/terms','/payment','/style.css','https://claude.com/pricing',...paths.filter(other=>other!==path)]){
    assert.ok(html.includes('href="'+href+'"'),path+' links '+href);
   }
   for(const asset of ['src="/reading.js"','src="/app.js"','id="modal"','id="currency"'])assert.ok(html.includes(asset),asset);

@@ -259,7 +259,7 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
     if(intent){
       const seq=DB.dialect==='postgres'?"SELECT currval(pg_get_serial_sequence('murr_messages','seq')) AS seq":"SELECT last_insert_rowid() AS seq";
       const [,saved]=await run(insert,q(seq));
-      notifier?.payment?.(Number(saved.results[0].seq),intent);
+      notifier?.payment?.(Number(saved.results[0].seq),intent,/^(?:тест|test)\s+murr(?:\s|$)/i.test(message));
       return true;
     }
     // Keep details sent immediately after a payment request in the owner's

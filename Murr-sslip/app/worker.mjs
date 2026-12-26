@@ -886,7 +886,7 @@ let chosenTier='';
 function catalog(){
  if(!storefront){
   const host=$('#compare');
-  if(host&&plans.length)host.innerHTML=comparePrices(chosenTier);
+  if(host&&plans.length)host.innerHTML=comparePrices(chosenTier||host.dataset?.planName);
   // Price-list fallback is USD. Use the same per-item conversion as checkout.
   for(const node of $$('.store-page [data-usd]'))node.textContent=fmt(Number(node.dataset.usd),Number(node.dataset.qty||1));
   return;
