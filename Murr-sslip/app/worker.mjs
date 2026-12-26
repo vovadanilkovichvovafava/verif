@@ -1,3 +1,4 @@
+import {storeHeader,storeDialogs,menuLinks} from './store-shell.mjs';
 import {seoLinks,railStyle} from './seo-nav.mjs';
 import {quoteCalculatorHTML,quoteCalculatorJS,quoteCalculatorCSS} from './quote-calculator.mjs';
 import {offers,offerSections,combineOffers,protection,quoteOnly,productArt,artCSS,tierTable} from './offers.mjs';
@@ -467,17 +468,7 @@ const files = {
   "/":["text/html", `<!doctype html>
 <html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#f8f6f0"><title>Купить подписку Claude (Клод) — тарифы и оплата через СБП | Murr</title><meta name="description" content="Подписки Claude Pro, Max и ChatGPT в Murr. Можно оплатить свой аккаунт через СБП. Бесплатная замена при блокировке действует при регулярной оплате через Murr."><link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192"><link rel="apple-touch-icon" href="/icon-192.png"><link rel="manifest" href="/manifest.webmanifest"><link rel="stylesheet" href="/style.css"></head>
 <body>
-<header><div class="wrap bar">
-<a class="brand" href="#" aria-label="Murr, главная"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 46 44" width="40" height="38" aria-hidden="true"><path fill="#252421" d="M4 23 3 6Q3 2 7 5L16 11Q23 9 30 11L39 4Q43 1 43 7L42 23Q44 41 23 41Q2 41 4 23Z"/><g transform="rotate(-7 23 25)"><ellipse fill="#fff6e2" cx="16" cy="24" rx="5" ry="7"/><ellipse fill="#fff6e2" cx="30" cy="24" rx="5" ry="7"/><ellipse cx="17.4" cy="23" rx="2.4" ry="4.3"/><ellipse cx="31.4" cy="23" rx="2.4" ry="4.3"/><path fill="#e4774a" d="M20 30Q23 28 26 30L23 33Z"/></g><path fill="#d5633e" d="m22 0 1.8 4 4.2 1.4-4.2 1.3L22 11l-1.6-4.3-4.5-1.3L20.4 4Z"/></svg><span>Murr</span></a>
-<nav aria-label="Основная навигация"><a href="/prices">Цены</a><a href="/guides" class="guide-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" width="18" height="18" aria-hidden="true"><path d="M12 6c-3-2-6-2-10-1v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1Zm0 0v14"/></svg>Гайды</a><a href="/payment">Как купить</a><a href="/support">Помощь</a></nav>
-<section class="actions"><a id="manage" hidden href="/admin" title="Управление магазином" aria-label="Админка" class="round"><i data-i="manage"></i></a>
-<label class="cur" hidden><select id="currency" aria-label="Валюта цен"></select></label>
-<button class="round fav-header" data-a="saved" aria-label="Избранное"><i data-i="heart"></i><b id="nfav" hidden></b></button>
-<button class="round cart-header" data-a="cart" aria-label="Корзина"><i data-i="bag"></i><b id="nbag" hidden></b></button>
-<button class="user" data-a="user" aria-label="Личный кабинет"><i data-i="user"></i><span>Кабинет</span><b id="nmail" hidden></b></button>
-<button class="round mobile" data-a="menu" aria-label="Меню"><i data-i="menu"></i></button>
-</section>
-</div></header>
+${storeHeader('/')}
 <main><section class="wrap hero">
 <div class="intro">
 <h1>Купить подписку<br><em>Claude</em></h1>
@@ -574,9 +565,7 @@ ${studyStrip}
 </div></section>
 </main>
 <footer><div class="wrap"><a class="brand" href="#" aria-label="Murr, главная"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 46 44" width="40" height="38" aria-hidden="true"><path fill="#252421" d="M4 23 3 6Q3 2 7 5L16 11Q23 9 30 11L39 4Q43 1 43 7L42 23Q44 41 23 41Q2 41 4 23Z"/><g transform="rotate(-7 23 25)"><ellipse fill="#fff6e2" cx="16" cy="24" rx="5" ry="7"/><ellipse fill="#fff6e2" cx="30" cy="24" rx="5" ry="7"/><ellipse cx="17.4" cy="23" rx="2.4" ry="4.3"/><ellipse cx="31.4" cy="23" rx="2.4" ry="4.3"/><path fill="#e4774a" d="M20 30Q23 28 26 30L23 33Z"/></g><path fill="#d5633e" d="m22 0 1.8 4 4.2 1.4-4.2 1.3L22 11l-1.6-4.3-4.5-1.3L20.4 4Z"/></svg>Murr</a><button data-a="sources">О тарифах</button><button data-a="privacy">Данные и конфиденциальность</button><a class="mail" href="/terms">Пользовательское соглашение</a><a class="mail" href="/privacy">Политика конфиденциальности</a><a class="mail" href="mailto:support@murr.ac">support@murr.ac</a><form id="ownerout" method="post" action="/logout" style="margin:0" hidden><button style="cursor:pointer;font:inherit;font-size:14px;color:#625b50;border:0;background:transparent;padding:6px" type="submit">Выйти</button></form><span>© 2026 Murr</span></div></footer>
-<button id="help" class="help" data-a="support" aria-label="Поддержка" hidden><i data-i="chat"></i><span>Поддержка</span><b id="nhelp" hidden></b></button>
-<div id="hello" class="hello" role="status" hidden></div>
-<dialog id="modal" aria-labelledby="dtitle"><section id="panel"></section></dialog><dialog id="alarm" aria-labelledby="altitle"></dialog><div class="toast" role="status" aria-live="polite"></div><script src="/recorder.js" defer></script><script src="/app.js" defer></script></body></html>`],
+<script src="/recorder.js" defer></script>${storeDialogs}</body></html>`],
   "/style.css":["text/css", `*{box-sizing:border-box}
 :root{--ink:#252420;--accent:#c85533;--paper:#f8f6f0;--line:#dedbd2;--muted:#615f57;--soft:#ece9e1;--serif:'Iowan Old Style','Palatino Linotype','Times New Roman',serif;color:var(--ink);background:var(--paper);font:16px/1.48 -apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif;scroll-behavior:smooth;-webkit-font-smoothing:antialiased}
 body,h1,h2,h3,p{margin:0}body:has(dialog[open]){overflow:hidden}html{scrollbar-gutter:stable}a{color:inherit;text-decoration:none}button,input,select{font:inherit;color:inherit}button{border:none;background:none;cursor:pointer;padding:0;touch-action:manipulation}button:disabled{opacity:.55;cursor:progress}button,a,input,select{outline-offset:4px}button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent)}
@@ -588,8 +577,14 @@ header{border-bottom:1px solid var(--line);position:relative;z-index:3}.bar,nav,
 .bar{height:82px;justify-content:space-between}.brand{gap:9px;font-size:1.9rem;font-weight:650;line-height:1;letter-spacing:-.06em}.brand svg{transition:transform .7s cubic-bezier(.2,.8,.2,1)}.brand:hover svg{transform:rotate(-14deg)}
 nav{gap:clamp(20px,2.4vw,36px);margin-left:2%}
 .bar nav a{white-space:nowrap;display:inline-flex;align-items:center;min-height:44px}
-.bar nav a:after{bottom:7px}
-.bar .guide-link{gap:6px;color:#963d25}
+.bar nav a:after{bottom:6px}
+.bar nav a[aria-current="page"]{color:#953d27}
+.bar nav a[aria-current="page"]:after{transform:scaleX(1)}
+.bar nav{gap:clamp(16px,2.1vw,34px);margin:0}
+.bar .guide-link{gap:6px}
+.bar .user [data-i="user"]{min-width:19px}
+.bar .cur{min-width:82px}
+.bar .cur[hidden]{display:flex!important;visibility:hidden}
 .bar .guide-link svg{color:var(--accent)}
 nav a,footer button{font-size:.96rem;position:relative;font-weight:500;transition:color .2s}nav a:after,footer button:after{content:'';position:absolute;bottom:-4px;left:0;right:0;height:1.5px;background:var(--accent);transform:scaleX(0);transition:transform .24s;transform-origin:left}nav a:hover:after,footer button:hover:after{transform:scaleX(1)}
 i{display:inline-flex;font-style:normal}svg{display:block;flex-shrink:0}.ico{height:21px;width:21px;flex-shrink:0}
@@ -617,6 +612,7 @@ h2{font-size:clamp(2rem,3.2vw,3rem);letter-spacing:-.05em;line-height:1.13}
 .murr-tiers th,.murr-tiers td{text-align:right;border-bottom:1px solid var(--line);padding:10px 0 10px 8px;vertical-align:middle}
 .murr-tiers th:first-child{text-align:left;padding-left:0}.murr-tiers th{font-weight:500;overflow-wrap:anywhere}.murr-tiers td{font-weight:600;white-space:nowrap}
 .murr-tiers thead{font-size:.84rem;color:var(--muted)}
+@media(max-width:690px){dialog .compare-grid:has(.murr-tiers){grid-template-columns:minmax(0,1fr)}}
 @media(max-width:520px){.murr-tiers{font-size:.84rem}.murr-tiers thead{font-size:.76rem}.murr-tiers th,.murr-tiers td{padding-left:4px}}
 .card .replacement{margin-top:auto;margin-bottom:12px;padding:11px 12px}.card:has(.replacement) p{margin-bottom:15px}.card .replacement+.foot{margin-top:0}.card .replacement strong{font-size:.91rem}.card .replacement span{font-size:.825rem}
 .price.by-request,.catalog .price.by-request{font-size:1.02rem;letter-spacing:-.015em;white-space:normal}
@@ -748,7 +744,7 @@ footer .mail{color:var(--ink);font-weight:500;text-decoration:underline;text-und
 @media(min-width:1450px){.hero{min-height:526px}}
 @media(max-width:1180px){.wrap{width:90%}.catalog{column-gap:18px}.filters button{padding:10px 13px}.grid{gap:16px}.card{padding:22px}.foot .btn{padding:10px 14px}.hero{min-height:396px}.bar{height:76px}.ctas{margin-top:24px}.faq{grid-template-columns:34% 1fr}.price{font-size:1.35rem}.price small{font-size:.85rem}}
 @media(max-width:1000px){.hero{grid-template-columns:54% 46%;min-height:362px}h1{font-size:clamp(3.2rem,6.1vw,3.8rem)}.wide{display:none}.ctas .btn{padding:11px 16px;font-size:.94rem}.ctas .compare{padding:11px}.ctas{gap:8px}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.bar nav{gap:20px;margin-left:12px}.catalog{row-gap:18px;grid-template-columns:auto 1fr auto}.card .mark{width:42px;height:42px}.waves{max-width:220px}.intro p{max-width:96%}footer .wrap{gap:20px;flex-wrap:wrap}.filters{grid-area:2/1/3/4;justify-self:start}.catalog #find{grid-row:3}.filters button{padding:9px 17px}.filters button:not(.active){border:1px solid var(--line)}.filters{gap:8px}.faq{grid-template-columns:1fr;gap:14px}.how article{gap:3%}}
-@media(max-width:950px){.bar nav a:not(.guide-link),.fav-header{display:none}.bar nav{margin-left:0}.mobile{display:grid}}
+
 @media(max-width:780px){.bar{height:70px}.brand{font-size:1.62rem;gap:7px}.brand svg{width:32px}.actions{gap:2px}.user{margin:0 2px;padding:0 14px;height:39px}.ctas .btn{font-size:.9rem}.ctas .compare{padding:10px}.hero{grid-template-columns:56% 44%}.scene .etch{width:111%;transform:translateX(-1%)}h1{font-size:5.95vw}.hero{min-height:334px}.intro p{font-size:1rem}.hero .ctas{margin-top:20px;gap:3px}.how article{grid-template-columns:1fr;gap:25px;margin-top:24px}.how h3{margin:4px 0}.how article>div{display:grid;grid-template-columns:40px 1fr;gap:2px}.how article i{grid-row:span 2;align-self:start;margin-top:4px}.how article p{grid-column:2}.faq,.how{padding:36px 0 42px}.card .foot{flex-wrap:wrap}.catalog{padding:28px 0 40px}.card{padding:18px}}
 @media(max-width:670px){html{scrollbar-gutter:auto}.hero{display:flex;flex-direction:column;text-align:center;gap:10px;padding:42px 0 16px}.intro{width:100%}h1{font-size:clamp(2rem,10.8vw,4.1rem);letter-spacing:-.052em;line-height:1.01;margin-bottom:16px}.intro p{max-width:340px;margin:auto;font-size:1rem;line-height:1.44}.ctas{justify-content:center}.hero .ctas{gap:8px;margin-top:22px}.ctas .btn{gap:7px;min-height:45px;padding:10px 14px}.scene{width:min(95%,370px);margin:2px auto 0}.scene .etch{width:100%;transform:none}.grid{grid-template-columns:1fr;gap:14px}.card{padding:21px 22px}.card h3{margin-top:16px}.card p{margin-bottom:20px}.card .foot{padding-top:15px}.card .foot .btn{padding:10px 18px}.filters{gap:5px;width:100%;justify-content:space-between}.filters button{font-size:.89rem;padding:9px 0;flex:1 1 auto}.catalog{gap:18px 0}.catalog h2{font-size:clamp(1.54rem,6.8vw,2rem)}.tools{gap:6px}.tools button.round{width:36px;min-width:36px}.tools .ico{width:18px}.how,.faq{font-size:1rem}.faq summary{font-size:1rem}.faq h2,.how h2{font-size:1.88rem}.panel-body{padding:0 18px 24px}.panel-top{padding:18px}.panel-top h2{font-size:1.72rem}.panel-top .round{min-width:36px;width:36px}.compare-grid{column-gap:8px}.compare-grid section{padding:12px 8px}.compare-grid .features{font-size:.92rem;overflow-wrap:anywhere}.compare-grid .features li{gap:5px}.compare-grid .features .ico{display:none}.compare-grid .price small{display:block;margin-left:0}.compare-grid .selectBox select{font-size:.92rem}.compare-grid .mark{width:34px;height:34px}.panel-body .row{gap:10px}.compare-grid .btn{font-size:.9rem}dialog.side{border-radius:0}footer .wrap{flex-direction:column;align-items:flex-start;gap:15px}footer .brand{margin:0}.row{flex-wrap:wrap}.row .sp{min-width:86px}.row .round{width:35px;min-width:35px}}
 @media(max-width:375px){.user span{display:none}.user{width:38px;justify-content:center;padding:0}.hero .ctas{gap:4px}.ctas .btn{font-size:.87rem;padding:10px 12px}.ctas .btn .ico{width:16px}.compare .ico{display:none}.hero{padding-top:32px}.hero .intro p{font-size:.94rem}.card{padding:18px}.filters button{font-size:.83rem}.catalog h2{font-size:1.42rem}}
@@ -759,7 +755,7 @@ footer .mail{color:var(--ink);font-weight:500;text-decoration:underline;text-und
 .manage-link{margin-bottom:20px}.delivery{padding:14px 15px;background:#edf1e9;color:#305142;border-radius:14px;margin:12px 0;font-size:.95rem;overflow-wrap:anywhere;white-space:pre-wrap}.delivery p{margin:4px 0}.pill.issued{background:#e2eee2;color:#306447}.pill.working{background:#e8eaf8;color:#47527a}.pill.new{background:#fbe2d2;color:#994022}
 .filters{gap:4px}.filters button{padding-inline:13px;font-size:.94rem}
 @media(min-width:1001px) and (max-width:1070px){nav{gap:19px;margin-left:12px}.bar .actions{gap:0}.user{margin-left:5px}}
-@media(max-width:870px){.actions .fav-header{display:none}.bar nav{gap:16px;margin-left:0}}
+
 @media(max-width:430px){.user{padding:0 10px}.actions .round{min-width:36px;width:36px}.filters button{padding-inline:6px;font-size:.875rem}}
 @media(max-width:375px){.filters button{font-size:.84rem}.brand{gap:4px}.actions .round{min-width:34px;width:34px}.bar .actions{gap:0}.actions .user{padding:0}.manage-link{font-size:.92rem}}
 @media(max-width:550px){
@@ -770,7 +766,23 @@ footer .mail{color:var(--ink);font-weight:500;text-decoration:underline;text-und
  .bar .guide-link svg{display:none}
  .bar .cur{margin-right:0}
 }
-@media(max-width:430px){.bar:has(#manage:not([hidden])) .brand span{display:none}}
+@media(min-width:1001px) and (max-width:1130px){
+ .bar nav{gap:16px}.bar nav a{font-size:.92rem}.bar .actions{gap:0}.bar .user{padding:0 15px;margin-left:5px}
+}
+@media(max-width:1000px){
+ .wrap.bar{height:auto;flex-wrap:wrap;padding-top:12px}
+ .bar nav{order:3;flex:0 0 100%;min-width:0;gap:clamp(10px,4vw,36px);margin:3px 0 0;justify-content:center}
+ .bar nav a{font-size:.93rem;min-height:44px}.bar nav a:after{bottom:0}
+ .bar .mobile{display:grid}
+}
+@media(max-width:550px){
+ .bar nav{justify-content:space-between;gap:5px}
+ .bar nav a{font-size:clamp(.75rem,3.55vw,.93rem)}
+ .bar .actions{gap:0}.bar .cur{min-width:74px}.bar .cur select{font-size:.86rem}
+ .bar:has(#manage:not([hidden])) .brand span{display:none}
+}
+@media(max-width:395px){.bar .actions .fav-header{display:none}.bar .actions .round{min-width:34px;width:34px}}
+@media(max-width:345px){.bar nav a{font-size:.72rem}}
 @media(max-width:365px){.bar .brand span{display:none}}
 
 `],
@@ -811,12 +823,15 @@ let fx={currency:'USD',rates:{USD:1}},chosen='',chat={messages:[],unread:0},mail
 try{chosen=localStorage.getItem('murr-currency')||''}catch{}
 let me=null,branch='all',sort=0,expanded=false,mode='',itemId='',duo=[],pay='sbp',working=false,pending='',fbusy=false,toastTimer,ref=null;
 let cart=[];
+const storefront=!!$('#cards');
 const textsort=['По умолчанию','Сначала дешевле','Сначала дороже'];
 async function api(url,data){const res=await fetch('/api/'+url,{method:data?(url==='favorites'?'PUT':'POST'):'GET',headers:data?{'Content-Type':'application/json'}:{},body:data?JSON.stringify(data):undefined,cache:'no-store'});if(res.status===401){location.replace('/login?next=shop');throw Error('Войдите в Murr ещё раз.')} let info;try{info=await res.json()}catch{throw Error('Не удалось загрузить данные. Обновите страницу.')}if(!res.ok)throw Object.assign(Error(info.error||'Повторите попытку.'),{status:res.status});
  const prev=JSON.stringify([plans,sections,fx.rates,cur()]);me=info;if(info.fx)fx=info.fx;sections=info.sections||[];
  if(info.plans){plans=info.plans.filter(p=>p.available!==false);cart=cart.filter(it=>get(it.id)&&!get(it.id).inquiry).map(it=>({id:it.id,qty:Math.min(get(it.id).max,Math.max(get(it.id).min,it.qty))}));if(prev!==JSON.stringify([plans,sections,fx.rates,cur()]))catalog()}
  currencies();helpBadge(info.unread||0);mailBadge(info.inbox||0);
- $('#manage').hidden=!info.admin;$('#ownerout').hidden=!info.admin;return info}
+ const manage=$('#manage'),logout=$('#ownerout');
+ manage.hidden=!info.admin;if(info.admin)manage.href='/admin';else if(manage.hasAttribute?.('href'))manage.removeAttribute('href');
+ if(logout)logout.hidden=!info.admin;return info}
 async function ask(url,data){const res=await fetch('/api/'+url,{method:data?'POST':'GET',headers:data?{'Content-Type':'application/json'}:{},body:data?JSON.stringify(data):undefined,cache:'no-store'});let info;try{info=await res.json()}catch{throw Error('Не удалось загрузить данные. Обновите страницу.')}if(!res.ok)throw Object.assign(Error(info.error||'Повторите попытку.'),{status:res.status});return info}
 function currencies(){const el=$('#currency'),list=Object.keys(fx.rates);el.parentElement.hidden=list.length<2;el.innerHTML=list.map(c=>'<option value="'+c+'"'+(c===cur()?' selected':'')+'>'+({USD:'$ USD',EUR:'€ EUR',RUB:'₽ RUB'})[c]+'</option>').join('')}
 function helpBadge(n){n=n||(memory('murr-hello')==='new'&&me&&!me.admin?1:0);const el=$('#nhelp');el.hidden=!n;el.textContent=n;$('#help').hidden=!me||me.admin}
@@ -840,6 +855,11 @@ function searchAliases(p){
  return names.map(name=>p.service?'оплата '+name+' оплата подписки '+name:name).join(' ');
 }
 function catalog(){
+ if(!storefront){
+  // Price-list fallback is USD. Use the same per-item conversion as checkout.
+  for(const node of $$('.store-page [data-usd]'))node.textContent=fmt(Number(node.dataset.usd),Number(node.dataset.qty||1));
+  return;
+ }
  const q=$('#query').value.trim().toLowerCase().replace(/\\s+/g,' ');
  const shown=sections.filter(c=>plans.some(p=>p.section===c.id));
  if(branch!=='all'&&!shown.some(c=>c.id===branch))branch='all';
@@ -854,7 +874,7 @@ function catalog(){
  $('#more').innerHTML=(expanded?'Свернуть':'Показать все ('+data.length+')')+ic('down');
  $('#sortbtn').classList.toggle('on',sort>0);$('#sortmenu').innerHTML=textsort.map((v,i)=>\`<button \${param('order',i)}>\${v}\${sort===i?ic('tick'):''}</button>\`).join('');
 }
-function refresh(){state();$$('.card').forEach(el=>{const p=get(el.querySelector('h3 button').dataset.id);el.querySelector('.like').outerHTML=like(p.id);el.querySelector('.foot button').outerHTML=ad(p,true)})}
+function refresh(){state();if(!storefront)return;$$('#cards .card').forEach(el=>{const p=get(el.querySelector('h3 button').dataset.id);el.querySelector('.like').outerHTML=like(p.id);el.querySelector('.foot button').outerHTML=ad(p,true)})}
 function notify(text){if(alarm.open){const e=$('#almsg');e.hidden=false;e.textContent=text;return}const t=$('.toast');if(d.open){let e=$('#msg');if(e){e.hidden=false;e.textContent=text;e.scrollIntoView({block:'nearest'});return}}t.textContent=text;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),3000)}
 const link=(address,label,cls='plainlink')=>\`<a href="\${address}" target="_blank" rel="noopener noreferrer" class="\${cls}">\${label}</a>\`;
 function panel(which,title,html,size=''){
@@ -1114,10 +1134,10 @@ function film(){
  murrRecorder.start({ready:()=>reports,reopen:()=>reports=reports.then(async()=>tell(await arrival(true))).catch(()=>{})})
 }
 for(const sign of ['pointerdown','keydown','scroll'])addEventListener(sign,()=>{lively=Date.now()},{passive:true,capture:true});
-setInterval(()=>{if(!document.hidden&&Date.now()-lively<180000)track('ping')},30000);
-document.addEventListener('visibilitychange',()=>{lively=Date.now();track('ping')});
+setInterval(()=>{if(storefront&&!document.hidden&&Date.now()-lively<180000)track('ping')},30000);
+document.addEventListener('visibilitychange',()=>{lively=Date.now();if(storefront)track('ping')});
 function removeFilters(){branch='all';sort=0;expanded=false;$('#query').value='';$('#find').hidden=true;catalog()}
-function closeSort(){$('#sortmenu').hidden=true;$('#sortbtn').setAttribute('aria-expanded','false')}
+function closeSort(){if(!storefront)return;$('#sortmenu').hidden=true;$('#sortbtn').setAttribute('aria-expanded','false')}
 function actionsBusy(b){working=b;$$('#panel button,#panel input,#panel textarea').forEach(it=>it.disabled=b)}
 function animateBag(){if(!matchMedia('(prefers-reduced-motion: reduce)').matches)$('.cart-header').animate([{transform:'scale(1)'},{transform:'scale(1.3) rotate(6deg)'},{transform:'scale(1)'}],{duration:380})}
 async function run(btn){
@@ -1125,7 +1145,7 @@ async function run(btn){
  if(working)return;
  const change=()=>{pending='';refresh();bag()};
  switch(a){
- case 'menu':panel('menu','Меню','<div class="menu"><a href="#catalog">Каталог</a><a href="/prices">Цены</a><a href="/guides">Гайды</a><a href="/payment">Как купить</a><a href="/support">Помощь</a><button data-a="saved">Избранное</button><button data-a="compare">Сравнение</button><button data-a="user">Личный кабинет</button>'+(me?.account?'<button data-a="messages">Сообщения'+(me.inbox?' · '+me.inbox:'')+'</button>':'')+'<button data-a="support">Поддержка</button></div>','side');break;
+ case 'menu':panel('menu','Меню','<div class="menu">${menuLinks}<a href="/#catalog">Каталог</a><button data-a="saved">Избранное</button><button data-a="compare">Сравнение</button><button data-a="user">Личный кабинет</button>'+(me?.account?'<button data-a="messages">Сообщения'+(me.inbox?' · '+me.inbox:'')+'</button>':'')+'<button data-a="support">Поддержка</button></div>','side');break;
  case 'reload':location.reload();break;
  case 'user':case 'saved':case 'profile':await initial;await api('me');account(a);break;
  case 'messages':await initial;await api('me');if(me.account)await messages();else account('profile');break;
@@ -1133,7 +1153,7 @@ async function run(btn){
   const body=$('#chatbox').value.trim();if(!body)break;
   actionsBusy(true);try{mail=await ask('messages',{body});$('#chatbox').value='';redraw()}finally{actionsBusy(false);$('#chatbox')?.focus()}break
  }
- case 'back':d.close();removeFilters();$('#catalog').scrollIntoView();break;
+ case 'back':d.close();if(!storefront){location.assign('/#catalog');break}removeFilters();$('#catalog').scrollIntoView();break;
  case 'retry':try{await loadMe();account()}catch{notify('Не удалось подключиться. Попробуйте позже.')}break;
  case 'close':d.close();break;
  case 'detail':detail(id);if(d.open&&mode==='detail')track('product',id);break;
@@ -1234,16 +1254,21 @@ document.addEventListener('click',e=>{
  if(!e.target.closest('#sortbtn'))closeSort();
  if(e.target===d){const r=d.getBoundingClientRect();if(!working&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))d.close();return}
  if(e.target.closest('.menu a'))d.close();
+ const product=e.target.closest('.store-page a[href^="/#plan/"]');
+ if(product&&me&&!e.defaultPrevented&&e.button===0&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey){
+  const id=product.getAttribute('href').slice(7);
+  if(get(id)){e.preventDefault();detail(id);track('product',id);return}
+ }
  const target=e.target.closest('button[data-a]');if(!target)return;
  run(target).catch(err=>notify(err instanceof TypeError?'Не удалось связаться с сервером. Повторите попытку.':err.message));
 });
-$('#query').addEventListener('input',catalog);
+if(storefront)$('#query').addEventListener('input',catalog);
 document.addEventListener('change',e=>{const t=e.target;if(t.id==='currency'){chosen=t.value;try{localStorage.setItem('murr-currency',chosen)}catch{}pending='';if(d.open)d.close();catalog();refresh();return}if(t.name==='pay'){pending='';pay=t.value}if(t.dataset.side!==undefined){duo[+t.dataset.side]=t.value;comparison();$('select[data-side="'+t.dataset.side+'"]').focus()}});
 d.addEventListener('cancel',e=>{if(working)e.preventDefault()});
 document.addEventListener('keydown',e=>{if(e.key!=='Enter'||e.isComposing)return;if(e.target.id==='apass'||e.target.id==='alogin'){e.preventDefault();$('[data-a=signin]').click()}if(e.target.id==='chatbox'&&!e.shiftKey){e.preventDefault();$('[data-a=sendmsg],[data-a=sendmail]').click()}});
 d.addEventListener('close',()=>{mode='';after='';if(ref?.isConnected)ref.focus({preventScroll:true})});
-document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeSort();if(!d.open&&!$('#find').hidden)$('#find button').click()}if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'&&!d.open){e.preventDefault();$('#catalog').scrollIntoView();$('#find').hidden=false;$('#query').focus()}});
-if(matchMedia('(pointer:fine) and (prefers-reduced-motion:no-preference)').matches){
+if(storefront)document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeSort();if(!d.open&&!$('#find').hidden)$('#find button').click()}if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'&&!d.open){e.preventDefault();$('#catalog').scrollIntoView();$('#find').hidden=false;$('#query').focus()}});
+if(storefront&&matchMedia('(pointer:fine) and (prefers-reduced-motion:no-preference)').matches){
  const scene=$('.etch');
  document.addEventListener('pointermove',ev=>{
  const x=(ev.clientX/innerWidth-.5)*2,y=(ev.clientY/innerHeight-.5)*2;
@@ -1252,8 +1277,19 @@ if(matchMedia('(pointer:fine) and (prefers-reduced-motion:no-preference)').match
  scene.addEventListener('click',()=>{$('.paw').animate([{transform:'rotate(0)'},{transform:'rotate(12deg)'},{transform:'rotate(0)'}],{duration:480});$('.spark>g').animate([{transform:'rotate(0)'},{transform:'rotate(200deg)'}],{duration:760,easing:'ease-out'})})
 }
 async function loadMe(){await api('me');try{let stored=JSON.parse(sessionStorage.getItem(storageKey())||'[]');if(Array.isArray(stored))cart=stored.filter(j=>{const p=get(j?.id);return p&&!p.inquiry&&Number.isInteger(j.qty)&&j.qty>=p.min&&j.qty<=p.max}).map(j=>({id:j.id,qty:j.qty}))}catch{}refresh()}
-$('#cards').innerHTML='<p class="hint">Загружаем каталог…</p>';
-const initial=loadMe().then(catalog).then(async()=>{track('open');film();await resume();follow();if(!d.open)remind();setTimeout(welcome,2500)}).catch(()=>{me=null;$('#cards').innerHTML=empty('bag','Не удалось загрузить каталог','Проверьте соединение и обновите страницу.','Обновить','reload')});
+// The reading script already reports one page view on articles and store pages.
+const initial=loadMe().then(catalog).then(async()=>{
+ if(!storefront){follow();return}
+ track('open');film();await resume();follow();if(!d.open)remind();setTimeout(welcome,2500)
+}).catch(()=>{
+ me=null;
+ if(storefront&&!$('#cards').children.length)$('#cards').innerHTML=empty('bag','Не удалось загрузить каталог','Проверьте соединение и обновите страницу.','Обновить','reload');
+});
+window.addEventListener('pageshow',e=>{
+ if(!e.persisted||working)return;
+ try{chosen=localStorage.getItem('murr-currency')||''}catch{}
+ loadMe().then(catalog).catch(()=>{});
+});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!working&&me){api('me').then(()=>{linkedUp();refresh();if(d.open&&['user','saved','profile'].includes(mode)&&!['pname','pcontact','pold','pnew','alogin','apass'].includes(document.activeElement?.id))account(mode);else if(d.open&&['cart','checkout'].includes(mode))bag()}).catch(()=>{})}});
 
 

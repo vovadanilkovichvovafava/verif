@@ -1,3 +1,4 @@
+import {storeHeader,storeDialogs} from './store-shell.mjs';
 // Store pages share the public catalogue. No personal orders or account details.
 import {offers,offerFor,combineOffers,protection,productArt,tierTable} from './offers.mjs';
 export const storeRoutes=new Map([
@@ -26,7 +27,7 @@ export async function activePlans(db){
  const active=new Set(visible.map(p=>p.id));
  return combineOffers([...visible,...excluded]).filter(p=>p.inquiry||active.has(p.id));
 }
-const dollars=cents=>new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2}).format(Number(cents)/100)+' $';
+const dollars=(cents,qty=1)=>`<span data-usd="${Number(cents)/100}"${qty>1?' data-qty="'+qty+'"':''}>${new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2}).format(Number(cents)*qty/100)} $</span>`;
 const productLink=p=>'/#plan/'+p.id;
 const priceLabel=p=>p.inquiry?(p.regular?'Продление от ':'от ')+dollars(p.tiers[0].amount*100):dollars(p.price_cents);
 const periodLabel=p=>p.inquiry?'':p.period==='once'?'разово':Number(p.max_qty)>1?'за место в месяц':'в месяц';
@@ -38,7 +39,7 @@ function priceTable(rows){
  if(!rows.length)return '<p>Подписок в продаже пока нет. Уточните наличие в <a href="/support">поддержке</a>.</p>';
  return '<div class="rate-list">'+rows.map(p=>{
  const min=Number(p.min_qty);
- const minimum=!p.inquiry&&p.period==='month'&&min>1?`<p>Минимум ${min} мест · ${dollars(p.price_cents*min)} в месяц</p>`:'';
+ const minimum=!p.inquiry&&p.period==='month'&&min>1?`<p>Минимум ${min} ${min%100>=11&&min%100<=14?'мест':min%10===1?'место':[2,3,4].includes(min%10)?'места':'мест'} · ${dollars(p.price_cents,min)} в месяц</p>`:'';
  return `<div class="rate"><div>${productArt(p,'rate-art')}<h2>${e(p.name)}</h2><p>${e(p.note)}</p>${protection(p)}${tierTable(p,n=>dollars(n*100),e)}</div><div class="rate-price"><strong>${priceLabel(p)}</strong> ${periodLabel(p)}${minimum}</div><a class="btn outline" href="${productLink(p)}">${action(p)}<span class="rate-sr"> ${e(p.name)}</span> ↗</a></div>`;
  }).join('')+'</div>';
 }
@@ -87,9 +88,6 @@ const pages={
 };
 export const storeCSS=`
 .store-page{max-width:970px;padding-bottom:72px;overflow-wrap:anywhere}
-.store-page header{display:flex;align-items:center;justify-content:space-between;padding:18px 0;gap:14px;flex-wrap:wrap}
-.store-page nav{display:flex;margin:0;gap:18px;flex-wrap:wrap}
-.store-page nav a[aria-current]{color:#983f26}
 .store-page .trail{margin:38px 0 20px;font-size:.92rem;color:var(--muted)}
 .store-page h1{max-width:820px;line-height:1.04;font-size:clamp(2.5rem,6.4vw,4.65rem);text-wrap:balance}
 .store-page p{max-width:740px;font-size:1.05rem;line-height:1.6;margin:0 0 12px}
@@ -104,19 +102,17 @@ export const storeCSS=`
 .rate .rate-art{width:clamp(128px,16vw,180px);margin-bottom:14px}
 .rate .replacement{margin:12px 0 0}.rate h2{margin:0 0 6px;font-size:1.75rem}.rate p{font-size:.98rem;color:var(--muted);margin:0}.rate-price>strong{display:block;font-size:1.3rem;font-weight:550;letter-spacing:-.04em}
 .rate-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-@media(max-width:680px){.store-page nav{gap:10px 16px}.store-page nav a{font-size:.88rem}.store-page .trail{margin:22px 0 16px}.rate{grid-template-columns:1fr auto;gap:14px}.rate .rate-art{width:min(100%,290px)}.rate>div:first-child{grid-column:1/-1}.rate .btn{padding:10px 14px}}
+@media(max-width:680px){.store-page .trail{margin:22px 0 16px}.rate{grid-template-columns:1fr auto;gap:14px}.rate .rate-art{width:min(100%,290px)}.rate>div:first-child{grid-column:1/-1}.rate .btn{padding:10px 14px}}
 @media(max-width:359px){.rate{display:block}.rate>div{margin-bottom:12px}}`;
 export async function storePage(path,base,db){
  if(!storeRoutes.has(path))return null;
  const page=pages[path],name=storeRoutes.get(path),url=base+path;
- const nav=[...storeRoutes,['/guides','Гайды']].map(([p,label])=>`<a href="${p}"${p===path?' aria-current="page"':''}>${label}</a>`).join('');
- return `<!doctype html><html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${page.title}</title>
- <meta name="description" content="${page.description}"><link rel="canonical" href="${url}"><link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png"><link rel="apple-touch-icon" href="/icon-192.png">
+ return `<!doctype html><html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>${page.title}</title>
+ <meta name="theme-color" content="#f8f6f0"><meta name="description" content="${page.description}"><link rel="canonical" href="${url}"><link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png"><link rel="apple-touch-icon" href="/icon-192.png">
  <meta property="og:url" content="${url}"><meta property="og:title" content="${page.title}"><meta property="og:site_name" content="Murr"><meta property="og:type" content="website"><meta property="og:description" content="${page.description}">
  <meta property="og:image" content="${base}/visual/store.png"><meta name="twitter:card" content="summary_large_image"><meta name="robots" content="max-image-preview:large">
  ${json({'@context':'https://schema.org','@type':'BreadcrumbList',itemListElement:[{'@type':'ListItem',position:1,name:'Murr',item:base+'/'},{'@type':'ListItem',position:2,name,item:url}]})}
- <link rel="stylesheet" href="/style.css"><script defer src="/reading.js"></script></head><body><div class="wrap store-page">
- <header><a class="brand" href="/"><img src="/icon-192.png" width="36" height="36" alt="">Murr</a><nav aria-label="Меню">${nav}</nav></header>
+ <link rel="stylesheet" href="/style.css"><script defer src="/reading.js"></script></head><body>${storeHeader(path)}<div class="wrap store-page">
  <main><div class="trail"><a href="/">Главная</a> / ${name}</div><h1>${page.h}</h1><p class="lede">${page.lead}</p>${await page.content(db)}<a class="btn accent" href="${page.to}">${page.btn} →</a></main>
- </div></body></html>`;
+ </div>${storeDialogs}</body></html>`;
 }

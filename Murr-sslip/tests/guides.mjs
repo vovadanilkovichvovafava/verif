@@ -65,8 +65,38 @@ function links(html,path){
   return u.origin===origin?u.pathname+u.search+u.hash:u.href;
  });
 }
+const sections=[['/','Главная'],['/prices','Цены'],['/guides','Гайды'],['/payment','Как купить'],['/support','Помощь']];
+// Compare the markup actually served on each route, independently of the shell renderer.
+function storeShell(html,path){
+ const clean=staticHtml(html);
+ assert.equal(tags(clean,'header').length,1,path+' duplicate or missing header');
+ const header=clean.match(/<header><div class="wrap bar">[\s\S]*?<\/header>/)?.[0];
+ assert.ok(header,path+' missing store toolbar');
+ const nav=header.match(/<nav\b[^>]*>([\s\S]*?)<\/nav>/)?.[1];
+ assert.ok(nav,path+' missing navigation');
+ const anchors=[...nav.matchAll(/(<a\b[^>]*>)([\s\S]*?)<\/a>/g)];
+ assert.deepEqual(anchors.map(([,a,label])=>[attr(a,'href'),label.replace(/<[^>]+>/g,'').trim()]),sections,path+' navigation');
+ const selected=anchors.filter(([,a])=>attr(a,'aria-current')==='page');
+ assert.deepEqual(selected.map(([,a])=>attr(a,'href')),[path.startsWith('/guides/')?'/guides':path],path+' active section');
+ assert.match(header,/<a\b[^>]*class="brand"[^>]*>\s*<svg\b[^>]*viewBox="0 0 46 44"/,path+' Murr cat');
+ for(const action of ['saved','cart','user','menu']){
+  assert.equal(tags(header,'button').filter(tag=>attr(tag,'data-a')===action).length,1,path+' '+action+' button');
+ }
+ for(const id of ['currency','nfav','nbag']){
+  assert.ok(header.includes('id="'+id+'"'),path+' missing '+id);
+  assert.equal(clean.split('id="'+id+'"').length,2,path+' duplicate '+id);
+ }
+ const dialogs=clean.match(/<dialog\b[^>]*>[\s\S]*?<\/dialog>/g)||[];
+ assert.deepEqual(dialogs.map(tag=>attr(tag,'id')),['modal','alarm'],path+' dialogs');
+ assert.match(dialogs[0],/id="panel"/,path+' missing panel');
+ assert.equal(tags(html,'script').filter(tag=>attr(tag,'src')==='/app.js').length,1,path+' store script');
+ return {header:header.replace(/\s+aria-current="page"/g,''),dialogs};
+}
 function checkArticle(html,path,active){
- const targets=links(html,path),prefix=prefixOf(path);
+ // Shop controls in the shared toolbar are independent of article links.
+ const content=staticHtml(html).match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1];
+ assert.ok(content,path+' missing guide body');
+ const targets=links(content,path),prefix=prefixOf(path);
  assert.match(html,/src="\/copy-example\.js"/);
  assert.equal(html.includes('src="/campaign-math.js"'),path.endsWith('/claude-excel-ads'));
  assert(html.includes('name="twitter:card"'));
@@ -82,7 +112,7 @@ function checkArticle(html,path,active){
    if(u.origin===origin)assert(localized(free).includes(u.pathname)||(['/guides/claude-plans','/guides/claude-usage-limits','/guides/claude-team-seats'].includes(path)&&['/','/prices','/payment'].includes(u.pathname)),path+' unexpected local link '+href);
    else assert(u.protocol==='https:'&&/(^|\.)(claude\.com|anthropic\.com|claude\.ai)$/i.test(u.hostname),path+' unexpected external link '+href);
   }
-  assert.doesNotMatch(staticHtml(html),/<form\b|#study-|data-a=["'](?:add|buy|checkout|cart)["']/i,path+' contains a purchase control');
+  assert.doesNotMatch(content,/<form\b|#study-|data-a=["'](?:add|buy|checkout|cart)["']/i,path+' contains a purchase control');
  }
  const json=[];
  for(const [,tag,body] of html.matchAll(/(<script\b[^>]*>)([\s\S]*?)<\/script>/gi)){
@@ -96,13 +126,7 @@ function checkArticle(html,path,active){
 function checkIndex(html,path,active){
  const targets=links(html,path),prefix=prefixOf(path);
  for(const article of paths)assert(targets.includes(prefix+article),path+' missing '+article);
- if(path==='/'){
-  assert(targets.includes('/en/guides'));
-  const nav=staticHtml(html).match(/<header>.*?<nav\b[^>]*>(.*?)<\/nav>.*?<\/header>/s)?.[1];
-  assert(nav,'missing storefront header navigation');
-  assert.deepEqual(links(nav,'/'),['/prices','/guides','/payment','/support']);
-  assert.match(nav,/<a href="\/guides"[^>]*>.*?Гайды<\/a>/);
- }
+ if(path==='/')assert(targets.includes('/en/guides'));
  if(path===prefix+'/guides'){
   const sales=targets.filter(href=>href.includes('/materials/'));
   assert.deepEqual([...new Set(sales)].sort(),active.map(key=>prefix+material(key)).sort(),path+' material links');
@@ -148,7 +172,12 @@ async function samePage(path){
  return first;
 }
 async function checkPages(active,full=false){
- checkIndex((await samePage('/')).text,'/',active);
+ const home=(await samePage('/')).text;
+ checkIndex(home,'/',active);
+ const shell=storeShell(home,'/');
+ if(full)for(const path of ['/prices','/payment','/support']){
+  assert.deepEqual(storeShell((await samePage(path)).text,path),shell,path+' inconsistent storefront shell');
+ }
  const titles=new Set(),available=localized([...free,...active.map(material)]);
  for(const path of available){
   const page=await samePage(path);
@@ -165,6 +194,12 @@ async function checkPages(active,full=false){
    assert.equal(checkHead(tracked.text,path),title);
   }
   const prefix=prefixOf(path),plain=path.slice(prefix.length);
+  if(prefix){
+   assert.doesNotMatch(page.text,/class="wrap bar"|src="\/app\.js"/,path+' unexpected Russian storefront');
+   assert.equal(tags(staticHtml(page.text),'header').length,1,path+' English guide header');
+  }else if(free.includes(path)){
+   assert.deepEqual(storeShell(page.text,path),shell,path+' inconsistent guide shell');
+  }
   if(plain==='/guides')checkIndex(page.text,path,active);
   else if(paths.includes(plain))checkArticle(page.text,path,active);
   else{

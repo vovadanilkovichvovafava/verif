@@ -1,4 +1,5 @@
 import {storeRoutes} from './store-pages.mjs';
+import {storeHeader,storeDialogs} from './store-shell.mjs';
 import {englishLessons,englishMaterials} from './guides-en.mjs';
 import {practiceLessons} from './guides-practice.mjs';
 import {workflowLessons} from './guides-workflows.mjs';
@@ -275,7 +276,16 @@ const pageCSS=`
 .read .guide-store{margin:40px 0 0;padding-top:24px;border-top:1px solid var(--line);max-width:760px}.read .guide-store h2{margin:0 0 12px}.read .guide-store a{text-decoration:underline;text-underline-offset:.2em}
 .read .more{padding:22px 0 0}.read .more small{display:block;margin:10px 0 0;color:var(--muted)}
 .read .btn{white-space:normal;max-width:100%;text-align:center}
-.read.wide{max-width:980px}
+.read.wide{display:block;max-width:980px}
+.read .read-tools{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:clamp(16px,3vw,26px) 0;color:var(--muted);font-size:.92rem;line-height:1.55}
+.read .read-tools nav{display:block;margin:0;min-width:0;text-wrap:pretty}
+.read .read-tools a{font-size:inherit;font-weight:500;text-underline-offset:3px}
+.read .read-tools nav a:after{content:none}
+.read .read-tools nav span{margin-inline:3px}
+.read .read-tools .read-lang{flex:none;padding:6px 0;color:#963d25;text-decoration:underline}
+.read .read-tools nav a:hover{color:#963d25;text-decoration:underline}
+.read .read-tools a:focus-visible{outline:2px solid #a34a31;outline-offset:3px}
+@media(max-width:440px){.read .read-tools{font-size:.85rem;gap:8px}.read .read-tools nav span{margin-inline:1px}}
 .read .library-links{display:flex;align-items:center;gap:12px 20px;flex-wrap:wrap;margin-top:18px}
 .read .library-links a{display:inline-flex;align-items:center;gap:7px;min-height:42px;padding:0 14px;border:1px solid #d6cec2;border-radius:22px;font:500 .94rem/1.35 system-ui;color:#883e22}
 .read .library-links a:hover{background:#eeebe2}
@@ -509,6 +519,10 @@ function render({base,path,en,title,description,label,lead,content,kind,calc=fal
   const nav=index?'':
     '<nav aria-label="'+(en?'Breadcrumb':'Навигация по справочнику')+'">'+
     trail.slice(0,2).map(([name,href])=>'<a href="'+esc(href)+'">'+esc(name)+'</a>').join('<span aria-hidden="true"> / </span>')+'</nav>';
+  const tag=`<span class="read-tag">${esc(label)}</span>`;
+  const navigation=en
+    ?`<header><a class="brand" href="${root}"><img src="/icon.svg" alt="" width="37" height="37">Murr</a>${nav}${langSwitch('ru',path)}</header>`
+    :`<div class="read-tools">${nav||tag}${langSwitch('en','/en'+path)}</div>`;
   return `<!doctype html>
 <html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)} · Murr</title>
@@ -531,11 +545,11 @@ function render({base,path,en,title,description,label,lead,content,kind,calc=fal
 <meta name="twitter:title" content="${esc(title)}"><meta name="twitter:description" content="${esc(description)}">
 ${kind==='Article'?'<script defer src="/copy-example.js"></script>':''}
 ${schema(markup)}${crumbs}${calc?'<script defer src="/team-cost.js"></script>':''}<script defer src="/reading.js"></script></head>
-<body><main class="read${index?' wide':''}">
-<header><a class="brand" href="${root}"><img src="/icon.svg" alt="" width="37" height="37">Murr</a>${nav}${langSwitch(en?'ru':'en',en?path:'/en'+path)}</header>
-<span class="read-tag">${esc(label)}</span><h1>${esc(title)}</h1>
+<body>${en?'':storeHeader('/guides')}<main class="read${index?' wide':''}">
+${navigation}
+${en||!index?tag:''}<h1>${esc(title)}</h1>
 ${opening}${content}${shopLinks}
-</main></body></html>`;
+</main>${en?'':storeDialogs}</body></html>`;
 }
 const group=(name,items,id)=>`<section class="reference-grid" id="${id}"><h2>${name}</h2><div class="study-links">${links(items)}</div></section>`;
 function hub(context,active){

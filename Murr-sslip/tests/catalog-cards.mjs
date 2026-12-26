@@ -193,4 +193,40 @@ await action('repeat',order.id);
 assert.equal(ui.cartState().length,1);
 assert.equal(ui.cartState()[0].id,'cp');
 assert.ok(!calls.some(([url,method])=>url==='/api/orders'||url==='/api/support'&&method==='POST'));
+// Start the real app without any home-only elements. The price list and articles
+// share the buyer's state and must not send a second page-view event.
+{
+ const data=[{dataset:{usd:'20'}},{dataset:{usd:'29.99',qty:'5'}}];
+ const listeners={},pricesCalls=[];
+ const me={account:false,admin:false,email:guest.email,plans,favorites:['cp'],orders:[],sections:offerSections,fx:{currency:'USD',rates:{USD:1,EUR:.9,RUB:90}}};
+ const saved=new Map([['murr-currency','RUB'],['murr-bag-'+me.email,JSON.stringify([{id:'cp',qty:1}])]]);
+ const memory={getItem:k=>saved.get(k)||null,setItem:(k,v)=>saved.set(k,v)};
+ const doc={
+  querySelector:k=>['#cards','#catalog','#query','#sortmenu','#find','#ownerout','.etch'].includes(k)?null:querySelector(k),
+  querySelectorAll:k=>k==='.store-page [data-usd]'?data:[],
+  addEventListener:(event,handler)=>listeners[event]=handler
+ };
+ const shared=runInNewContext(js+`
+  ;({initial,run,cartState:()=>cart.slice()});
+ `,{
+  document:doc,window:{addEventListener(){}},navigator:{},location:{hash:'',pathname:'/prices'},
+  fetch:async path=>{pricesCalls.push(path);return Response.json(me)},
+  localStorage:memory,sessionStorage:memory,matchMedia:q=>({matches:q.includes('reduce')}),
+  setTimeout(){},clearTimeout(){},setInterval(){},addEventListener(){}
+ });
+ await shared.initial;
+ assert.deepEqual(pricesCalls,['/api/me']);
+ assert.equal(querySelector('#nbag').textContent,1);
+ assert.equal(querySelector('#nfav').textContent,1);
+ assert.equal(shared.cartState()[0].id,'cp');
+ assert.equal(data[0].textContent.replace(/\s/g,''),'1800₽');
+ assert.equal(data[1].textContent.replace(/\s/g,''),'13495₽');
+ listeners.change({target:{id:'currency',value:'EUR'}});
+ assert.equal(saved.get('murr-currency'),'EUR');
+ assert.equal(data[0].textContent,'€18');
+ listeners.click({target:{closest:()=>null}});
+ await shared.run({dataset:{a:'cart'}});
+ assert.match(panel(),/Товар cp/);
+ assert.equal(pricesCalls.length,1);
+}
 console.log('PASS guest cards, details, replacement terms, price inquiries and disabled guest orders');

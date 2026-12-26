@@ -8,6 +8,20 @@ const requests=[
    ['pay-chatgpt','ChatGPT · Единоразовая оплата'],['pay-chatgpt-regular','ChatGPT · Регулярная оплата']
 ];
 const base='https://murr.ac';
+// Include starting prices, tier details and team totals, not just fixed-price cards.
+function currencyAmounts(html){
+ const amounts=[];
+ const otherText=html.replace(/<span\b([^>]*\bdata-usd="([\d.]+)"[^>]*)>([^<]*)<\/span>/g,(_,attrs,usd,label)=>{
+   const qty=Number(attrs.match(/data-qty="(\d+)"/)?.[1]||1);
+   const amount=Math.round(Number(usd)*100)*qty/100;
+   assert.ok(Number.isFinite(amount)&&amount>0,'invalid data-usd '+usd);
+   assert.equal(label,amount.toLocaleString('ru-RU',{maximumFractionDigits:2})+' $');
+   amounts.push(amount);
+   return '';
+ });
+ assert.doesNotMatch(otherText,/\d\s*\$/,'amount missing currency metadata');
+ return amounts;
+}
 const sql=new DatabaseSync(':memory:');
 const db={
  prepare(query){const statement=sql.prepare(query);return {bind:(...args)=>()=>({results:statement.all(...args)})}},
@@ -51,9 +65,18 @@ try{
  assert.equal(cards.match(/<article\b/g)?.length,9);
  assert.ok(cards.includes('Claude Pro')&&cards.includes('Claude Team')&&!cards.includes('Variant 4'));
  assert.equal(cards.match(/price by-request/g)?.length,5);
- assert.match(cards,/12,5 \$<small>в месяц/);
- assert.match(cards,/29,99 \$<small>за место в месяц/);
+ assert.match(cards,/<span data-usd="12\.5">12,5 \$<\/span><small>в месяц/);
+ assert.match(cards,/<span data-usd="29\.99">29,99 \$<\/span><small>за место в месяц/);
+ assert.deepEqual(currencyAmounts(cards),plans.slice(0,9).map(p=>p.inquiry?p.tiers[0].amount:p.price_cents/100));
  const prices=await storePage('/prices',base,db);
+ const amounts=currencyAmounts(prices);
+ for(const p of plans){
+   if(!p.inquiry)assert.ok(amounts.includes(p.price_cents/100),p.name+' fixed price');
+   else for(const tier of p.tiers){
+     assert.ok(amounts.includes(tier.amount),p.name+' '+tier.name+' tier amount');
+     if(tier.first)assert.ok(amounts.includes(tier.first),p.name+' '+tier.name+' first payment');
+   }
+ }
  for(const html of [cards,prices]){
    const count=html===cards?9:plans.length;
    assert.equal(html.match(/class="replacement"/g)?.length,count-2);
@@ -70,10 +93,10 @@ try{
    for(const p of plans.slice(0,9))assert.ok(html.includes('href="/#plan/'+p.id+'"'));
  }
  assert.ok(prices.includes('href="/#plan/test4"'));
- assert.match(prices,/Минимум 5 мест · 149,95 \$ в месяц/);
+ assert.match(prices,/Минимум 5 мест · <span data-usd="29\.99" data-qty="5">149,95 \$<\/span> в месяц/);
  assert.equal(prices.match(/Минимум /g)?.length,1);
  sql.exec("UPDATE murr_products SET price_cents=1355 WHERE id='ca'");
- assert.ok((await storePage('/prices',base,db)).includes('13,55 $'));
+ assert.ok((await storePage('/prices',base,db)).includes('<span data-usd="13.55">13,55 $</span>'));
 
  const links={
    '/prices':['/payment','/guides/claude-plans','/guides/claude-usage-limits'],
@@ -106,8 +129,11 @@ try{
    assert.ok(html.includes('src="/reading.js"'));
    assert.ok(html.includes('max-image-preview:large'));
    assert.doesNotMatch(html,/noindex|\/(?:api|admin)\b/i);
-   assert.equal(html.match(/aria-current="page"/g)?.length,1);
-   assert.ok(html.includes('href="'+path+'" aria-current="page"'));
+   const header=html.match(/<header>[\s\S]*?<\/header>/)?.[0];
+   assert.ok(header,path+' missing store toolbar');
+   const active=header.match(/<a\b[^>]*aria-current="page"[^>]*>/g)||[];
+   assert.equal(active.length,1,path+' selected nav item');
+   assert.ok(active[0].includes('href="'+path+'"'),path+' current link');
    for(const href of ['/',...storeRoutes.keys(),'/guides',...links[path]])assert.ok(html.includes('href="'+href+'"'),path+' → '+href);
    const crumbs=JSON.parse(html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)[1]);
    assert.equal(crumbs['@type'],'BreadcrumbList');
