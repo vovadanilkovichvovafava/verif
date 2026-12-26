@@ -7,6 +7,16 @@ import {tmpdir} from 'node:os';
 import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {createServer} from 'node:http';
+import {inquiryPrices} from '../app/assistant.mjs';
+import {offers} from '../app/offers.mjs';
+
+// The support prompt must not quote the first payment as the price of a renewal.
+const pricing={name:'Тариф',note:'Внутреннее примечание',tiers:[
+ {name:'А',amount:19.95,first:24.50},{name:'Б',amount:31}
+]};
+assert.equal(inquiryPrices(pricing),'- Тариф (через поддержку) — А — первый платёж 24,5 USD, продление 19,95 USD. Б — 31 USD.');
+assert.match(inquiryPrices({name:'Тариф'}),/цена по запросу/);
+
 const dir=mkdtempSync(tmpdir()+'/murr-assistant-');
 const origin='http://127.0.0.1:14774',password=randomUUID(),secret='test-key-'+randomUUID();
 const env={...process.env,PUBLIC_ORIGIN:origin,PORT:'14774',DATA_DIR:dir,MURR_PASSWORD:password,MURR_STOREFRONT:'public',MURR_FX_FIXED:'EUR=0.9,RUB=90',
@@ -79,6 +89,16 @@ try{
  assert.equal(calls[0].body.model,'qwen/qwen3-235b-a22b-2507');assert.equal(calls[0].body.max_tokens,400);
  const brief=calls[0].body.messages[0];
  assert.equal(brief.role,'system');
+ for(const offer of offers)assert.ok(brief.content.includes(inquiryPrices(offer)),offer.name);
+ const terms=await buyer('/terms');
+ for(const text of [terms,brief.content]){
+  assert.match(text,/При единоразовой оплате замена не предусмотрена, даже если аккаунт пополняли через Murr/);
+  assert.match(text,/только при регулярной оплате через Murr/);
+  assert.match(text,/Для нового аккаунта [^.]+продлевает подписку через Murr/);
+  assert.match(text,/Для ранее оплаченных заказов сохраняются условия/);
+  assert.match(text,/налога[^.]+стран[ые] выставления счёта/);
+ }
+ assert.doesNotMatch(terms,/комисси|выпуск карты|наценк|марж/i);
  for(const part of ['Claude Pro: 20 USDT','Claude Team Standard: 25 USDT за одно место','Заявку обрабатывает оператор','Аккаунт с логином asker_1','Баланс покупателя: 30 USDT','деньги на балансе','№ '+placed.id.slice(0,8).toUpperCase(),'1 800 ₽','[ОПЕРАТОР]'])assert(brief.content.includes(part),'нет в инструкции: '+part);
  assert.deepEqual(calls[0].body.messages.slice(1),[{role:'user',content:'Сколько стоит Claude Pro?'}]);
  // An answered question does not wait for the owner.

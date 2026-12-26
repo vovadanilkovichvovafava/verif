@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
+import {publishAccountRates} from '../app/rates.mjs';
 import {activePlans,firstCards,storePage,storeRoutes} from '../app/store-pages.mjs';
 
 const requests=[
@@ -55,11 +56,12 @@ try{
  const prices=await storePage('/prices',base,db);
  for(const html of [cards,prices]){
    const count=html===cards?9:plans.length;
-   assert.equal(html.match(/class="replacement"/g)?.length,count);
+   assert.equal(html.match(/class="replacement"/g)?.length,count-2);
+   assert.equal(html.match(/class="replacement no-replacement"/g)?.length,2);
    assert.equal(html.match(/murr-art art-/g)?.length,count);
-   assert.equal(html.match(/Бесплатная замена при блокировке/g)?.length,count);
-   assert.equal(html.match(/пополняли аккаунт через Murr/g)?.length,count);
-   assert.equal(html.match(/>По запросу</g)?.length,5);
+   assert.equal(html.match(/Бесплатная замена при блокировке/g)?.length,count-2);
+   assert.equal(html.match(/При регулярной оплате через Murr заменим/g)?.length,count-2);
+   assert.doesNotMatch(html,/По запросу/);
    assert.equal(html.match(/Уточнить цену/g)?.length,5);
    assert.doesNotMatch(html,/NaN|undefined|>0 \$|>null|по запросу<\/strong> в месяц/);
    assert.ok(html.includes('Claude &lt;Pro&gt; &amp; &quot;Max&quot;'));
@@ -127,7 +129,7 @@ try{
  assert.ok(revised.includes('27,49 $')&&!revised.includes('39,5 $'));
  assert.match(revised,/Уточнить цену/);
  assert.doesNotMatch(revised,/href="\/#plan\/(?:chatgpt|pay-chatgpt|stopped)"/);
- assert.equal(revised.match(/class="replacement"/g)?.length,updated.length);
+ assert.equal(revised.match(/class="replacement"/g)?.length,updated.length-1);
  for(const path of storeRoutes.keys()){
    const page=await storePage(path,base,db);
    assert.doesNotMatch(page,/href="\/#plan\/(?:chatgpt|pay-chatgpt|stopped)"|Оплата ChatGPT/);
@@ -135,3 +137,28 @@ try{
  }
  console.log('PASS store pages: live catalog, prices, team minimum, escaping, links, metadata and breadcrumbs');
 }finally{sql.close()}
+
+// Exercise the live price update against a disposable database. A second boot
+// must not reset a manual edit, even if it restores the original price.
+const migration=new DatabaseSync(':memory:');
+try{
+ migration.exec(`CREATE TABLE murr_products(id TEXT PRIMARY KEY,brand TEXT,period TEXT,name TEXT,price_cents INTEGER,min_qty INTEGER,available INTEGER,updated TEXT);
+ CREATE TABLE murr_settings(key TEXT PRIMARY KEY,value TEXT);
+ INSERT INTO murr_products VALUES
+ ('cp','claude','month','Аккаунт с Claude Pro',4500,1,1,''),
+ ('cm','claude','month','Аккаунт с Claude Max',17900,1,1,''),
+ ('cu','claude','month','Аккаунт с Claude Ultra',34900,1,1,''),
+ ('ts','claude','month','Аккаунт с Claude Team Standard',5500,2,1,''),
+ ('tp','claude','month','Аккаунт с Claude Team Premium',22500,2,1,''),
+ ('guide','claude','once','PDF',500,1,1,'')`);
+ const db={prepare:q=>({bind:(...args)=>()=>migration.prepare(q).run(...args)}),batch:ops=>ops.map(op=>op())};
+ const prices=()=>Object.fromEntries(migration.prepare('SELECT id,price_cents FROM murr_products').all().map(row=>[row.id,row.price_cents]));
+ await publishAccountRates(db);
+ assert.deepEqual(prices(),{cp:6600,cm:22900,cu:43300,ts:6400,tp:26800,guide:500});
+ migration.exec("UPDATE murr_products SET price_cents=4500 WHERE id='cp'");
+ await publishAccountRates(db);
+ assert.equal(prices().cp,4500);
+ migration.exec("DELETE FROM murr_settings; UPDATE murr_products SET price_cents=4800 WHERE id='cp'");
+ await publishAccountRates(db);
+ assert.equal(prices().cp,4800);
+}finally{migration.close()}

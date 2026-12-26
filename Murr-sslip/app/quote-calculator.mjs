@@ -1,6 +1,6 @@
 // Admin only. All money in cents. Percentages are represented as basis points.
 // The card is an expense on the first regular payment, never a surcharge to the customer.
-export function calculateQuote({bill,vat=0,issue,transaction,funding=4.5,accept=2.8,withdraw=0,reserve=5,other=0,once=30,regular=25,floor=17}={}){
+export function calculateQuote({bill,vat=27,issue,transaction,funding=4.5,accept=2.8,withdraw=0,reserve=5,other=0,once=27,regular=27,floor=27}={}){
  function parse(v){
   if(typeof v!=='string'&&typeof v!=='number')return null;
   const m=/^(\d{1,7})(?:[.,](\d{1,2}))?$/.exec(String(v).trim());
@@ -13,40 +13,45 @@ export function calculateQuote({bill,vat=0,issue,transaction,funding=4.5,accept=
   x[k]=n;
  }
  if(x.funding>9000)return {invalid:'funding',reason:'Проверьте комиссию за пополнение. Максимум для расчёта — 90%.'};
- const deductions=x.accept+x.withdraw+x.reserve;
- if(x.once<=x.regular||x.floor>x.regular)return {invalid:'regular',reason:'Цель разовой оплаты должна быть выше регулярной, а минимум первого платежа не выше регулярной цели.'};
- if(deductions+x.once>=10000)return {invalid:'once',reason:'При этих расходах целевая маржа недостижима. Проверьте доли от выручки.'};
+ const fees=x.accept+x.withdraw;
+ if(x.floor>x.regular)return {invalid:'floor',reason:'Минимум на старте не может превышать целевую маржу продления.'};
+ const reason='При этих расходах целевая маржа недостижима. Проверьте доли от выручки.';
+ if(fees+x.once>=10000)return {invalid:'once',reason};
+ if(fees+x.reserve+x.regular>=10000)return {invalid:'regular',reason};
  const ceil=(n,d)=>Math.ceil(n/d);
- const tax=Math.round(x.bill*x.vat/10000);
+ const percent=(n,bp)=>Math.round(n*bp/10000);
+ const tax=percent(x.bill,x.vat);
  const gross=x.bill+tax;
  const load=amount=>ceil(amount*10000,10000-x.funding);
  const base=load(gross+x.transaction)+x.other;
  const initial=load(gross+x.transaction+x.issue)+x.other;
- const price=(cost,target)=>{
-  // Round up to $1 and to $5 for three-digit quotes. Keep room for rounded fees.
-  const minimum=ceil(cost*10000,10000-deductions-target);
-  if(minimum>999999999)return null;
-  const step=minimum>=10000?500:100;
-  let amount=ceil(minimum,step)*step;
-  while((amount-cost-deduct(amount))*10000<target*amount)amount+=step;
-  return amount;
+ // Each fee is rounded separately. Compare the retained cents to the target
+ // before rounding the displayed percentage, including at the first-payment limit.
+ const option=(total,cost,target,reserveRate)=>{
+  const accept=percent(total,x.accept),withdraw=percent(total,x.withdraw),reserve=percent(total,reserveRate);
+  const retained=total-cost-accept-withdraw-reserve;
+  return {total,cost,retained,margin:retained/total*100,ok:retained*10000>=target*total,accept,withdraw,reserve};
  };
- // Acquisition and other percentage charges are shares of the gross customer payment.
- const percent=(n,bp)=>Math.round(n*bp/10000);
- const deduct=n=>percent(n,x.accept)+percent(n,x.withdraw)+percent(n,x.reserve);
- const option=(total,cost)=>{
-  const retained=total-cost-deduct(total);
-  return {total,cost,retained,margin:retained/total*100,ok:retained*10000>=x.floor*total,
-   accept:percent(total,x.accept),withdraw:percent(total,x.withdraw),reserve:percent(total,x.reserve)};
+ const price=(cost,target,reserveRate,min=0)=>{
+  const minimum=ceil(cost*10000,10000-fees-reserveRate-target);
+  for(let total=Math.max(min,ceil(minimum,100)*100);total<=999999999;total+=100){
+   const quoted=option(total,cost,target,reserveRate);
+   if(quoted.ok)return quoted;
+  }
+  return null;
  };
- const renewal=price(base,x.regular);
- const standalone=price(initial,x.once);
- if(renewal===null||standalone===null)return {invalid:'bill',reason:'Слишком большая сумма расчёта. Проверьте стоимость и проценты.'};
- const single=Math.max(standalone,renewal+(renewal>=10000?500:100));
- const estimate=option(renewal,initial);
- const before=option(gross+percent(gross,1700),initial);
- const maxIssue=Math.floor((renewal-deduct(renewal)-ceil(renewal*x.floor,10000)-x.other)*(10000-x.funding)/10000)-gross-x.transaction;
- return {gross,tax,base,initial,before,maxIssue,once:option(single,initial),regular:estimate,repeat:option(renewal,base)};
+ const repeat=price(base,x.regular,x.reserve);
+ // One-off purchases do not include replacement coverage. Maintain a $1 spread
+ // even if the renewal's reserve makes the two quotes converge after rounding.
+ const single=repeat&&price(initial,x.once,0,repeat.total+100);
+ if(!single)return {invalid:'bill',reason:'Слишком большая сумма расчёта. Проверьте стоимость и проценты.'};
+ const estimate=option(repeat.total,initial,x.floor,x.reserve);
+ const start=estimate.ok?estimate:price(initial,x.floor,x.reserve,repeat.total);
+ if(!start)return {invalid:'bill',reason:'Слишком большая сумма расчёта. Проверьте стоимость и проценты.'};
+ const before=option(gross+percent(gross,1700),initial,x.floor,x.reserve);
+ const available=repeat.total-repeat.accept-repeat.withdraw-repeat.reserve-ceil(repeat.total*x.floor,10000)-x.other;
+ const maxIssue=Math.floor(available*(10000-x.funding)/10000)-gross-x.transaction;
+ return {gross,tax,base,initial,before,maxIssue,start,once:single,regular:estimate,repeat};
 }
 const field=(key,label,value='',attrs='')=>`<label>${label}<input type="text" inputmode="decimal" autocomplete="off" data-amount="${key}" value="${value}" ${attrs} required></label>`;
 const output=(key,label)=>`<div data-option="${key}"><strong>${label}</strong>
@@ -56,12 +61,13 @@ const output=(key,label)=>`<div data-option="${key}"><strong>${label}</strong>
 export const quoteCalculatorHTML=`<details class="murr-quote">
  <summary>Калькулятор оплаты подписки</summary>
  <form method="dialog" autocomplete="off" aria-label="Расчёт суммы для клиента">
-  <p>Укажите сумму в долларах по курсу фактического списания. Если налог уже в счёте, оставьте НДС равным нулю. Проверьте комиссию за платёж и выпуск именно для этой карты. Для уже выпущенной карты укажите 0.</p>
+  <p>Укажите сумму в долларах по курсу фактического списания. Если налог уже в счёте, обнулите НДС. Проверьте комиссию за платёж и выпуск именно для этой карты. Для уже выпущенной карты укажите 0.</p>
   <div class="quote-fields">
-   ${field('bill','Счёт сервиса, USD') }${field('vat','Добавить НДС, %','0','list="vat-rates"')}
+   ${field('bill','Счёт сервиса, USD') }${field('vat','Добавить НДС, %','27','list="vat-rates"')}
    ${field('issue','Выпуск карты, USD') }${field('transaction','Платёж Brocard, USD')}
    ${field('funding','Пополнение, %','4,5')}
   </div>
+  <label class="quote-paid"><input type="checkbox" data-vat-included> НДС уже включён в счёт</label>
   <datalist id="vat-rates">
    <option value="0">НДС уже включён или отсутствует</option>
    <option value="17">Люксембург</option><option value="18">Мальта</option>
@@ -77,19 +83,19 @@ export const quoteCalculatorHTML=`<details class="murr-quote">
    ${field('reserve','Резерв на замены, %','5') }${field('other','Прочие расходы, USD','0')}
   </div>
   <div class="quote-fields">
-   ${field('once','Целевая маржа разово, %','30') }${field('regular','Цель на продлении, %','25') }${field('floor','Минимум на старте, %','17')}
+   ${field('once','Целевая маржа разово, %','27') }${field('regular','Цель на продлении, %','27') }${field('floor','Минимум на старте, %','27')}
   </div>
-  <p>Расчёт предварительный. Сверьте ставки по договору, включая приём и вывод. Резерв и цели можно менять. В прочие расходы включите работу оператора, неудачные попытки и другие прямые затраты.</p>
+  <p>Расчёт предварительный. Сверьте ставки по договору, включая приём и вывод. Резерв на бесплатную замену относится только к регулярной оплате. В прочие расходы включите работу оператора, неудачные попытки и другие прямые затраты.</p>
   <p role="status" data-error hidden></p>
   <section class="quote-out" aria-live="polite" hidden>
    <p data-summary></p>
    <p data-decision></p>
    <div class="quote-results">
-    ${output('once','Единоразовая оплата') }${output('regular','Регулярная · первый платёж') }${output('repeat','Регулярная · продление')}
+    ${output('once','Единоразовая оплата') }${output('start','Регулярная · первый платёж') }${output('repeat','Регулярная · продление')}
    </div>
    <p data-compare></p>
   </section>
-  <p>При разовой оплате в цену входит выпуск карты. При регулярной выпуск оплачивает Murr из своей маржи. Цена округляется вверх до доллара, от 100 USD — до 5 USD. Маржа считается от цены покупателя после указанных расходов. Налоги самого магазина и неуказанные расходы в расчёт не входят.</p>
+  <p>Затраты на выпуск учитываются один раз, в себестоимости первого платежа. Для покупателя все суммы окончательные, без отдельной доплаты за выпуск. Цена округляется вверх до целого доллара. Разовая оплата всегда дороже продления минимум на 1 USD. Маржа считается от цены покупателя после указанных расходов. Налоги самого магазина и неуказанные расходы в расчёт не входят.</p>
   <p>Перед оплатой согласуйте с покупателем полную сумму. Калькулятор не меняет цены на витрине и не создаёт платёж.</p>
  </form>
 </details>`;
@@ -104,6 +110,9 @@ export const quoteCalculatorCSS=`
 .murr-quote .quote-fields,.murr-quote .quote-results{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:12px;margin:14px 0}
 .murr-quote label{display:grid;align-content:end;gap:6px;min-width:0;font-size:.89rem;font-weight:530}
 .murr-quote input{min-width:0;box-sizing:border-box;width:100%;font-size:1rem;font-variant-numeric:tabular-nums;padding:11px;background:var(--paper);border:1px solid #c7c2b9;border-radius:10px;color:inherit}
+.murr-quote .quote-paid{display:flex;align-items:center;gap:8px;margin-bottom:12px;cursor:pointer}
+.murr-quote .quote-paid input{width:18px;height:18px;padding:0;accent-color:#a04327}
+.murr-quote input:disabled{opacity:.6}
 .murr-quote :focus-visible{outline:2px solid #a04327;outline-offset:2px}
 .murr-quote input[aria-invalid=true]{border-color:#a3341c}
 .murr-quote .quote-results{grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr))}
@@ -131,6 +140,13 @@ function mountQuotes(calculate){
   const form=event.target.closest('.murr-quote form');
   if(!form)return;
   const fields=[...form.querySelectorAll('[data-amount]')];
+  const vat=fields.find(field=>field.dataset.amount==='vat');
+  const included=form.querySelector('[data-vat-included]');
+  if(included.checked&&!vat.disabled){
+   vat.dataset.before=vat.value;vat.value='0';vat.disabled=true;
+  }else if(!included.checked&&vat.disabled){
+   vat.value=vat.dataset.before;vat.disabled=false;
+  }
   const quote=calculate(Object.fromEntries(fields.map(input=>[input.dataset.amount,input.value])));
   const out=form.querySelector('.quote-out'),error=form.querySelector('[data-error]');
   for(const field of fields)field.setAttribute('aria-invalid',String(quote.invalid===field.dataset.amount));
@@ -142,9 +158,9 @@ function mountQuotes(calculate){
   const notice=out.querySelector('[data-decision]');
   const enough=quote.regular.ok;
   notice.dataset.negative=String(!enough);
-  notice.textContent=(enough?'Первый платёж проходит по заданной марже. ':'Не подтверждайте регулярную оплату. Первый платёж ниже заданной маржи. ')+
-   'Максимальный расход на выпуск для этой цены — '+usd(Math.max(0,quote.maxIssue))+'.';
-  out.querySelector('[data-compare]').textContent='Для сравнения, наценка 17% на счёт с налогом даёт цену '+usd(quote.before.total)+'. После расходов и резерва на первом платеже остаётся '+usd(quote.before.retained)+' ('+pct(quote.before.margin)+').';
+  notice.textContent=(enough?'Первый платёж можно провести по цене продления. ':'Не подтверждайте первый платёж по цене продления. Минимум на старте — '+usd(quote.start.total)+'. ')+
+   'Максимальный расход на выпуск по цене продления — '+usd(Math.max(0,quote.maxIssue))+'.';
+  out.querySelector('[data-compare]').textContent='В прежней схеме регулярной оплаты наценка 17% на счёт с налогом даёт цену '+usd(quote.before.total)+'. После расходов и резерва на первом платеже остаётся '+usd(quote.before.retained)+' ('+pct(quote.before.margin)+').';
   for(const row of out.querySelectorAll('[data-option]')){
    const o=quote[row.dataset.option];
    row.dataset.negative=String(!o.ok);

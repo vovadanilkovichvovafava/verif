@@ -1,3 +1,4 @@
+import {publishedTiers} from './rates.mjs';
 // The amount for a payment service is agreed in support, never taken from the wallet.
 const renewals=(service,regular)=>{
  const brand='pay-'+service.toLowerCase();
@@ -5,9 +6,9 @@ const renewals=(service,regular)=>{
   id:brand+(regular?'-regular':''),brand,section:'murr-pay',period:regular?'month':'once',
   name:service+' · '+(regular?'Регулярная оплата':'Единоразовая оплата'),
   service,regular,quoteOnly:true,
-  note:(regular?'Продлевайте подписку с меньшей комиссией.':'Один платёж на выбранный срок.')+' Поддержка даст все инструкции.',
+  note:(regular?'После первого платежа продление дешевле.':'Один платёж на выбранный срок.')+' Поддержка даст все инструкции.',
   body:'Укажите в чате тариф и страну выставления счёта. Налог зависит от страны. Поддержка назовёт полную сумму с учётом налога и комиссии Murr до оплаты.',
-  features:regular?['Каждое продление подтверждаете отдельно','Murr не списывает деньги автоматически']:['Комиссия выше, чем при регулярной оплате','Только на выбранный срок']
+  features:regular?['Каждое продление подтверждаете отдельно','Murr не списывает деньги автоматически']:['Стоимость выше, чем у продления','Только на выбранный срок']
  };
 };
 export const offers=[
@@ -16,7 +17,7 @@ export const offers=[
   body:'Расскажите, для каких задач нужен ChatGPT. Поддержка подскажет подходящий тариф и назовёт полную стоимость до оплаты.',
   features:['Выбор тарифа с оператором','Можно продлевать через Murr']},
  renewals('Claude',false),renewals('Claude',true),renewals('ChatGPT',false),renewals('ChatGPT',true)
-].map(p=>({...p,available:true,inquiry:true,price:null,auto:false,image:'',min:1,max:1}));
+].map(p=>({...p,tiers:publishedTiers(p),available:true,inquiry:true,price:null,auto:false,image:'',min:1,max:1}));
 export const offerSections=[{id:'murr-gpt',name:'ChatGPT'},{id:'murr-pay',name:'Оплата подписки'}];
 const normalize=value=>String(value??'').trim().toLowerCase().replace(/\s+/gu,' ');
 export function offerFor(p){
@@ -57,5 +58,14 @@ ${Array.from({length:12},(_,i)=>'.murr-art.art-'+(i+1)+'{background-position:'+[
 `;
 export function protection(p,full=false){
  if(!p||!(p.period==='month'&&['claude','chatgpt'].includes(p.brand)||['pay-claude','pay-chatgpt'].includes(p.brand)))return '';
- return '<div class="replacement"><svg aria-hidden="true" focusable="false" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 3.8 5v6c0 5 4.2 9 8.2 11 4-2 8.2-6 8.2-11V5L12 2Z"/><path d="m8 12 2.7 2.7L16.5 9"/></svg><div><strong>Бесплатная замена при блокировке</strong><span>Если пополняли аккаунт через Murr, заменим его бесплатно.</span>'+(full?'<span>Для замены отправьте в чат Murr номер заказа.</span>':'')+'</div></div>';
+ if(p.period==='once'||p.regular===false)return '<div class="replacement no-replacement"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/></svg><div><strong>Без замены аккаунта</strong><span>При единоразовой оплате аккаунт не заменяем, даже если его заблокируют.</span></div></div>';
+ return '<div class="replacement"><svg aria-hidden="true" focusable="false" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 3.8 5v6c0 5 4.2 9 8.2 11 4-2 8.2-6 8.2-11V5L12 2Z"/><path d="m8 12 2.7 2.7L16.5 9"/></svg><div><strong>Бесплатная замена при блокировке</strong><span>При регулярной оплате через Murr заменим заблокированный аккаунт бесплатно.</span>'+(full?'<span>Для замены отправьте в чат Murr номер заказа.</span>':'')+'</div></div>';
+}
+
+// Shared by server-rendered prices and the storefront's detail and comparison panels.
+export function tierTable(p,format,escape){
+ if(!p.tiers?.length)return '';
+ const columns=p.regular?'<th scope="col">Первый платёж</th><th scope="col">Продление</th>':'<th scope="col">За месяц</th>';
+ return '<table class="murr-tiers"><thead><tr><th scope="col">Тариф</th>'+columns+'</tr></thead><tbody>'+
+ p.tiers.map(t=>'<tr><th scope="row">'+escape(t.name)+'</th>'+(p.regular?'<td>'+format(t.first)+'</td>':'')+'<td>'+format(t.amount)+'</td></tr>').join('')+'</tbody></table>';
 }

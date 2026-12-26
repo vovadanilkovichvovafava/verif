@@ -5,6 +5,7 @@ import {randomBytes,timingSafeEqual,scrypt,createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 import {gzip} from 'node:zlib';
 import {join} from 'node:path';
+import {publishAccountRates} from './rates.mjs';
 import {storePage,storeRoutes} from './store-pages.mjs';
 import {createPublicMetrics} from './public-metrics.mjs';
 import {readdirSync} from 'node:fs';
@@ -133,6 +134,7 @@ const sessionKey=req=>sha(readCookie(req,cookieName));
 // MURR_STOREFRONT=public opens the shop to visitors. Each browser gets its own guest cabinet, the admin stays behind the password.
 const open=process.env.MURR_STOREFRONT==='public';
 env.publicStore=open;
+if(production&&open)await publishAccountRates(DB);
 const metrika=createPublicMetrics(open&&production?(process.env.MURR_METRIKA_ID??'115854008'):'');
 const favicon=readFileSync(new URL('./favicon.ico',import.meta.url));
 const visuals=new Map(readdirSync(new URL('./visual/',import.meta.url)).filter(s=>/^[a-z0-9-]+[.](?:png|webp)$/.test(s))

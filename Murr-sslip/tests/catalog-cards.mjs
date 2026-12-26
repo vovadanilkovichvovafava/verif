@@ -113,7 +113,10 @@ for(const p of plans){
  for(const markup of [card,detail]){
   assert.doesNotMatch(markup,/<script>|<A&B>/);
   assert.match(markup,/murr-art art-\d+/);
-  if(p.inquiry||p.id==='cp'){
+  if(p.service&&!p.regular){
+   assert.match(markup,/Без замены аккаунта/);
+   assert.doesNotMatch(markup,/бесплатн|номер заказа/i);
+  }else if(p.inquiry||p.id==='cp'){
    assert.match(markup,/class="[^"]*\breplacement\b/);
    for(const re of [/бесплатно/i,/замен/i,/Murr/,/блокиров/i])assert.match(markup,re,p.id+' '+re);
   }else assert.doesNotMatch(markup,/class="[^"]*\breplacement\b/);
@@ -124,16 +127,18 @@ for(const p of plans){
  }
  if(p.inquiry){
   for(const html of [card,detail,ui.price(p)])assert.doesNotMatch(html,/21[.,]75|\$0\b|>null<|>undefined<|NaN/);
-  assert.match(ui.price(p),/По запросу/);
+  assert.match(ui.price(p),/от \$\d/);
+  assert.match(detail,/murr-tiers/);
+  if(p.regular)assert.match(detail,/Первый платёж/);
   assert.match(card,/Уточнить цену/);
-  assert.match(detail,/номер заказа/i);
+  if(p.period!=='once')assert.match(detail,/номер заказа/i);
   assert.doesNotMatch(detail,/парол|логин|коды (входа|подтверждения)/i);
   assert.match(card,/Поддержка даст все инструкции/);
   if(p.service){
    assert.ok(p.quoteOnly);
    assert.match(detail,/страну выставления счёта/);
    assert.match(detail,/налога и комиссии Murr/);
-   assert.match(detail,p.regular?/Каждое продление подтверждаете отдельно/:/Комиссия выше/);
+   assert.match(detail,p.regular?/Каждое продление подтверждаете отдельно/:/Стоимость выше/);
    assert.ok(detail.includes('data-id="'+p.brand+(p.regular?'':'-regular')+'"'));
    assert.doesNotMatch(detail,/наценка|выпуск карты|17%|25%|минимальн.{0,6}риск/i);
   }
