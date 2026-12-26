@@ -2,6 +2,7 @@
 // The assistant only writes chat messages. It cannot change orders, accounts or prices.
 
 import {combineOffers} from './offers.mjs';
+import {paymentIntent} from './payment-request.mjs';
 import {productList,productOf} from './catalog.mjs';
 
 const DAY=24*3600*1000,HALF_HOUR=30*60*1000;
@@ -21,8 +22,8 @@ const RULES=`Ты автоматический помощник поддержк
 Как устроен магазин:
 - Предлагай только тарифы из текущего каталога. Если покупатель просит отсутствующий тариф, скажи, что он недоступен в Murr. Для заказов через поддержку называй только публичные цены из каталога в USD. Уточняй, за какой тариф и вариант оплаты указана сумма. При регулярной оплате отдельно назови первый платёж и цену продления. Если цены нет, её уточнит оператор. Не выдавай сумму прошлого заказа за текущую цену. До оплаты поддержка подтвердит итог с учётом налога по стране выставления счёта.
 - Для оформления через поддержку уточни только недостающие данные (сервис, тариф, страну выставления счёта и вариант оплаты). Передай вопрос оператору с пометкой [ОПЕРАТОР]. Не предлагай корзину и не проси оплатить до согласования. В свой аккаунт входит сам покупатель.
-- Для Claude и ChatGPT есть единоразовая и регулярная оплата. Каждое продление подтверждается отдельно, автоматических списаний Murr нет. Если старые чаты не нужны, можно рекомендовать новый аккаунт с регулярным продлением через Murr. Не оценивай вероятность блокировки и не обещай её отсутствие.
-- При единоразовой оплате замена не предусмотрена, даже если аккаунт пополняли через Murr. При блокировке Murr бесплатно заменяет аккаунт Claude или ChatGPT только при регулярной оплате через Murr. Для нового аккаунта замена действует, если покупатель продлевает подписку через Murr. Для ранее оплаченных заказов сохраняются условия на момент оплаты. По конкретной блокировке попроси только номер заказа и передай вопрос оператору с пометкой [ОПЕРАТОР]. Не решай сам, положена ли замена. Не обещай разблокировку или перенос переписки. Не проси данные входа и не предлагай обходить ограничения сервиса.
+- Для Claude и ChatGPT есть единоразовая и регулярная оплата. При регулярной оплате цена продления ниже первого платежа по тому же тарифу. Покупатель подтверждает каждое продление и его итоговую стоимость отдельно. Murr не списывает средства за продление автоматически. Если старые чаты не нужны, можно рекомендовать новый аккаунт с регулярным продлением через Murr. Не оценивай вероятность блокировки и не обещай её отсутствие.
+- При блокировке аккаунта Claude или ChatGPT Murr бесплатно заменяет его, только если покупатель регулярно продлевает подписку на этом же аккаунте через Murr. Покупка аккаунта, первый платёж при выборе регулярной оплаты и единоразовая оплата сами по себе не дают права на бесплатную замену. Не придумывай минимальное число платежей или продлений и сроки замены. Для ранее оплаченных заказов сохраняются условия на момент оплаты. По конкретной блокировке попроси только номер заказа и передай вопрос оператору с пометкой [ОПЕРАТОР]. Не решай сам, положена ли замена. Не обещай разблокировку, восстановление чатов или перенос переписки. Не проси данные входа и не предлагай обходить ограничения сервиса.
 - Для покупки через корзину нужен аккаунт и деньги на балансе аккаунта. Баланс ведётся в USDT и виден в личном кабинете. Баланс пополняет оператор после получения оплаты: для этого покупатель пишет в поддержку.
 - При покупке через корзину покупатель нажимает «В корзину» и оформляет заявку. Стоимость сразу списывается с баланса. Заявка появляется в личном кабинете во вкладке «Заказы».
 - Товары с пометкой «файлы сразу после оплаты» выдаются автоматически: файлы и ссылки открываются в заказе в личном кабинете сразу после покупки, оператор не нужен. Отменить такой заказ в кабинете нельзя. Если файл не открывается, передай вопрос оператору.
@@ -127,10 +128,18 @@ export function createAssistant({DB,key='',model,base,dailyLimit=1000,threadLimi
       q('SELECT CAST(COALESCE(SUM(amount_cents),0) AS BIGINT) AS cents FROM murr_ledger WHERE user_id=?',thread.slice(5)));
     const [history,counts,prices,orders,account,funds]=await run(...statements);
     const messages=history.results.reverse();
-    const last=messages.at(-1);
-    if(!last||last.author!=='user')return;
     // A person from the shop wrote here recently, so the conversation is theirs.
     if(messages.some(item=>item.author==='staff'&&!String(item.label).startsWith('bot')&&Date.now()-Date.parse(item.created)<HALF_HOUR))return;
+    // A previous wake may still be in flight when the buyer asks to pay.
+    // Do not hand payment instructions or their follow-ups back to the model.
+    const payment=messages.findLastIndex(m=>m.author==='user'&&paymentIntent(m.body));
+    if(payment>=0){
+      const reply=messages.findIndex((m,i)=>i>payment&&m.author==='staff'&&!String(m.label).startsWith('bot'));
+      if(reply<0)return;
+      messages.splice(0,reply+1);
+    }
+    const last=messages.at(-1);
+    if(!last||last.author!=='user')return;
     if(Number(counts.results[0].mine||0)>=threadLimit||Number(counts.results[0].everyone)>=dailyLimit){
       log('assistant-limit thread='+thread);return;
     }
@@ -140,11 +149,16 @@ export function createAssistant({DB,key='',model,base,dailyLimit=1000,threadLimi
     const handover=HANDOVER.test(content);HANDOVER.lastIndex=0;
     const body=clip(content.replace(HANDOVER,'').replace(/\*\*(.+?)\*\*/g,'$1').replace(/^#+\s*/gm,''),1000).trim()
       ||'Передаю ваш вопрос оператору. Он ответит в этом чате.';
-    const write=[q("INSERT INTO murr_messages (thread,author,label,body,created) VALUES (?,'staff','bot',?,?)",thread,body,new Date().toISOString())];
+    // Drop a stale model response if a payment request (or another message)
+    // arrived while the provider was processing the previous question.
+    const write=[q("INSERT INTO murr_messages (thread,author,label,body,created) SELECT ?,'staff','bot',?,? "+
+      'WHERE (SELECT MAX(seq) FROM murr_messages WHERE thread=?)=?',thread,body,new Date().toISOString(),thread,Number(last.seq))];
     // An answered question no longer waits for the owner. A handed-over one stays marked as new.
-    if(!handover)write.push(q("UPDATE murr_messages SET seen=1 WHERE thread=? AND author='user' AND seq<=?",thread,Number(last.seq)));
+    if(!handover)write.push(q("UPDATE murr_messages SET seen=1 WHERE thread=? AND author='user' AND seq<=? "+
+      "AND EXISTS (SELECT 1 FROM murr_messages WHERE thread=? AND author='staff' AND label='bot' AND seq>?)",thread,Number(last.seq),thread,Number(last.seq)));
     write.push(q("SELECT MAX(seq) AS seq FROM murr_messages WHERE thread=? AND author='staff' AND label='bot'",thread));
     const stored=await run(...write);
+    if(!stored[0].meta.changes)return;
     notifier?.answered(label,body,handover,Number(stored.at(-1).results[0].seq));
     log('assistant-reply thread='+thread+' handover='+handover+' tokens='+(usage.prompt_tokens??'?')+'/'+(usage.completion_tokens??'?'));
   }

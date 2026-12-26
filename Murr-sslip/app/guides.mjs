@@ -1,3 +1,4 @@
+import {claudeRoutes,liveClaudePaths} from './claude-pages.mjs';
 import {storeRoutes} from './store-pages.mjs';
 import {storeHeader,storeDialogs} from './store-shell.mjs';
 import {englishLessons,englishMaterials} from './guides-en.mjs';
@@ -397,8 +398,8 @@ export const copyScript='('+copyExamples.toString()+')();';
 
 const pathOf=g=>'/materials/'+g.key;
 const paths=['/guides', ...lessons.map(g=>g.path), ...notes.map(pathOf)];
-export const pageNames=new Map([['/','Главная'],...storeRoutes,['/guides','Справочник Murr'],...lessons.map(g=>[g.path,g.label]),...notes.map(g=>[pathOf(g),g.name])]);
-const entryPaths=new Set(['/',...storeRoutes.keys(),...paths,...paths.map(path=>'/en'+path)]);
+export const pageNames=new Map([['/','Главная'],...storeRoutes,...claudeRoutes,['/guides','Справочник Murr'],...lessons.map(g=>[g.path,g.label]),...notes.map(g=>[pathOf(g),g.name])]);
+const entryPaths=new Set(['/',...storeRoutes.keys(),...claudeRoutes.keys(),...paths,...paths.map(path=>'/en'+path)]);
 export const knownLanding=path=>entryPaths.has(path)?path:null;
 
 // Bootstrap each editorial URL from its original, unambiguous product signature.
@@ -427,12 +428,22 @@ const edited=new Map([
   ...['compare-pdf','meeting-notes','excel-ads','md','usage-limits','projects']
     .map(slug=>['/guides/claude-'+slug,{ru:'2026-12-26',en:'2026-12-26'}])
 ]);
+// The store and the guide bindings can be provisioned independently.
+// A missing table must not hide other live pages or mask unrelated errors.
+const withoutTable=fallback=>error=>{
+  if(/no such table: (?:main\.)?murr_(?:guide_)?products\b/i.test(error.message)||
+     (error.code==='42P01'&&/\bmurr_(?:guide_)?products\b/.test(error.message)))return fallback;
+  throw error;
+};
 export async function guideMap(base,DB){
-  const active=await listings(DB);
+  const [active,subscriptions]=DB?.prepare?await Promise.all([
+    listings(DB).catch(withoutTable(new Map())),
+    liveClaudePaths(DB).catch(withoutTable([]))
+  ]):[new Map(),[]];
   const pages=['/guides',...lessons.map(g=>g.path),...notes.filter(g=>active.has(g.key)).map(pathOf)];
   return '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n'+
     '<url><loc>'+esc(base)+'/</loc></url>\n'+
-    [...storeRoutes.keys()].map(path=>'<url><loc>'+esc(base+path)+'</loc></url>\n').join('')+pages.flatMap(path=>{
+    [...storeRoutes.keys(),...subscriptions].map(path=>'<url><loc>'+esc(base+path)+'</loc></url>\n').join('')+pages.flatMap(path=>{
       const urls=locales(base,path);
       const alternates=Object.entries(urls).map(([lang,url])=>'<xhtml:link rel="alternate" hreflang="'+lang+'" href="'+esc(url)+'"/>').join('');
       return Object.entries(urls).map(([lang,url])=>{

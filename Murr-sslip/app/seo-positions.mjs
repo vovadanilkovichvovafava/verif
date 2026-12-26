@@ -56,7 +56,7 @@ export function readPositions(input){
    let url;
    try{url=new URL(key,'https://murr.ac/')}catch{fail(n)}
    if(!/^https?:$/.test(url.protocol)||!['murr.ac','www.murr.ac'].includes(url.hostname)||
-      !/^\/(?:(?:prices|payment|support)|(?:en\/)?(?:guides|materials)(?:\/[a-z0-9-]+)?)?$/.test(url.pathname)){skipped++;continue}
+      !/^\/(?:(?:prices|payment|support|claude\/(?:pro|max|ultra))|(?:en\/)?(?:guides|materials)(?:\/[a-z0-9-]+)?)?$/.test(url.pathname)){skipped++;continue}
   }
   if(rows.has(key))throw Error('В таблице есть повторяющиеся строки. Проверьте раздел и период выгрузки.');
   const c=integer(cells[clicks],n),v=integer(cells[views],n),p=cells[pos].replace(',','.');

@@ -149,15 +149,19 @@ try{
  assert.match(await owner('/admin/seo/import'),/import\.js/);
  await checkTools(first,db);
  const offline=await owner('/api/admin/search?days=14');
- assert.equal(offline.keywords.length,164);
- assert.equal(offline.topics.length,16);
- assert.equal(new Set(offline.keywords.map(k=>k.toLowerCase().trim())).size,164);
+ assert.equal(offline.keywords.length,169);
+ assert.equal(offline.topics.length,19);
+ assert.equal(new Set(offline.keywords.map(k=>k.toLowerCase().trim())).size,169);
  assert.deepEqual(offline.keywords,offline.topics.flatMap(t=>t.phrases));
  for(const t of offline.topics){
-  if(['/','/prices','/payment'].includes(t.path)){assert.match(await first(t.path),/<h1>/);continue}
+  if(['/','/prices','/payment','/claude/pro','/claude/max','/claude/ultra'].includes(t.path)){
+   assert.match(await first(t.path),/<h1(?:\s|>)/);continue
+  }
   assert.match(t.path,/^\/guides(?:\/[a-z-]+)?$/);
   for(const path of [t.path,'/en'+t.path])assert.match(await first(path),/<h1>/);
  }
+ for(const query of ['купить клод','клод подписка'])assert.ok(offline.topics.find(t=>t.path==='/').phrases.includes(query));
+ for(const tier of ['pro','max','ultra'])assert.ok(offline.topics.find(t=>t.path==='/claude/'+tier).phrases.includes('купить claude '+tier));
  assert.equal(offline.sales.buyers,0);
  const sameDates=await owner('/api/admin/seo?days=14&through=yesterday');
  assert.deepEqual([sameDates.since,sameDates.today,sameDates.days,sameDates.throughYesterday],[offline.start,offline.end,14,true]);
@@ -218,6 +222,17 @@ try{
  assert.deepEqual([b.sessions,b.visitors,b.total],[3,2,5]);
  db.exec("UPDATE murr_visits SET day='2020-01-01' WHERE search_engine='Google'");
  assert.equal((await read(90)).sessions,1);
+ for(const [tier,referrer] of [['pro',google],['max',yandex],['ultra',google]]){
+  const landing='/claude/'+tier,visitor=browser();
+  const page=await visitor(landing);
+  assert.match(page,/src="\/reading\.js"/);
+  let opened;
+  runInNewContext(js,{URL,URLSearchParams,document:{referrer},location:{pathname:landing,search:''},
+    navigator:{language:'ru'},fetch:(route,opts)=>opened=visitor(route,JSON.parse(opts.body))});
+  await opened;
+  assert.ok((await read()).pages.some(p=>p.name===landing&&p.n===1),landing);
+  assert.ok((await owner('/admin/seo')).includes('Claude '+tier[0].toUpperCase()+tier.slice(1)),landing);
+ }
  console.log('PASS SEO attribution, first landing, cookie reuse, admin tools, cost validation, owner permissions, pre-upgrade data, charts and filters');
 }finally{
  db?.close();

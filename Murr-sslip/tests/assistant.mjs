@@ -26,11 +26,13 @@ if(process.env.TEST_DATABASE_URL)env.DATABASE_URL=process.env.TEST_DATABASE_URL;
 
 // The stand-in records what it was sent and answers by the buyer's last words.
 const calls=[];
+const slowReply=Promise.withResolvers();
 const provider=createServer(async(req,res)=>{
  const chunks=[];for await(const chunk of req)chunks.push(chunk);
  const body=JSON.parse(Buffer.concat(chunks).toString('utf8'));
  calls.push({path:req.url,auth:req.headers.authorization,body});
  const asked=body.messages.at(-1).content;
+ if(asked==='Какие есть тарифы?')await slowReply.promise;
  if(asked.includes('сбой')){res.writeHead(402,{'content-type':'application/json'});return res.end(JSON.stringify({error:{code:402,message:'Insufficient credits'}}))}
  const content=asked.includes('человек')?'Передаю ваш вопрос оператору, он ответит в этом чате.\n[ОПЕРАТОР]':'**Здравствуйте!** Claude Pro стоит 20 USDT в месяц.';
  res.writeHead(200,{'content-type':'application/json'});
@@ -106,11 +108,22 @@ try{
  assert.match(catalogue,/Подписка ChatGPT \(через поддержку\) — Plus — 68 USD\./);
  assert.match(catalogue,/ChatGPT · Единоразовая оплата \(через поддержку\) — Plus — 63 USD\./);
  assert.match(catalogue,/ChatGPT · Регулярная оплата \(через поддержку\) — Plus — первый платёж 68 USD, продление 44 USD\./);
+ // Check the benefit stated in the terms against every published regular tariff.
+ const regular=offers.filter(p=>p.regular);
+ assert.ok(regular.length);
+ for(const offer of regular){
+  assert.ok(offer.tiers.length);
+  for(const tier of offer.tiers)assert.ok(tier.amount<tier.first,offer.name+' '+tier.name);
+ }
  const terms=await buyer('/terms');
+ assert.match(terms,/не гарантирует перенос истории переписки/);
+ assert.match(brief.content,/Не обещай разблокировку, восстановление чатов или перенос переписки/);
  for(const text of [terms,brief.content]){
-  assert.match(text,/При единоразовой оплате замена не предусмотрена, даже если аккаунт пополняли через Murr/);
-  assert.match(text,/только при регулярной оплате через Murr/);
-  assert.match(text,/Для нового аккаунта [^.]+продлевает подписку через Murr/);
+  assert.match(text,/бесплатно заменяет его, только если (?:Пользователь|покупатель) регулярно продлевает подписку на этом же аккаунте через Murr/);
+  assert.match(text,/Покупка аккаунта, первый платёж при выборе регулярной оплаты и единоразовая оплата сами по себе не дают права на бесплатную замену/);
+  assert.match(text,/цена продления ниже первого платежа по тому же тарифу/);
+  assert.match(text,/подтверждает каждое продление и его итоговую стоимость отдельно/);
+  assert.match(text,/Murr не списывает средства за продление автоматически/);
   assert.match(text,/Для ранее оплаченных заказов сохраняются условия/);
   assert.match(text,/налога[^.]+стран[ые] выставления счёта/);
  }
@@ -158,14 +171,31 @@ try{
  assert.match(output,/\[assistant\] assistant-failed thread=guest-[a-f0-9]{32} status=402 Insufficient credits/);
  assert(!output.includes(secret));
 
+ // A payment request overtakes an ordinary question while the model is busy.
+ // Do not show the old reply or send this request and its details to the provider.
+ const payment=browser();
+ await payment('/api/support',200,{body:'Какие есть тарифы?'});
+ for(let i=0;i<40&&calls.length<5;i++)await pause(50);
+ assert.equal(calls.length,5);
+ const quote=await payment('/api/support',200,{body:'Хочу оплатить Claude, PRIVATE_QUOTE'});
+ assert.equal(quote.assistant,false);
+ const details=await payment('/api/support',200,{body:'Тариф Pro, PRIVATE_DETAILS'});
+ assert.equal(details.assistant,false);
+ slowReply.resolve();
+ await pause(500);
+ assert.equal(calls.length,5);
+ assert.doesNotMatch(JSON.stringify(calls),/PRIVATE_QUOTE|PRIVATE_DETAILS/);
+ assert.deepEqual((await payment('/api/support')).messages.map(m=>m.author),['user','user','user']);
+ assert.equal((await owner('/api/admin/support')).threads[0].unread,3);
+
  // Switched off, it neither answers nor calls the provider. The setting survives a restart.
  assert.equal((await owner('/api/admin/assistant',200,{enabled:false})).enabled,false);
  const fourth=browser();
  assert.equal((await fourth('/api/support',200,{body:'Есть кто-нибудь?'})).assistant,false);
- await pause(500);assert.equal(calls.length,4);
+ await pause(500);assert.equal(calls.length,5);
  await stop();await start();
  await owner('/login?next=admin',303,'password='+encodeURIComponent(password),true);
  desk=await owner('/api/admin/assistant');
  assert.equal(desk.enabled,false);assert.equal(desk.notes,'Выдача занимает до 15 минут.');
  console.log('PASS assistant reply, request to OpenRouter, handover to the owner, silence after a human reply, owner notes, provider failure, switch off on '+(env.DATABASE_URL?'PostgreSQL':'SQLite'));
-}finally{await stop();provider.close();rmSync(dir,{recursive:true,force:true})}
+}finally{slowReply.resolve();await stop();provider.close();rmSync(dir,{recursive:true,force:true})}

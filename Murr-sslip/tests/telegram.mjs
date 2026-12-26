@@ -17,7 +17,7 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const read=async req=>{const chunks=[];for await(const chunk of req)chunks.push(chunk);return JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}')};
 
 // Telegram: records what the bot sends and hands it the updates the test queues.
-const sent=[],edits=[],acks=[],pending=[];
+const sent=[],edits=[],acks=[],pending=[],prompts=[];
 let serial=100,updateId=1;
 const telegram=createServer(async(req,res)=>{
  const body=await read(req),method=req.url.split('/').pop();
@@ -35,7 +35,7 @@ const telegram=createServer(async(req,res)=>{
 });
 telegram.listen(14777,'127.0.0.1');
 const provider=createServer(async(req,res)=>{
- await read(req);
+ prompts.push(await read(req));
  res.writeHead(200,{'content-type':'application/json'});
  res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'Claude Pro стоит 20 USDT в месяц.'}}],usage:{prompt_tokens:900,completion_tokens:20}}));
 });
@@ -172,8 +172,44 @@ try{
  // A reply to a message that is not an assistant answer is ignored.
  push({message:{message_id:901,chat:{id:Number(team),type:'supergroup'},from:{first_name:'Анна'},text:'Просто разговор',reply_to_message:{message_id:card.message_id,from:{is_bot:true},text:card.text}}});
 
+ // A payment enquiry goes to the existing team once, only on a real submission.
+ // Neither the Telegram card nor the model receives the buyer's details.
+ const paymentStart=sent.length,beforePrompts=prompts.length,payer=browser();
+ await payer('/api/account/register',200,{login:'quote_buyer',password:'long-enough-2'});
+ await payer('/api/support?open=1');
+ await payer('/api/support',400,{body:'   ',payment:'claude:regular'});
+ const ownerTest=await owner('/api/support',200,{body:'Хочу оплатить ChatGPT'});
+ await owner('/api/admin/support?message='+ownerTest.messages.at(-1).id,404);
+ const quote='Здравствуйте! Интересует «Claude · Регулярная оплата». Подскажите полную сумму и порядок оплаты. Тариф — Pro, страна выставления счёта — PRIVATE_KEYWORD';
+ const offer=await payer('/api/support',200,{body:quote});
+ assert.equal(offer.assistant,false);
+ const firstId=offer.messages.at(-1).id;
+ const notice=async(id,title)=>{
+   const card=await message('💳 Заявка на оплату №'+id+'\n');
+   assert.equal(String(card.chat_id),team);
+   assert.equal(card.text,'💳 Заявка на оплату №'+id+'\n'+title+'\nОплата не подтверждена. Согласуйте сумму с клиентом.\n'+origin+'/admin?message='+id+'#support');
+   assert.equal(card.reply_markup,undefined);
+   assert.equal(card.disable_web_page_preview,true);
+ };
+ await notice(firstId,'Claude · Регулярная оплата');
+ await payer('/api/admin/support?message='+firstId,401);
+ const opened=await owner('/api/admin/support?message='+firstId);
+ assert.equal(opened.messages[0].body,quote);
+ assert.equal(opened.buyer.login,'quote_buyer');
+ assert.equal((await payer('/api/support',200,{body:'Страна выставления счёта PRIVATE_FOLLOWUP'})).assistant,false);
+ const refill=await payer('/api/support',200,{body:'Хочу пополнить баланс, PRIVATE_TOPUP'});
+ assert.equal(refill.assistant,false);
+ await notice(refill.messages.at(-1).id,'Пополнение баланса Murr');
+ const direct=await payer('/api/messages',200,{body:'Нужно оплатить ChatGPT разово, PRIVATE_DIRECT'});
+ await notice(direct.messages.at(-1).id,'ChatGPT · Единоразовая оплата');
+ const account=await payer('/api/me');
+ assert.equal(account.balance,0);assert.deepEqual(account.ledger,[]);assert.deepEqual(account.orders,[]);
+ assert.equal((await owner('/api/admin/support')).threads.find(t=>t.thread===opened.thread).unread,2);
  await owner('/api/admin/telegram',200,{test:true});
  await message('Проверка уведомлений Murr');
+ assert.equal(sent.slice(paymentStart,-1).length,3);
+ assert.doesNotMatch(JSON.stringify(sent.slice(paymentStart)),/quote_buyer|PRIVATE_/);
+ assert.equal(prompts.length,beforePrompts);
  assert(!output.includes(token));
  assert.match(output,/\[telegram\] telegram-order order=[0-9A-F]{8} status=working by=Анна/);
 
@@ -185,8 +221,9 @@ try{
  link=await owner('/api/admin/telegram',200,{chat:null});
  assert.equal(link.chat,null);assert.deepEqual(link.found,[{id:team,title:'Murr · команда',type:'supergroup'}]);
  const quiet=sent.length;
+ await buyer('/api/support',200,{body:'Как пополнить баланс?'});
  await buyer('/api/orders',200,order('cp',20));
  await pause(1500);
  assert.equal(sent.length,quiet);
- console.log('PASS team chat link, order notice and buttons, evening list, support and assistant notices, rating, correction on '+(env.DATABASE_URL?'PostgreSQL':'SQLite'));
+ console.log('PASS team chat link, order notice and buttons, evening list, support and assistant notices, private payment enquiries, rating, correction on '+(env.DATABASE_URL?'PostgreSQL':'SQLite'));
 }finally{await stop();telegram.close();provider.close();telegram.closeAllConnections();provider.closeAllConnections();rmSync(dir,{recursive:true,force:true})}

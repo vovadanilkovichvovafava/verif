@@ -3,8 +3,16 @@
 export const topics=[
   {label:"Покупка Claude",path:'/',phrases:[
     "купить клод","клод подписка","купить подписку клод","клод купить подписку",
-    "подписка клод","купить подписку claude","купить claude","claude подписка",
-    "купить клод про","купить claude pro","подписка claude pro","купить claude max"
+    "подписка клод","купить подписку claude","купить claude","claude подписка"
+  ]},
+  {label:"Покупка Claude Pro",path:'/claude/pro',phrases:[
+    "купить клод про","купить claude pro","подписка claude pro"
+  ]},
+  {label:"Покупка Claude Max",path:'/claude/max',phrases:[
+    "купить claude max","купить клод макс","подписка claude max"
+  ]},
+  {label:"Покупка Claude Ultra",path:'/claude/ultra',phrases:[
+    "купить claude ultra","купить клод ультра","подписка claude ultra"
   ]},
   {label:"Цены Murr",path:'/prices',phrases:[
     "клод подписка цена","стоимость клод про","цены murr","стоимость подписки claude max"

@@ -2,6 +2,7 @@
 import {DatabaseSync} from 'node:sqlite';
 import worker from '../app/worker.mjs';
 import {knownLanding,studyLinks,teamCost} from '../app/guides.mjs';
+import {auditPages} from '../app/seo-audit.mjs';
 import {spawn} from 'node:child_process';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
@@ -27,6 +28,7 @@ const paths=[...examples.keys(),'/guides/claude-plans','/guides/claude-team-seat
  '/guides/claude-md','/guides/claude-usage-limits','/guides/claude-projects'];
 const keys=[...examples.values()],material=key=>'/materials/'+key;
 const free=['/guides',...paths];
+const subscriptions=['/claude/pro','/claude/max','/claude/ultra'];
 const localized=urls=>urls.flatMap(p=>[p,'/en'+p]);
 const languages=['','/en'];
 const productId=key=>'sku-'+key;
@@ -87,7 +89,7 @@ function storeShell(html,path){
  });
  assert.equal(new Set(icons).size,marks.length,path+' distinct illustrations');
  const selected=anchors.filter(([,a])=>attr(a,'aria-current')==='page');
- assert.deepEqual(selected.map(([,a])=>attr(a,'href')),[path.startsWith('/guides/')?'/guides':path],path+' active section');
+ assert.deepEqual(selected.map(([,a])=>attr(a,'href')),[path.startsWith('/guides/')?'/guides':subscriptions.includes(path)?'/prices':path],path+' active section');
  assert.match(header,/<a\b[^>]*class="brand"[^>]*>\s*<svg\b[^>]*viewBox="0 0 46 44"/,path+' Murr cat');
  for(const action of ['saved','cart','user','menu']){
   assert.equal(tags(header,'button').filter(tag=>attr(tag,'data-a')===action).length,1,path+' '+action+' button');
@@ -185,7 +187,7 @@ async function checkPages(active,full=false){
  const home=(await samePage('/')).text;
  checkIndex(home,'/',active);
  const shell=storeShell(home,'/');
- if(full)for(const path of ['/prices','/payment','/support']){
+ if(full)for(const path of ['/prices','/payment','/support',...subscriptions]){
   assert.deepEqual(storeShell((await samePage(path)).text,path),shell,path+' inconsistent storefront shell');
  }
  const titles=new Set(),available=localized([...free,...active.map(material)]);
@@ -232,10 +234,25 @@ async function checkPages(active,full=false){
  const sitemap=await samePage('/sitemap.xml');
  assert.match(sitemap.headers.get('content-type')||'',/^(application|text)\/xml\b/i);
  const urls=Array.from(sitemap.text.matchAll(/<loc>\s*([^<]+?)\s*<\/loc>/gi),m=>m[1]);
- assert.deepEqual(urls.sort(),['/','/prices','/payment','/support',...available].map(path=>origin+path).sort());
+ assert.deepEqual(urls.sort(),['/','/prices','/payment','/support',...subscriptions,...available].map(path=>origin+path).sort());
+ if(full){
+  const pages=await Promise.all(urls.map(async url=>{
+   const path=new URL(url).pathname;
+   return {path,status:200,html:(await call(path)).text};
+  }));
+  const audit=auditPages(origin,pages);
+  for(const path of subscriptions){
+   const row=audit.find(item=>item.path===path);
+   assert.deepEqual(row.issues,[],path);
+   assert.ok(row.incoming>0,path+' linked from another public page');
+   const redirect=await call(path+'/?utm_source=x',308);
+   assert.equal(redirect.headers.get('location'),path+'?utm_source=x');
+   await call(path,200,'HEAD');
+  }
+ }
  for(const [,block] of sitemap.text.matchAll(/<url>(.*?)<\/url>/g)){
   const page=block.match(/<loc>(.*?)<\/loc>/)[1].slice(origin.length).replace(/^\/en\//,'/');
-  if(['/','/prices','/payment','/support'].includes(page)){assert.equal(tags(block,'xhtml:link').length,0);continue}
+  if(['/','/prices','/payment','/support',...subscriptions].includes(page)){assert.equal(tags(block,'xhtml:link').length,0);continue}
   assert.deepEqual(tags(block,'xhtml:link').map(t=>[attr(t,'hreflang'),attr(t,'href')]),[['ru',origin+page],['en',origin+'/en'+page]]);
  }
 }
@@ -319,13 +336,19 @@ try{
   await stop();await start('public');
   await checkPages(['tables','code']);
   assert.equal(db.prepare("SELECT product_id FROM murr_guide_products WHERE slug='support'").get().product_id,'sku-support');
+  db.exec("UPDATE murr_products SET available=0 WHERE id='cm'");
+  const lost=await call('/claude/max',404);
+  assert.equal(lost.headers.get('x-robots-tag'),'noindex');
+  const xml=(await call('/sitemap.xml')).text;
+  assert.ok(!xml.includes(origin+'/claude/max'));
+  assert.ok(xml.includes(origin+'/claude/pro')&&xml.includes(origin+'/claude/ultra'));
  }finally{db.close()}
  await stop();
  await start('private');
  const closed=(await samePage('/robots.txt')).text;
  assert.match(closed,/^Disallow:\s*\/\s*$/im);
  assert.doesNotMatch(closed,/^Sitemap:/im);
- for(const path of ['/prices','/payment','/support','/visual/store.png','/sitemap.xml','/guides/feed.xml','/en/guides/feed.xml','/team-cost.js','/examples/duplicates.csv','/books-demo.js',...localized([...free,...keys.map(material)])]){
+ for(const path of ['/prices','/payment','/support',...subscriptions,'/visual/store.png','/sitemap.xml','/guides/feed.xml','/en/guides/feed.xml','/team-cost.js','/examples/duplicates.csv','/books-demo.js',...localized([...free,...keys.map(material)])]){
   for(const agent of agents)await call(path,[401,404],'GET',agent);
   await call(path,[401,404],'HEAD');
  }

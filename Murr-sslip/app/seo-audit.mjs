@@ -1,5 +1,6 @@
 // Audit a supplied snapshot of Murr's public HTML. Nothing here requests URLs,
 // reads the database or follows links outside the supplied set of pages.
+import {claudeRoutes} from './claude-pages.mjs';
 const editorial=/^\/(?:en\/)?(?:guides|materials)(?:\/|$)/;
 const language=path=>path.startsWith('/en/')?'en':'ru';
 const strip=html=>html.replace(/<!--[\s\S]*?-->|<(script|style|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,'');
@@ -63,7 +64,7 @@ function snapshot({path,html,status,robots},origin){
  data.ids=new Set(Array.from(body.matchAll(/\sid\s*=\s*["']([^"']+)["']/gi),m=>m[1]));
  for(const a of tags(body,'a')){
   const to=resolve(a.href,url);
-  if(!to||to.origin!==origin||!editorial.test(to.pathname))continue;
+  if(!to||to.origin!==origin||(!editorial.test(to.pathname)&&!claudeRoutes.has(to.pathname)))continue;
   // The syndication feeds intentionally stay outside the HTML sitemap.
   if(to.pathname==='/guides/feed.xml'||to.pathname==='/en/guides/feed.xml')continue;
   if(!outgoing.has(to.pathname))outgoing.set(to.pathname,new Set());

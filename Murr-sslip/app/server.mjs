@@ -6,6 +6,7 @@ import {promisify} from 'node:util';
 import {gzip} from 'node:zlib';
 import {join} from 'node:path';
 import {publishAccountRates} from './rates.mjs';
+import {claudeRoutes,claudePage} from './claude-pages.mjs';
 import {storePage,storeRoutes} from './store-pages.mjs';
 import {createPublicMetrics} from './public-metrics.mjs';
 import {readdirSync} from 'node:fs';
@@ -17,6 +18,7 @@ import {livePage,liveScript,returnScript} from './seo-live.mjs';
 import {positionsPage,positionsScript} from './seo-positions.mjs';
 import {createCatalog,fileLimit,pictureLimit} from './catalog.mjs';
 import {createShop} from './shop.mjs';
+import {messageNumber} from './payment-request.mjs';
 import {createAssistant} from './assistant.mjs';
 import {createNotifier} from './telegram.mjs';
 import {createReach} from './reach.mjs';
@@ -328,7 +330,7 @@ async function handle(req,res){
  if(open&&read&&(path==='/campaign-math.js'||path==='/copy-example.js'))return send(res,200,method==='HEAD'?'':path==='/campaign-math.js'?adDemoScript:copyScript,'text/javascript; charset=utf-8');
  if(open&&read&&path==='/books-demo.js')return send(res,200,method==='HEAD'?'':booksDemoScript,'text/javascript; charset=utf-8');
  if(open&&read&&path==='/reading.js')return send(res,200,method==='HEAD'?'':readingScript,'text/javascript; charset=utf-8');
- if(read&&(storeRoutes.has(path.replace(/\/+$/,''))||path==='/sitemap.xml'||path==='/en/guides'||path.startsWith('/en/guides/')||path.startsWith('/en/materials/')||path==='/guides'||path==='/team-cost.js'||path.startsWith('/guides/')||path.startsWith('/materials/'))){
+ if(read&&(claudeRoutes.has(path.replace(/\/+$/,''))||storeRoutes.has(path.replace(/\/+$/,''))||path==='/sitemap.xml'||path==='/en/guides'||path.startsWith('/en/guides/')||path.startsWith('/en/materials/')||path==='/guides'||path==='/team-cost.js'||path.startsWith('/guides/')||path.startsWith('/materials/'))){
    if(!open)return send(res,404,'Не найдено');
    if(path==='/team-cost.js')return send(res,200,method==='HEAD'?'':costScript,'text/javascript; charset=utf-8');
    if(path==='/sitemap.xml')return send(res,200,method==='HEAD'?'':await guideMap(origin.origin,DB),'application/xml; charset=utf-8');
@@ -336,7 +338,8 @@ async function handle(req,res){
     return send(res,200,method==='HEAD'?'':guideFeed(origin.origin,path.startsWith('/en/')),'application/rss+xml; charset=utf-8');
    }
    const canonical=path.replace(/\/+$/,'');
-   const html=storeRoutes.has(canonical)?await storePage(canonical,origin.origin,DB):await guidePage(canonical,origin.origin,DB);
+   const renderer=claudeRoutes.has(canonical)?claudePage:storeRoutes.has(canonical)?storePage:guidePage;
+   const html=await renderer(canonical,origin.origin,DB);
    if(html===null){
     if(method==='GET')publisher.missing(canonical);
     const en=path.startsWith('/en/'),title=en?'Page not found':'Страница не найдена';
@@ -376,8 +379,12 @@ async function handle(req,res){
    sessions.delete(key);res.setHeader('Clear-Site-Data','"storage"');
    return redirect(res,'/login',cookie('',0))
  }
- const requested=url.searchParams.get('next'),next=['shop','seo','positions','google','yandex','import',...toolPaths].includes(requested)?requested:'admin';
- const destination=toolPaths.includes(next)||next==='import'?'/admin/seo/'+next:['google','yandex'].includes(next)?'/admin/seo/positions?source='+next:{shop:'/',seo:'/admin/seo',positions:'/admin/seo/positions',admin:'/admin'}[next];
+ const requested=url.searchParams.get('next');
+ // Login accepts a numeric support reference, never a user-provided redirect URL.
+ const reference=open&&requested?.startsWith('message-')?messageNumber(requested.slice(8)):null;
+ const next=reference?'message-'+reference:['shop','seo','positions','google','yandex','import',...toolPaths].includes(requested)?requested:'admin';
+ const destination=reference?'/admin?message='+reference+'#support':
+   toolPaths.includes(next)||next==='import'?'/admin/seo/'+next:['google','yandex'].includes(next)?'/admin/seo/positions?source='+next:{shop:'/',seo:'/admin/seo',positions:'/admin/seo/positions',admin:'/admin'}[next];
  if(path==='/login'){
    if(read)return auth?redirect(res,destination):page(res,next);
    if(method!=='POST'||req.headers['content-type']?.split(';')[0]!=='application/x-www-form-urlencoded')return send(res,415);
@@ -417,7 +424,10 @@ async function handle(req,res){
    return redirect(res,'/login?next='+(['google','yandex'].includes(source)?source:'positions'));
   }
   if(read&&path==='/admin/seo')return redirect(res,'/login?next=seo');
-  if(read&&['/admin','/admin/'].includes(path))return redirect(res,'/login?next=admin');
+  if(read&&['/admin','/admin/'].includes(path)){
+   const seq=open&&url.searchParams.getAll('message').length===1&&messageNumber(url.searchParams.get('message'));
+   return redirect(res,'/login?next='+(seq?'message-'+seq:'admin'));
+  }
   if(read&&path==='/'&&!open)return redirect(res,'/login?next=shop');
   if(!open||path.startsWith('/admin')||path.startsWith('/api/admin'))return send(res,401,JSON.stringify({error:'Войдите в Murr ещё раз.'}),json);
   const api=path.startsWith('/api/');

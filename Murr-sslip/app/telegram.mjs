@@ -2,6 +2,7 @@
 // From the chat the team moves an order along, rates an assistant reply or corrects it, and gets an evening list of open orders.
 // It stays off until TELEGRAM_BOT_TOKEN is set. Team actions work only in the chosen chat.
 // Private chats with the bot belong to buyers and are handled in reach.mjs.
+import {messageNumber,paymentTitle} from './payment-request.mjs';
 
 const GAP=1100;
 const clip=(value,limit)=>String(value??'').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g,'').slice(0,limit);
@@ -44,7 +45,8 @@ export function createNotifier({DB,token='',chat='',base,site,zone='Europe/Mosco
     draining=true;
     try{
       while(queue.length&&target){
-        const {text,markup}=queue[0];
+        const {text,markup,recipient}=queue[0];
+        if(recipient&&target.id!==recipient){queue.shift();continue}
         try{await call('sendMessage',{chat_id:target.id,text,disable_web_page_preview:true,...(markup?{reply_markup:markup}:{})});queue.shift()}
         catch(err){
           if(err.status===429&&err.wait<=60){await sleep((err.wait||1)*1000);continue}
@@ -55,10 +57,10 @@ export function createNotifier({DB,token='',chat='',base,site,zone='Europe/Mosco
       }
     }finally{draining=false}
   }
-  function notify(text,markup){
+  function notify(text,markup,recipient){
     if(!configured||!target)return;
     if(queue.length>=200){queue.shift();log('telegram-queue-full')}
-    queue.push({text:clip(text,3900),markup});
+    queue.push({text:clip(text,3900),markup,recipient});
     drain();
   }
 
@@ -89,6 +91,12 @@ export function createNotifier({DB,token='',chat='',base,site,zone='Europe/Mosco
   }
 
   const where=part=>site+'/admin#'+part;
+  function payment(seq,intent){
+    const title=paymentTitle(intent);
+    if(!title||!messageNumber(seq)||!target?.id.startsWith('-'))return;
+    notify('💳 Заявка на оплату №'+seq+'\n'+title+'\nОплата не подтверждена. Согласуйте сумму с клиентом.\n'+
+      site+'/admin?message='+seq+'#support',undefined,target.id);
+  }
   const line=o=>'№ '+short(o.id)+' · '+clip(o.customer,60)+' · '+o.items.map(item=>clip(item.name,60)+' × '+item.qty).join(', ')+' · '+number(o.total)+' USDT';
   const order=o=>o.auto?notify('⚡ Автовыдача, заказ № '+short(o.id)+'\nПокупатель: '+clip(o.customer,60)+'\n'+
     o.items.map(item=>clip(item.name,60)+' × '+item.qty).join('\n')+'\nСумма: '+number(o.total)+' USDT, '+(o.paid?'оплачено с баланса':'не оплачено')+(o.source?'\nОткуда: '+clip(o.source,150):'')+'\nФайлы уже у покупателя, делать ничего не нужно.')
@@ -255,5 +263,5 @@ export function createNotifier({DB,token='',chat='',base,site,zone='Europe/Mosco
     const result=await call('sendMessage',{chat_id:expected,text,disable_web_page_preview:true});
     return String(result?.chat?.id)===expected;
   }
-  return {configured,start,state,find,choose,forget,test,digest,order,asked,answered,silent,direct,sendSeoDigest};
+  return {configured,start,state,find,choose,forget,test,digest,order,asked,payment,answered,silent,direct,sendSeoDigest};
 }

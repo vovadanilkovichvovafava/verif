@@ -8,6 +8,22 @@ import {DatabaseSync} from 'node:sqlite';
 import {tmpdir} from 'node:os';
 import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
+import {paymentIntent,paymentTitle,messageNumber} from '../app/payment-request.mjs';
+for(const [body,expected] of [
+ ['Здравствуйте! Интересует «Claude · Единоразовая оплата». Подскажите полную сумму и порядок оплаты. Тариф — …, страна выставления счёта — …','claude:once'],
+ ['Здравствуйте! Интересует «ChatGPT · Регулярная оплата». Подскажите полную сумму и порядок оплаты. Тариф — …, страна выставления счёта — …','chatgpt:regular'],
+ ['Здравствуйте! Хочу оформить «Подписка ChatGPT». Подтвердите стоимость и подскажите, что нужно для оформления.','chatgpt:new'],
+ ['Хочу продлить подписку Клода','claude:renew'],['Как оплатить Чат ГПТ?','chatgpt:pay'],
+ ['Как пополнить баланс?','balance'],['Хочу пополнить счёт Murr','balance'],
+ ['Хочу купить подписку Claude и ChatGPT','both:new'],['Пришлите реквизиты','other:pay'],
+ ['Готов купить подписку','other:new'],['Оплата ChatGPT','chatgpt:pay']
+])assert.equal(paymentIntent(body),expected,body);
+for(const body of ['','Когда выдадут заказ?', 'Какой баланс?', 'Сколько стоит Claude Pro?', 'Я уже оплатил ChatGPT',
+ 'Я пополнил баланс, проверьте', 'Не хочу оплачивать Claude', 'Оплата ChatGPT не проходит', 'Как отменить регулярную оплату Claude?',
+ 'Ошибка при попытке пополнить баланс', 'Оплата Claude, нужен возврат', 'Чем отличается регулярная оплата от единоразовой?'])
+ assert.equal(paymentIntent(body),'',body);
+assert.equal(paymentTitle('untrusted:regular'),'');
+for(const seq of ['0','00','1e2','-1','1.2','9223372036854775807'])assert.equal(messageNumber(seq),null);
 const dir=mkdtempSync(tmpdir()+'/murr-shop-');
 const origin='http://127.0.0.1:14770',password=randomUUID();
 const env={...process.env,PUBLIC_ORIGIN:origin,PORT:'14770',DATA_DIR:dir,MURR_PASSWORD:password,MURR_STOREFRONT:'public',MURR_FX_FIXED:'EUR=0.9,RUB=90.5'};
@@ -59,6 +75,22 @@ try{
  const threads=(await owner('/api/admin/support')).threads;
  assert.equal(threads.length,1);assert.match(threads[0].label,/^Гость [a-f0-9]{6}$/);assert.equal(threads[0].unread,1);
  const guestThread=threads[0].thread;
+ const ref=hello.messages[0].id;
+ await ru('/api/admin/support?message='+ref,401);
+ for(const bad of ['','0','-1','2.3','1e2','2&message=1','2&thread='+guestThread,'2&login=abc'])
+   await owner('/api/admin/support?message='+bad,400);
+ await owner('/api/admin/support?message=99999999',404);
+ const location=async(path,post=false)=>{
+   const r=await fetch(origin+path,{redirect:'manual',...(post?{method:'POST',headers:{origin,'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({password})}:{})});
+   assert.equal(r.status,303);return r.headers.get('location');
+ };
+ const login=await location('/admin?message='+ref);
+ assert.equal(login,'/login?next=message-'+ref);
+ assert((await ru(login)).includes('action="'+login+'"'));
+ assert((await ru(login,401,'password=',true)).includes('action="'+login+'"'));
+ assert.equal(await location(login,true),'/admin?message='+ref+'#support');
+ assert.equal(await location('/admin?message=12%0aevil'),'/login?next=admin');
+ assert.equal(await location('/login?next=message-1%2F%2Fexternal.invalid',true),'/admin');
  const opened=await owner('/api/admin/support?thread='+guestThread);
  assert.equal(opened.messages[0].body,'Здравствуйте!\nКогда выдадут заказ?');assert.equal(opened.buyer,null);
  assert.equal((await owner('/api/admin/support')).threads[0].unread,0);
@@ -69,6 +101,7 @@ try{
  assert.equal((await ru('/api/support?open=1',200,undefined,false,{'sec-fetch-site':'cross-site'})).unread,1);
  const read=await ru('/api/support?open=1');
  assert.equal(read.unread,0);assert.deepEqual(read.messages.map(item=>item.author),['user','staff']);
+ await owner('/api/admin/support?message='+read.messages[1].id,404);
  assert.equal((await ru('/api/me')).unread,0);
  assert.equal((await de('/api/support')).messages.length,0);
 
@@ -84,6 +117,7 @@ try{
  assert.equal((await ru('/api/support')).messages.length,2);
  const moved=(await owner('/api/admin/support')).threads[0];
  assert.equal(moved.label,'tester_1');assert.match(moved.thread,/^user-[a-f0-9]{32}$/);
+ assert.equal((await owner('/api/admin/support?message='+ref)).thread,moved.thread);
 
  // Balance: only the owner credits it, in USDT. A deduction cannot take it below zero.
  assert.match((await ru('/api/orders',402,order([{id:'cp',qty:1}],20))).error,/не хватает средств/);

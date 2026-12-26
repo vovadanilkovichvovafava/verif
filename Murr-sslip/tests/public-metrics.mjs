@@ -75,7 +75,7 @@ assert.deepEqual(v.calls[1],[12345678,'hit','https://murr.ac/?utm_source=x&utm_m
 for(const name of ['cart','checkout','order','password','test@example.org','ping','open','profile'])v.window.murrGoal(name,'secret');
 assert.deepEqual(v.calls.slice(2),['product','cart','checkout','order'].map(name=>[12345678,'reachGoal',name]));
 for(const path of ['/admin','/admin/seo','/api/account','/orders','/profile','/login','/payment/confirm','/checkout',
-  '/#plan/abc/def','/#plan/xxx%40mail','/prices#plan/pro','/#profile','/#support','/?email=me@mail.com','/?utm_source=email%40example.org','/?utm_source=x&utm_source=yandex',
+  '/#plan/abc/def','/#plan/xxx%40mail','/prices#plan/pro','/claude/max/admin','/en/claude/pro','/claude/pro#compare','/claude/other','/#profile','/#support','/?email=me@mail.com','/?utm_source=email%40example.org','/?utm_source=x&utm_source=yandex',
   '/?utm_campaign=qa_murr_123','/?code=123','https://other.invalid/']){
   const other=launch(path,{settings:v.settings});
   assert.equal(other.js.length,0,path);
@@ -89,10 +89,12 @@ for(const [referrer,expected] of [['https://www.google.com/search?q=private','ht
   other.load();
   assert.equal(other.calls[1][3].referer,expected);
 }
-for (const path of ['/prices','/support','/payment','/guides','/en/guides','/en/materials/tables']){
+for (const path of ['/prices','/support','/payment','/claude/pro','/claude/max','/claude/ultra','/guides','/en/guides','/en/materials/tables']){
   const page=launch(path,{settings:v.settings});page.load();
   assert.equal(page.calls[1][2],'https://murr.ac'+path);
 }
+const compare=launch('/prices#compare',{settings:v.settings});compare.load();
+assert.equal(compare.calls[1][2],'https://murr.ac/prices');
 // Exercise the actual storefront follow() code, including its hash cleanup,
 // not a synthetic product hit. Consent on /prices must survive the navigation.
 const settings=new Map();

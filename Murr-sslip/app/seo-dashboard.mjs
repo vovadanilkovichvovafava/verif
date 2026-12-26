@@ -1,4 +1,5 @@
 // Owner-only report. All dates in the input are already in the shop's time zone.
+import {claudeRoutes} from './claude-pages.mjs';
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const count=value=>Number.isSafeInteger(Number(value))&&Number(value)>=0?Number(value):0;
 const number=n=>n.toLocaleString('ru-RU');
@@ -16,7 +17,7 @@ const labels=new Map([
  ['/materials/support','PDF · Письма в поддержку']
 ]);
 for(const [path,name] of [...labels])if(path!=='/')labels.set('/en'+path,'EN · '+name);
-for(const [url,name] of [['/prices','Цены Murr'],['/payment','Оплата'],['/support','Поддержка']])labels.set(url,name);
+for(const [url,name] of [['/prices','Цены Murr'],['/payment','Оплата'],['/support','Поддержка'],...claudeRoutes])labels.set(url,name);
 function date(day,short=false){
  const pieces=/^(\d{4})-(\d\d)-(\d\d)$/.exec(String(day));
  if(!pieces)return esc(day);

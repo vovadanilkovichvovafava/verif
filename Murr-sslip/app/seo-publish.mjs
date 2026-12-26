@@ -1,10 +1,11 @@
 // Public-page monitoring. Only the canonical production origin is eligible.
 // The stored report contains no HTML, visitor cookies or Search Console credentials.
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
+import {claudeRoutes} from './claude-pages.mjs';
 import {auditPages} from './seo-audit.mjs';
 
 const origin='https://murr.ac',provider='editorial-audit',minute=60_000,hour=60*minute;
-const allowed=/^https:\/\/murr\.ac\/(?:prices|payment|support|(?:en\/)?(?:guides(?:\/[a-z0-9-]+)?|materials\/[a-z0-9-]+))?$/;
+const allowed=/^\/(?:prices|payment|support|(?:en\/)?(?:guides(?:\/[a-z0-9-]+)?|materials\/[a-z0-9-]+))?$/;
 const editorial=/^\/(?:prices|payment|support|(?:en\/)?guides(?:\/[a-z0-9-]+)?)$/;
 const digest=text=>createHash('sha256').update(text).digest('hex');
 const stamp=now=>new Date(now).toISOString();
@@ -33,7 +34,11 @@ async function pageAt(url,fetchImpl,signal){
  return row;
 }
 export async function collectPages(urls,fetchImpl=fetch){
- const list=[...new Set(urls.filter(u=>typeof u==='string'&&allowed.test(u)))];
+ const list=[...new Set(urls.filter(url=>{
+  if(typeof url!=='string'||!url.startsWith(origin))return false;
+  const path=url.slice(origin.length);
+  return allowed.test(path)||claudeRoutes.has(path);
+ }))];
  if(!list.length||list.length>250)throw new Error('Empty or oversized sitemap');
  const signal=AbortSignal.timeout(140000),pages=new Array(list.length);
  let next=0;
@@ -61,11 +66,11 @@ export function createPublisher({DB,getUrls,enabled=false,fetchImpl=fetch,now=Da
  const query=async(sql,...args)=>(await DB.batch([DB.prepare(sql).bind(...args)]))[0];
  const load=async()=> (await query('SELECT report,next_run FROM murr_index_cache WHERE provider=?',provider)).results[0];
  let publicKey='';
- // Bound memory for invalid educational slugs. No query string, client data
+ // Bound memory for missing articles and unavailable subscription pages. No query string, client data
  // or arbitrary URL can enter this report. Never create redirects from it.
  const misses=new Map(),started=stamp(now());
  function missing(path){
-  if(!enabled||!/^\/(?:en\/)?guides\/claude-[a-z-]{1,60}$/.test(path))return;
+  if(!enabled||(!claudeRoutes.has(path)&&!/^\/(?:en\/)?guides\/claude-[a-z-]{1,60}$/.test(path)))return;
   if(!misses.has(path)&&misses.size>=100)return;
   misses.set(path,(misses.get(path)||0)+1);
  }
@@ -123,7 +128,7 @@ export function createPublisher({DB,getUrls,enabled=false,fetchImpl=fetch,now=Da
    data.rows=report.map((row,i)=>{
     const {path,issues,incoming,title}=row;
     const {html,status}=pages[i];
-    if(status===200&&!issues.length&&editorial.test(path)){
+    if(status===200&&!issues.length&&(editorial.test(path)||claudeRoutes.has(path))){
      const hash=version(html);
      if(hash!==data.versions?.[path])changes[path]=hash;
     }

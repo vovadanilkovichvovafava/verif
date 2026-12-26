@@ -39,7 +39,9 @@ try{
  assert.deepEqual(await activePlans(null),[]);
  assert.deepEqual(await activePlans(db),[]);
  assert.equal(firstCards([]),'');
- assert.match(await storePage('/prices',base,db),/Подписок в продаже пока нет[\s\S]*href="\/support"/);
+ const empty=await storePage('/prices',base,db);
+ assert.match(empty,/Подписок в продаже пока нет[\s\S]*href="\/support"/);
+ assert.doesNotMatch(empty,/id="compare"/);
  add('off','Unavailable',3000,1,1,0,0);
  add('file','One-off',3000,1,1,0,1,'once');
  add('other','Other brand',3000,1,1,0,1,'month','other');
@@ -67,9 +69,20 @@ try{
  assert.equal(cards.match(/price by-request/g)?.length,5);
  assert.match(cards,/<span data-usd="12\.5">12,5 \$<\/span><small>в месяц/);
  assert.match(cards,/<span data-usd="29\.99">29,99 \$<\/span><small>за место в месяц/);
- assert.deepEqual(currencyAmounts(cards),plans.slice(0,9).map(p=>p.inquiry?p.tiers[0].amount:p.price_cents/100));
+ assert.deepEqual(currencyAmounts(cards),plans.slice(0,9).flatMap(p=>p.regular?[p.tiers[0].amount,p.tiers[0].first]:[p.inquiry?p.tiers[0].amount:p.price_cents/100]));
  const prices=await storePage('/prices',base,db);
- const amounts=currencyAmounts(prices);
+ assert.equal(prices.match(/id="compare"/g)?.length,1);
+ const compare=prices.match(/<p class="lede">[^<]+<\/p><div id="compare">([\s\S]+?)<\/div><div class="rate-list">/)?.[1];
+ assert.ok(compare,'compare methods immediately after the lead and before all rates');
+ assert.match(compare,/<select\b/);
+ assert.match(compare,/<a href="\/#plan\/pay-claude" data-compare-id="pay-claude"/);
+ assert.match(compare,/<a href="\/#plan\/pay-claude-regular" data-compare-id="pay-claude-regular"/);
+ assert.match(compare,/Только если регулярно продлеваете этот аккаунт через Murr/);
+ assert.ok(currencyAmounts(compare).length>0,'comparison prices follow the same currency selection');
+ const rates=prices.slice(prices.indexOf('<div class="rate-list">'));
+ assert.equal(rates.match(/class="rate"/g)?.length,plans.length);
+ assert.equal(rates.match(/class="murr-tiers"/g)?.length,5);
+ const amounts=currencyAmounts(rates);
  for(const p of plans){
    if(!p.inquiry)assert.ok(amounts.includes(p.price_cents/100),p.name+' fixed price');
    else for(const tier of p.tiers){
@@ -77,13 +90,22 @@ try{
      if(tier.first)assert.ok(amounts.includes(tier.first),p.name+' '+tier.name+' first payment');
    }
  }
- for(const html of [cards,prices]){
+ for(const html of [cards,rates]){
    const count=html===cards?9:plans.length;
-   assert.equal(html.match(/class="replacement"/g)?.length,count-2);
+   assert.equal(html.match(/class="replacement"/g)?.length,2);
    assert.equal(html.match(/class="replacement no-replacement"/g)?.length,2);
+   assert.equal(html.match(/class="replacement purchase-only"/g)?.length,count-4);
    assert.equal(html.match(/murr-art art-/g)?.length,count);
-   assert.equal(html.match(/Бесплатная замена при блокировке/g)?.length,count-2);
-   assert.equal(html.match(/При регулярной оплате через Murr заменим/g)?.length,count-2);
+   const blocks=html===cards?html.split('<article class="card">').slice(1):html.split('<div class="rate">').slice(1);
+   assert.equal(blocks.length,count);
+   for(const [i,block] of blocks.entries()){
+     const p=plans[i];
+     assert.ok(block.includes('href="/#plan/'+p.id+'"'));
+     const label=p.regular?'Замена при регулярных продлениях':p.period==='once'?'Без замены аккаунта':'Покупка без замены';
+     assert.ok(block.includes(label),p.name+' must say '+label);
+     if(p.regular)assert.ok(block.includes('Первый платёж от '));
+   }
+   assert.doesNotMatch(html,/Бесплатная замена при блокировке|При регулярной оплате через Murr заменим/);
    assert.doesNotMatch(html,/По запросу/);
    assert.equal(html.match(/Уточнить цену/g)?.length,5);
    assert.doesNotMatch(html,/NaN|undefined|>0 \$|>null|по запросу<\/strong> в месяц/);
@@ -93,8 +115,8 @@ try{
    for(const p of plans.slice(0,9))assert.ok(html.includes('href="/#plan/'+p.id+'"'));
  }
  assert.ok(prices.includes('href="/#plan/test4"'));
- assert.match(prices,/Минимум 5 мест · <span data-usd="29\.99" data-qty="5">149,95 \$<\/span> в месяц/);
- assert.equal(prices.match(/Минимум /g)?.length,1);
+ assert.match(rates,/Минимум 5 мест · <span data-usd="29\.99" data-qty="5">149,95 \$<\/span> в месяц/);
+ assert.equal(rates.match(/Минимум /g)?.length,1);
  sql.exec("UPDATE murr_products SET price_cents=1355 WHERE id='ca'");
  assert.ok((await storePage('/prices',base,db)).includes('<span data-usd="13.55">13,55 $</span>'));
 
@@ -109,6 +131,14 @@ try{
    const html=await storePage(path,base,db);
    const url=base+path;
    assert.doesNotMatch(html,/парол|логин/i);
+   if(path!=='/prices'){
+     assert.equal(html.match(/href="\/prices#compare"/g)?.length,1);
+     assert.doesNotMatch(html,/id="compare"/);
+     assert.match(html,/только если вы регулярно продлеваете подписку на этом же аккаунте через Murr/);
+     assert.match(html,/Покупка аккаунта, первый платёж и единоразовая оплата сами по себе права на замену не дают/);
+     assert.match(html,/Для ранее оплаченных заказов действуют <a href="\/terms">условия на момент оплаты/);
+     assert.doesNotMatch(html,/комисси|выпуск карты|наценк|марж/i);
+   }
    if(path==='/payment')assert.match(html,/В свой аккаунт вы входите сами/);
    if(path==='/support')assert.match(html,/Найдите номер заказа/);
    assert.equal(html.match(/<h1>/g)?.length,1);
@@ -155,11 +185,32 @@ try{
  assert.ok(revised.includes('27,49 $')&&!revised.includes('39,5 $'));
  assert.match(revised,/Уточнить цену/);
  assert.doesNotMatch(revised,/href="\/#plan\/(?:chatgpt|pay-chatgpt|stopped)"/);
- assert.equal(revised.match(/class="replacement"/g)?.length,updated.length-1);
+ assert.equal(revised.match(/class="replacement"/g)?.length,2);
+ assert.equal(revised.match(/class="replacement no-replacement"/g)?.length,1);
+ assert.equal(revised.match(/class="replacement purchase-only"/g)?.length,updated.length-3);
  for(const path of storeRoutes.keys()){
    const page=await storePage(path,base,db);
    assert.doesNotMatch(page,/href="\/#plan\/(?:chatgpt|pay-chatgpt|stopped)"|Оплата ChatGPT/);
    assert.ok(page.includes('href="/#plan/paid-gpt"'));
+ }
+ // Dedicated Claude landing pages are discoverable alongside the actual ordering links.
+ sql.exec("DELETE FROM murr_products");
+ const levels=[['cp','pro'],['cm','max'],['cu','ultra']];
+ for(const [id,level] of levels)add(id,'Аккаунт с Claude '+level);
+ const landing=await storePage('/prices',base,db);
+ const home=firstCards(await activePlans(db));
+ for(const [id,level] of levels){
+   for(const html of [landing,home]){
+     assert.ok(html.includes('href="/claude/'+level+'"'),level+' details');
+     assert.ok(html.includes('href="/#plan/'+id+'"'),level+' checkout');
+   }
+   assert.ok(landing.includes('src="/visual/claude-'+level+'.webp" width="480" height="270"'));
+ }
+ sql.exec("UPDATE murr_products SET available=0 WHERE id='cp'; UPDATE murr_products SET brand='chatgpt' WHERE id='cm'; UPDATE murr_products SET period='once' WHERE id='cu'");
+ add('other-pro','Аккаунт с Claude Pro');
+ for(const html of [await storePage('/prices',base,db),firstCards(await activePlans(db))]){
+   assert.doesNotMatch(html,/href="\/claude\/(?:pro|max|ultra)"|src="\/visual\/claude-(?:pro|max|ultra)\.webp"/);
+   assert.ok(html.includes('href="/#plan/other-pro"'));
  }
  console.log('PASS store pages: live catalog, prices, team minimum, escaping, links, metadata and breadcrumbs');
 }finally{sql.close()}

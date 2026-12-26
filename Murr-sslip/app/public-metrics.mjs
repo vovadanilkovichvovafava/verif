@@ -3,18 +3,20 @@
 // https://yandex.ru/support/metrica/ru/code/counter-initialize
 // https://yandex.ru/support/metrica/ru/objects/hit
 // https://yandex.ru/support/metrica/ru/objects/reachgoal
-function publicMetrics(id){
+import {claudeRoutes} from './claude-pages.mjs';
+import {storeRoutes} from './store-pages.mjs';
+function publicMetrics(id,storePaths){
   'use strict';
   const site='https://murr.ac', key='murr:ym:v1:'+id;
   if(location.origin!==site||window!==window.top||navigator.globalPrivacyControl===true||navigator.doNotTrack==='1')return;
   const path=location.pathname;
   // /payment is the public information article, never the payment form.
-  const storefront=['/','/prices','/payment','/support'].includes(path);
+  const storefront=storePaths.includes(path);
   const library=/^\/(?:en\/)?(?:guides(?:\/claude-[a-z0-9-]+)?|materials\/(?:support|code|tables))$/.test(path);
   if(!storefront&&!library)return;
   // The store resolves the public plan id, removes the hash and reports a
   // product view only after the actual item has been found and opened.
-  const safeHash=()=>!location.hash||(path==='/'&&/^#plan\/[a-zA-Z0-9_-]{1,64}$/.test(location.hash))||/^#(?:catalog|how|faq|guides|metrics-demo|top)$/.test(location.hash);
+  const safeHash=()=>!location.hash||(path==='/prices'&&location.hash==='#compare')||(path==='/'&&/^#plan\/[a-zA-Z0-9_-]{1,64}$/.test(location.hash))||/^#(?:catalog|how|faq|guides|metrics-demo|top)$/.test(location.hash);
   if(!safeHash())return;
   // Never load the library on a link carrying unknown parameters. Even with
   // manual hit(), a tag on the page could otherwise read the raw query string.
@@ -158,7 +160,8 @@ const style=`<style>
 export function createPublicMetrics(value){
   const raw=String(value||'').trim();
   const enabled=/^[1-9]\d{0,11}$/.test(raw);
-  const script=enabled?'('+publicMetrics.toString()+')('+raw+');':'';
+  const storePaths=['/',...storeRoutes.keys(),...claudeRoutes.keys()];
+  const script=enabled?'('+publicMetrics.toString()+')('+raw+','+JSON.stringify(storePaths)+');':'';
   return {
     enabled,
     asset(path){

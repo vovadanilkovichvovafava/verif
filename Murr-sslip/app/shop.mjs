@@ -1,6 +1,7 @@
 // Customer accounts, the support chat and currency rates for the public storefront.
 // Everything here answers JSON under /api/account, /api/support, /api/messages, /api/reach and the owner-only /api/admin/{support,fx,users}.
 import {HEARD} from './visits.mjs';
+import {messageNumber,paymentIntent} from './payment-request.mjs';
 import {randomBytes,timingSafeEqual,scrypt,createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 
@@ -250,6 +251,27 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
     return !ctx.read||(ctx.url.searchParams.get('open')==='1'&&(!from||from==='same-origin'));
   };
   const waiting=list=>list.filter(item=>item.author==='staff'&&!item.seen).length;
+  // Both SQL adapters keep a batch on one connection. Read this INSERT's own
+  // message ID before commit, never MAX(seq) from a possibly concurrent post.
+  async function saveBuyerMessage(id,label,message,direct=false){
+    const intent=paymentIntent(message);
+    const insert=q("INSERT INTO murr_messages (thread,author,label,body,created) VALUES (?,'user',?,?,?)",id,label,message,new Date().toISOString());
+    if(intent){
+      const seq=DB.dialect==='postgres'?"SELECT currval(pg_get_serial_sequence('murr_messages','seq')) AS seq":"SELECT last_insert_rowid() AS seq";
+      const [,saved]=await run(insert,q(seq));
+      notifier?.payment?.(Number(saved.results[0].seq),intent);
+      return true;
+    }
+    // Keep details sent immediately after a payment request in the owner's
+    // inbox. An ordinary follow-up must not echo them to the chat or the model.
+    const [context]=await run(q('SELECT body,author,label FROM murr_messages WHERE thread=? ORDER BY seq DESC LIMIT 200',id),insert);
+    for(const entry of context.results){
+      if(entry.author==='staff'&&!entry.label.startsWith('bot'))break;
+      if(entry.author==='user'&&paymentIntent(entry.body))return true;
+    }
+    notifier?.asked(label,message,direct);
+    return false;
+  }
   // A buyer's second conversation: the shop's own messages about orders and verification. It needs an account.
   // It is a thread of its own, so the automatic assistant neither reads nor answers it.
   // write() also takes what a buyer sends to the Telegram bot. It returns the refusal, or null when the text was stored.
@@ -258,8 +280,7 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
     if(!message)return fail(400,'Напишите сообщение до 1000 знаков.');
     const [recent]=await run(q("SELECT COUNT(*) AS n FROM murr_messages WHERE thread=? AND author='user' AND created>?",id,new Date(Date.now()-DAY).toISOString()));
     if(Number(recent.results[0].n)>=200)return fail(429,'Слишком много сообщений за сутки. Напишите нам позже.');
-    await run(q("INSERT INTO murr_messages (thread,author,label,body,created) VALUES (?,'user',?,?,?)",id,user.login,message,new Date().toISOString()));
-    notifier?.asked(user.login,message,true);
+    await saveBuyerMessage(id,user.login,message,true);
     return null;
   }
   async function direct(ctx,body){
@@ -273,7 +294,7 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
   async function support(ctx,body){
     const id=ctx.uid;
     // The assistant answers buyers. The owner testing the chat from the storefront gets no automatic reply.
-    const helper=!!assistant&&assistant.active()&&!ctx.owner;
+    let helper=!!assistant&&assistant.active()&&!ctx.owner;
     if(!ctx.read){
       const message=text(body.body,1000,true);
       if(!message)return fail(400,'Напишите сообщение до 1000 знаков.');
@@ -289,8 +310,10 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
         hit('thread:'+ctx.ip,DAY);
       }
       const label=ctx.owner?'Администратор':ctx.user?ctx.user.login:'Гость '+id.slice(-6);
-      await run(q("INSERT INTO murr_messages (thread,author,label,body,created) VALUES (?,'user',?,?,?)",id,label,message,new Date().toISOString()));
-      notifier?.asked(label,message);
+      if(ctx.owner){
+        await run(q("INSERT INTO murr_messages (thread,author,label,body,created) VALUES (?,'user',?,?,?)",id,label,message,new Date().toISOString()));
+        if(!paymentIntent(message))notifier?.asked(label,message);
+      }else if(await saveBuyerMessage(id,label,message))helper=false;
       if(helper)assistant.wake(id,label);
     }
     const messages=await thread(id,opens(ctx)?'staff':'');
@@ -306,6 +329,16 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
   async function desk(ctx,body){
     if(!ctx.owner)return fail(401,'Войдите в Murr ещё раз.');
     let id=ctx.read?ctx.url.searchParams.get('thread'):body.thread;
+    // Resolve only after owner authentication. The stable message number
+    // follows the conversation when a guest creates a Murr account.
+    if(ctx.read&&ctx.url.searchParams.has('message')){
+      const params=ctx.url.searchParams;
+      const seq=messageNumber(params.get('message'));
+      if(!seq||params.getAll('message').length!==1||id!==null||params.has('login'))return fail(400,'Проверьте номер сообщения.');
+      const [match]=await run(q("SELECT thread FROM murr_messages WHERE seq=? AND author='user' AND thread<>'murr-owner'",seq));
+      id=match.results[0]?.thread;
+      if(!id)return fail(404,'Сообщение не найдено.');
+    }
     // The owner opens the conversation with a buyer by login, before anyone has written in it.
     const wanted=ctx.read?ctx.url.searchParams.get('login'):null;
     if(wanted!==null){

@@ -6,7 +6,7 @@ const renewals=(service,regular)=>{
   id:brand+(regular?'-regular':''),brand,section:'murr-pay',period:regular?'month':'once',
   name:service+' · '+(regular?'Регулярная оплата':'Единоразовая оплата'),
   service,regular,quoteOnly:true,
-  note:(regular?'После первого платежа продление дешевле.':'Один платёж на выбранный срок.')+' Поддержка даст все инструкции.',
+  note:(regular?'Продлевайте дешевле. Без автосписаний.':'Один платёж на выбранный срок.')+' Поддержка даст все инструкции.',
   body:'Укажите в чате тариф и страну выставления счёта. Налог зависит от страны. Поддержка назовёт полную сумму с учётом налога и комиссии Murr до оплаты.',
   features:regular?['Каждое продление подтверждаете отдельно','Murr не списывает деньги автоматически']:['Стоимость выше, чем у продления','Только на выбранный срок']
  };
@@ -58,8 +58,14 @@ ${Array.from({length:12},(_,i)=>'.murr-art.art-'+(i+1)+'{background-position:'+[
 `;
 export function protection(p,full=false){
  if(!p||!(p.period==='month'&&['claude','chatgpt'].includes(p.brand)||['pay-claude','pay-chatgpt'].includes(p.brand)))return '';
- if(p.period==='once'||p.regular===false)return '<div class="replacement no-replacement"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/></svg><div><strong>Без замены аккаунта</strong><span>При единоразовой оплате аккаунт не заменяем, даже если его заблокируют.</span></div></div>';
- return '<div class="replacement"><svg aria-hidden="true" focusable="false" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 3.8 5v6c0 5 4.2 9 8.2 11 4-2 8.2-6 8.2-11V5L12 2Z"/><path d="m8 12 2.7 2.7L16.5 9"/></svg><div><strong>Бесплатная замена при блокировке</strong><span>При регулярной оплате через Murr заменим заблокированный аккаунт бесплатно.</span>'+(full?'<span>Для замены отправьте в чат Murr номер заказа.</span>':'')+'</div></div>';
+ const service=['pay-claude','pay-chatgpt'].includes(p.brand);
+ const regular=service&&p.period==='month'&&p.regular!==false;
+ const badge=regular?'':service?' no-replacement':' purchase-only';
+ const icon=regular?'<path d="M12 2 3.8 5v6c0 5 4.2 9 8.2 11 4-2 8.2-6 8.2-11V5L12 2Z"/><path d="m8 12 2.7 2.7L16.5 9"/>':'<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9h.01"/>';
+ const title=regular?'Замена при регулярных продлениях':service?'Без замены аккаунта':'Покупка без замены';
+ const body=regular?'Если регулярно продлеваете этот аккаунт через Murr, при блокировке заменим его бесплатно. Одного платежа недостаточно.':service?'При единоразовой оплате аккаунт не заменяем, даже если его заблокируют.':'Покупка аккаунта не даёт права на замену. Она доступна только при регулярных продлениях через Murr.';
+ const more=full&&regular?'<span>Для проверки укажите номер заказа в чате. История чатов на новый аккаунт не переносится.</span>':'';
+ return '<div class="replacement'+badge+'"><svg aria-hidden="true" focusable="false" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'+icon+'</svg><div><strong>'+title+'</strong><span>'+body+'</span>'+more+'</div></div>';
 }
 
 // Shared by server-rendered prices and the storefront's detail and comparison panels.

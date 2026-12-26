@@ -13,8 +13,9 @@ const DB={prepare(sql){return {bind(...args){return {sql,args}}}},
  })}};
 const host='https://murr.ac',days=86400000;
 let clock=Date.parse('2026-12-26T05:30:00Z'),status=202,change='',bad=false;
-const valid=[host+'/guides/claude-login-support',host+'/en/guides/claude-login-support'];
-const list=[...valid,valid[1],host+'/admin',host+'/guides//admin',host+'/guides/foo?x=3',host+'/guides/..',host+'@example.com/guides','https://other.invalid/guides'];
+const productPaths=['/claude/pro','/claude/max','/claude/ultra'];
+const valid=[host+'/guides/claude-login-support',host+'/en/guides/claude-login-support',...productPaths.map(path=>host+path)];
+const list=[...valid,valid[1],host+'/admin',host+'/en/claude/pro',host+'/claude/other',host+'/claude/pro#private',host+'/claude/max?campaign=test',host+'/claude/pro/../admin',host+'/guides//admin',host+'/guides/foo?x=3',host+'/guides/..',host+'@example.com/guides','https://other.invalid/guides'];
 const sent=[],seen=[];
 async function fake(url,options){
  if(options.method==='POST'){
@@ -26,6 +27,10 @@ async function fake(url,options){
  assert(valid.includes(url));
  assert.equal(options.redirect,'manual');
  const p=url.slice(host.length),en=p.startsWith('/en/');
+ if(productPaths.includes(p)){
+  const related=productPaths.filter(path=>path!==p).map(path=>'<a href="'+path+'">Похожие подписки</a>').join('');
+  return new Response('<html lang="ru"><head><title>'+p+'</title><link rel="canonical" href="'+url+'"><meta name="description" content="Тариф"></head><body><main><h1>'+p+'</h1>'+related+'</main></body></html>',{headers:{'Content-Type':'text/html'}});
+ }
  let body=await guidePage(p,host);
  // Make this an independent, closed pair of fixtures.
  body=body.replace(/<a\b[^>]*>[\s\S]*?<\/a>/g,'').replace('</main>',(en?'':change)+'</main>');
@@ -44,6 +49,7 @@ const first=await a.read();
 assert.deepEqual(first.lost,[['/en/guides/claude-missing',2]]);
 assert.equal(sent.length,1,JSON.stringify(first.rows));
 assert.equal(first.notice.status,202);
+for(const path of productPaths)assert.equal(first.rows.find(row=>row.path===path).incoming,2);
 assert.deepEqual(sent[0].urlList,valid);
 assert.equal(sent[0].host,'murr.ac');
 assert.equal(sent[0].keyLocation,host+'/'+sent[0].key+'.txt');

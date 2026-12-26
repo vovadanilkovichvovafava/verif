@@ -1,5 +1,6 @@
 // Exercise the shop's real card renderer and guest actions without a network or a live database.
 import assert from 'node:assert/strict';
+import {paymentCompare} from '../app/comparison.mjs';
 import {randomUUID} from 'node:crypto';
 import {runInNewContext,Script} from 'node:vm';
 import worker from '../app/worker.mjs';
@@ -19,6 +20,13 @@ const fixture=(id,brand,period)=>({
 });
 assert.deepEqual(offers.map(p=>p.id),['chatgpt','pay-claude','pay-claude-regular','pay-chatgpt','pay-chatgpt-regular']);
 assert.ok(offers.every(p=>p.inquiry&&p.price===null&&p.available));
+const monthly=(rows,choice,convert)=>paymentCompare(rows,n=>'$'+n,String,choice,convert);
+assert.equal(monthly([],'Claude Pro'),'');
+assert.equal(monthly(offers.map(p=>p.regular?{...p,available:false}:p),''),'');
+assert.match(monthly(offers,'ChatGPT Pro 500'),/разовые платежи дешевле на \$21\..*\$3072.*\$3093/);
+assert.match(monthly(offers,'Claude Max'),/итог одинаковый/);
+assert.match(monthly(offers,'Claude Team Standard'),/Минимум 2 места/);
+assert.match(monthly(offers,'Claude Pro',n=>Math.round(n*1.042)),/экономия \$38\..*\$195.*\$157/);
 const plus={
  chatgpt:{name:'Plus',amount:68},
  'pay-chatgpt':{name:'Plus',amount:63},
@@ -125,9 +133,13 @@ for(const p of plans){
   if(p.service&&!p.regular){
    assert.match(markup,/Без замены аккаунта/);
    assert.doesNotMatch(markup,/бесплатн|номер заказа/i);
-  }else if(p.inquiry||p.id==='cp'){
+  }else if(p.regular){
    assert.match(markup,/class="[^"]*\breplacement\b/);
    for(const re of [/бесплатно/i,/замен/i,/Murr/,/блокиров/i])assert.match(markup,re,p.id+' '+re);
+   assert.match(markup,/Одного платежа недостаточно/);
+  }else if(p.id==='cp'||p.id==='chatgpt'){
+   assert.match(markup,/Покупка без замены/);
+   assert.doesNotMatch(markup,/бесплатн|номер заказа/i);
   }else assert.doesNotMatch(markup,/class="[^"]*\breplacement\b/);
  }
  for(const markup of [card,detail,ui.ad(p),ui.ad(p,true)]){
@@ -148,7 +160,7 @@ for(const p of plans){
   }
   if(p.regular)assert.match(detail,/Первый платёж/);
   assert.match(card,/Уточнить цену/);
-  if(p.period!=='once')assert.match(detail,/номер заказа/i);
+  if(p.regular)assert.match(detail,/номер заказа/i);
   assert.doesNotMatch(detail,/парол|логин|коды (входа|подтверждения)/i);
   assert.match(card,/Поддержка даст все инструкции/);
   if(p.service){
@@ -169,9 +181,21 @@ for(const p of plans){
   assert.equal(ui.cartState().length,0);
  }else assert.match(ui.price(p),/21[.,]75/);
 }
+await action('compare');
+assert.match(panel(),/Как выгоднее платить/);
+assert.match(panel(),/за три месяца экономия \$36/i);
+assert.match(panel(),/Одного платежа недостаточно/);
+await action('howcompare','pay-chatgpt-regular');
+assert.match(panel(),/value="ChatGPT Plus" selected/);
+assert.match(panel(),/экономия \$33/);
+await action('products');
+assert.match(panel(),/class="compare-grid"/);
 // Both the regular cards and the comparison panel use a product's own image first.
 await action('vs','pay-claude-regular');
 assert.match(panel(),/mark murr-art art-8/);
+assert.match(panel(),/mark murr-art art-7/);
+assert.match(panel(),/Замена при регулярных продлениях/);
+assert.match(panel(),/Без замены аккаунта/);
 assert.match(css,/\.hero-cover \.like\{position:absolute/);
 guest.plans.push({...fixture('custom','claude','month'),image:'/img/own.webp'});
 guest.account={login:'customer'};
@@ -204,6 +228,9 @@ assert.match(panel(),/data-a="quote" data-id="pay-chatgpt"/);
 assert.match(panel(),/data-a="renew"/);
 await action('renew',order.id);
 assert.match(panel(),/data-a="renewgo"/);
+assert.match(panel(),/data-a="renewchat"/);
+assert.match(panel(),/Регулярное продление через поддержку/);
+assert.match(panel(),/Один платёж не даёт права на замену/);
 assert.match(panel(),/21[.,]75/);
 assert.doesNotMatch(panel(),/ChatGPT|Нет в продаже/);
 await action('repeat',order.id);

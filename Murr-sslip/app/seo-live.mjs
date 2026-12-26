@@ -22,7 +22,7 @@ function liveClient(){
     for(const q of body.keywords||[])if(typeof q==='string'&&q.trim())keywords.set(norm(q),q.trim());
     const topics=new Map();
     for(const group of body.topics||[]){
-      if(!/^\/(?:(?:prices|payment)|guides(?:\/[a-z-]+)?)?$/.test(group.path))continue;
+      if(!/^\/(?:(?:prices|payment|claude\/(?:pro|max|ultra))|guides(?:\/[a-z-]+)?)?$/.test(group.path))continue;
       for(const query of group.phrases)topics.set(norm(query),group);
     }
     const rows=[];
