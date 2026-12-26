@@ -115,6 +115,11 @@ for(const p of plans){
   assert.match(ui.price(p),/По запросу/);
   assert.match(card,/Уточнить цену/);
   assert.match(detail,/номер заказа/i);
+  assert.doesNotMatch(detail,/парол|логин|коды (входа|подтверждения)/i);
+  if(p.brand.startsWith('pay-')){
+   assert.ok(detail.includes('В '+p.name.slice('Оплата '.length)+' вы входите сами.'));
+   assert.match(detail,/подключить или продлить/);
+  }
   await action('add',p.id);
   assert.equal(ui.cartState().length,0,'inquiries cannot enter the cart');
   querySelector('#chatbox').value='';

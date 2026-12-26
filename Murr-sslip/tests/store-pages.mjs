@@ -81,6 +81,9 @@ try{
  for(const [path,name] of storeRoutes){
    const html=await storePage(path,base,db);
    const url=base+path;
+   assert.doesNotMatch(html,/парол|логин/i);
+   if(path==='/payment')assert.match(html,/В свой аккаунт вы входите сами/);
+   if(path==='/support')assert.match(html,/Найдите номер заказа/);
    assert.equal(html.match(/<h1>/g)?.length,1);
    const title=html.match(/<title>([^<]+)<\/title>/)?.[1];
    const description=html.match(/<meta name="description" content="([^"]+)"/)?.[1];
