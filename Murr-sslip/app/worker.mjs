@@ -655,6 +655,7 @@ footer .mail{color:var(--ink);font-weight:500;text-decoration:underline;text-und
 .help .ico{width:21px;height:21px}
 .hello{position:fixed;right:22px;bottom:86px;z-index:5;width:310px;max-width:calc(100vw - 28px);background:#fffefb;color:var(--ink);border:1px solid #e4dfd3;border-radius:20px 20px 6px 20px;box-shadow:0 14px 34px #23160629;animation:hello .32s ease-out}
 .hello[hidden]{display:none}
+.hello.bye{opacity:0;transform:translateY(12px);transition:opacity .3s,transform .3s}
 .hello-text{display:flex;gap:12px;align-items:flex-start;width:100%;padding:16px 24px 16px 16px;text-align:left;border-radius:inherit}
 .hello-text svg{flex:none;width:38px;height:38px;padding:5px;border-radius:50%;background:#f9e4d8}
 .hello-text b{display:block;font-size:.84rem;font-weight:560;color:var(--muted);margin-bottom:3px}
@@ -899,16 +900,16 @@ const thread=()=>talking().messages.map(m=>\`<div class="msg \${m.author==='user
 const HELLO=['Здравствуйте! Рады видеть вас в Murr.','Здесь можно задать любой вопрос о тарифах, оплате или заказе, и мы ответим.'];
 const greeting=()=>'<div class="msg theirs"><span class="bot">Автоматический помощник</span><p>'+HELLO.join(' ')+'</p></div>';
 // Kept in this browser: nothing yet, then "new" while the greeting waits to be read, then "read".
-function hushed(){const el=$('#hello');if(el.contains(document.activeElement))$('#help').focus({preventScroll:true});el.hidden=true;el.innerHTML='';memory('murr-hello','read')}
+function vanish(){const el=$('#hello');if(el.contains(document.activeElement))$('#help').focus({preventScroll:true});el.hidden=true;el.innerHTML='';el.classList.remove('bye')}
+function hushed(){vanish();memory('murr-hello','read')}
 function welcome(){
  if(!me||me.admin||memory('murr-hello'))return;
  if(me.account||me.orders.length)return memory('murr-hello','read');
  if(document.hidden||d.open||alarm.open||mode)return void setTimeout(welcome,3000);
  const el=$('#hello');memory('murr-hello','new');helpBadge(me.unread);
  el.hidden=false;el.innerHTML='<button class="hello-text" data-a="support">'+paw+'<span><b>Помощник Murr</b>'+HELLO.map(t=>'<span>'+t+'</span>').join('')+'</span></button><button class="hello-x" data-a="hushed" aria-label="Закрыть приветствие">'+ic('x')+'</button>';
- // It folds into the mark on the button, so it does not cover the page for long.
- const fold=()=>{if(el.hidden)return;if(el.matches(':hover,:focus-within'))return void setTimeout(fold,4000);el.hidden=true;el.innerHTML=''};
- setTimeout(fold,20000)
+ // It always leaves after six seconds, even under the pointer or a finger; the mark on the button stays.
+ setTimeout(()=>{el.classList.add('bye');setTimeout(vanish,300)},6000)
 }
 // Two conversations share the same view: support, and the shop's messages in the account.
 const talking=()=>mode==='messages'?mail:chat;
