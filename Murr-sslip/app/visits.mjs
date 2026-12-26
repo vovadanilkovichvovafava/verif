@@ -346,33 +346,51 @@ export function createVisits({DB,site,zone='Europe/Moscow',recordings=async()=>[
       ...(item.kind==='open'?{detail:'',link:readOpening(item.detail)}:{detail:item.detail})})),recordings:await recordings(id),others:others.results.map(plainRow)};
   }
 
+  // Classify for the owner's report only. Never change stored events, SEO
+  // attribution or billing. Re-evaluate the heuristic after each new action.
+  // SUBSTR matches literal underscores in campaign names on both databases.
+  const testSession="(v.user_id='' AND LOWER(SUBSTR(v.campaign,1,8))='qa_murr_' "+
+    "AND NOT EXISTS (SELECT 1 FROM murr_visit_events z WHERE z.visit=v.id AND z.kind IN ('signup','signin','order')))";
+  const suspectSession="(v.user_id='' AND v.source='Прямой заход' AND v.campaign='' AND v.referrer='' AND v.country='US' "+
+    "AND v.model='Nexus 5X' AND v.os='Android' AND v.browser='Chrome' AND v.active<500 AND v.events=1 "+
+    "AND EXISTS (SELECT 1 FROM murr_visit_events z WHERE z.visit=v.id AND z.kind='open'))";
+  // A real session may also contain a QA link, such as a late test on the
+  // same phone. Exclude only the test opening from the clean link report.
+  const testOpening=`LOWER(e.detail) LIKE '%"campaign":"qa!_murr!_%' ESCAPE '!'`;
+  const classification="CASE WHEN "+testSession+" THEN 'test' WHEN "+suspectSession+" THEN 'suspect' ELSE '' END";
+
   async function overview(search){
     const days=[1,7,30,90].includes(Number(search.get('days')))?Number(search.get('days')):7;
     const today=local(Date.now()).day,since=shift(today,1-days);
     const start=begins(since),link=search.get('link'),linkPage=Math.min(10000,Math.max(1,Math.trunc(Number(search.get('linkPage')))||1));
+    const cleanView=search.get('quality')==='clean';
+    const segment=cleanView?' AND NOT '+testSession+' AND NOT '+suspectSession:'';
+    const openings=cleanView?' AND NOT ('+testOpening+')':'';
+    const period=' FROM murr_visits v WHERE v.day>=?'+segment;
     // An opening just after midnight can belong to a session that began yesterday.
-    const where=link?["v.last>=? AND EXISTS (SELECT 1 FROM murr_visit_events e WHERE e.visit=v.id AND e.kind='open' AND e.at>=? AND e.detail=?)"]:['v.day>=?'];
+    const where=link?["v.last>=? AND EXISTS (SELECT 1 FROM murr_visit_events e WHERE e.visit=v.id AND e.kind='open' AND e.at>=? AND e.detail=?"+openings+")"]:['v.day>=?'];
     const args=link?[start,start,readOpening(link)?link:'invalid']:[since];
     for(const name of GROUPS)if(search.has(name)){where.push('v.'+name+'=?');args.push(search.get(name).slice(0,100))}
     if(STEPS.includes(search.get('step'))){where.push('EXISTS (SELECT 1 FROM murr_visit_events e WHERE e.visit=v.id AND e.kind=?)');args.push(search.get('step'))}
     if(/^[a-z0-9-]{1,64}$/i.test(search.get('product')||'')){where.push("EXISTS (SELECT 1 FROM murr_visit_events e WHERE e.visit=v.id AND e.kind='product' AND e.detail=?)");args.push(search.get('product'))}
-    const page=Math.min(10000,Math.max(1,Math.trunc(Number(search.get('page')))||1)),fits=' FROM murr_visits v WHERE '+where.join(' AND ');
+    const page=Math.min(10000,Math.max(1,Math.trunc(Number(search.get('page')))||1)),fits=' FROM murr_visits v WHERE '+where.join(' AND ')+segment;
     const unit=days===1?'hour':'day',from=new Date(start).toISOString();
-    const [live,sum,line,steps,products,clients,sales,count,list,links,...groups]=await run(
-      q('SELECT COUNT(DISTINCT visitor) AS n FROM murr_visits WHERE last>?',Date.now()-LIVE),
-      q('SELECT COUNT(*) AS sessions,COUNT(DISTINCT visitor) AS visitors,CAST(COALESCE(SUM(fresh),0) AS BIGINT) AS fresh,CAST(COALESCE(SUM(active),0) AS BIGINT) AS active FROM murr_visits WHERE day>=?',since),
-      q('SELECT '+unit+' AS slot,COUNT(*) AS sessions,COUNT(DISTINCT visitor) AS visitors FROM murr_visits WHERE day>=? GROUP BY '+unit,since),
-      q('SELECT e.kind,COUNT(DISTINCT e.visit) AS n FROM murr_visit_events e JOIN murr_visits v ON v.id=e.visit WHERE v.day>=? GROUP BY e.kind',since),
-      q("SELECT e.detail,COUNT(DISTINCT e.visit) AS n,(SELECT p.name FROM murr_products p WHERE p.id=e.detail) AS name FROM murr_visit_events e JOIN murr_visits v ON v.id=e.visit WHERE v.day>=? AND e.kind='product' AND e.detail<>'' GROUP BY e.detail ORDER BY n DESC,e.detail LIMIT 50",since),
+    const [counts,live,sum,line,steps,products,clients,sales,count,list,links,...groups]=await run(
+      q("SELECT COUNT(*) AS total,COUNT(CASE WHEN "+testSession+" THEN 1 END) AS tests,COUNT(CASE WHEN "+suspectSession+" THEN 1 END) AS suspicious FROM murr_visits v WHERE v.day>=?",since),
+      q('SELECT COUNT(DISTINCT visitor) AS n FROM murr_visits v WHERE v.last>?'+segment,Date.now()-LIVE),
+      q('SELECT COUNT(*) AS sessions,COUNT(DISTINCT visitor) AS visitors,CAST(COALESCE(SUM(fresh),0) AS BIGINT) AS fresh,CAST(COALESCE(SUM(active),0) AS BIGINT) AS active'+period,since),
+      q('SELECT '+unit+' AS slot,COUNT(*) AS sessions,COUNT(DISTINCT visitor) AS visitors'+period+' GROUP BY '+unit,since),
+      q('SELECT e.kind,COUNT(DISTINCT e.visit) AS n FROM murr_visit_events e JOIN murr_visits v ON v.id=e.visit WHERE v.day>=?'+segment+' GROUP BY e.kind',since),
+      q("SELECT e.detail,COUNT(DISTINCT e.visit) AS n,(SELECT p.name FROM murr_products p WHERE p.id=e.detail) AS name FROM murr_visit_events e JOIN murr_visits v ON v.id=e.visit WHERE v.day>=? AND e.kind='product' AND e.detail<>''"+segment+" GROUP BY e.detail ORDER BY n DESC,e.detail LIMIT 50",since),
       q('SELECT '+ORIGIN+' AS name,COUNT(*) AS n FROM murr_users u WHERE u.created>=? GROUP BY '+ORIGIN,from),
       // Orders and money by the source of the client who paid, not of the visit in which the order was made.
       q("SELECT "+ORIGIN+" AS name,COUNT(*) AS n,CAST(COALESCE(SUM(o.paid_cents),0) AS BIGINT) AS cents FROM cabinet_orders o JOIN murr_users u ON o.user_id='user-'||u.id WHERE o.created>=? AND o.paid_cents>0 AND o.status<>'cancelled' GROUP BY "+ORIGIN,from),
       q('SELECT COUNT(*) AS n'+fits,...args),
-      q('SELECT v.*,'+FILMED+' AS filmed,(SELECT u.login FROM murr_users u WHERE u.id=v.user_id) AS login'+fits+' ORDER BY v.started DESC,v.id LIMIT ? OFFSET ?',...args,PAGE,(page-1)*PAGE),
+      q('SELECT v.*,'+classification+' AS quality,'+FILMED+' AS filmed,(SELECT u.login FROM murr_users u WHERE u.id=v.user_id) AS login'+fits+' ORDER BY v.started DESC,v.id LIMIT ? OFFSET ?',...args,PAGE,(page-1)*PAGE),
       q("SELECT e.detail,COUNT(*) AS opens,COUNT(DISTINCT e.visit) AS sessions,MAX(e.at) AS latest,COUNT(*) OVER() AS groups_n,SUM(COUNT(*)) OVER() AS total "+
-        "FROM murr_visits v JOIN murr_visit_events e ON e.visit=v.id WHERE v.last>=? AND e.at>=? AND e.kind='open' AND e.detail<>'' "+
+        "FROM murr_visits v JOIN murr_visit_events e ON e.visit=v.id WHERE v.last>=? AND e.at>=? AND e.kind='open' AND e.detail<>''"+segment+openings+" "+
         "GROUP BY e.detail ORDER BY latest DESC,e.detail LIMIT ? OFFSET ?",start,start,LINK_PAGE,(linkPage-1)*LINK_PAGE),
-      ...GROUPS.map(name=>q('SELECT '+name+' AS name,COUNT(*) AS n FROM murr_visits WHERE day>=? GROUP BY '+name+' ORDER BY n DESC,name LIMIT 50',since)));
+      ...GROUPS.map(name=>q('SELECT '+name+' AS name,COUNT(*) AS n'+period+' GROUP BY '+name+' ORDER BY n DESC,name LIMIT 50',since)));
     const ids=list.results.map(row=>row.id),reached=new Map();
     if(ids.length){
       const [kinds]=await run(q('SELECT DISTINCT visit,kind FROM murr_visit_events WHERE visit IN ('+ids.map(()=>'?').join(',')+')',...ids));
@@ -387,12 +405,14 @@ export function createVisits({DB,site,zone='Europe/Moscow',recordings=async()=>[
     for(const row of sales.results)Object.assign(origin(row.name),{orders:Number(row.n),paid:Number(row.cents)/100});
     const tracked={total:Number(links.results[0]?.total||0),page:linkPage,pages:Math.max(1,Math.ceil(Number(links.results[0]?.groups_n||0)/LINK_PAGE)),
       rows:links.results.flatMap(r=>{const data=readOpening(r.detail);return data?[{...data,key:r.detail,opens:Number(r.opens),sessions:Number(r.sessions),latest:Number(r.latest)}]:[]})};
-    return {tracked,origins:[...origins.values()].sort((a,b)=>b.paid-a.paid||b.clients-a.clients||b.sessions-a.sessions),days,zone,keep:KEEP,live:Number(live.results[0].n),sessions,visitors:Number(total.visitors),fresh:Number(total.fresh),average:sessions?Math.round(Number(total.active)/sessions):0,
+    const totals=counts.results[0];
+    const quality={mode:cleanView?'clean':'all',total:Number(totals.total),tests:Number(totals.tests),suspicious:Number(totals.suspicious)};
+    return {quality,tracked,origins:[...origins.values()].sort((a,b)=>b.paid-a.paid||b.clients-a.clients||b.sessions-a.sessions),days,zone,keep:KEEP,live:Number(live.results[0].n),sessions,visitors:Number(total.visitors),fresh:Number(total.fresh),average:sessions?Math.round(Number(total.active)/sessions):0,
       line:names.map(slot=>({slot,...(slots.get(slot)||{sessions:0,visitors:0})})),steps:STEPS.map(kind=>({kind,n:tally.get(kind)||0})),
       products:products.results.map(row=>({id:row.detail,name:row.name||'',n:Number(row.n)})),
       groups:Object.fromEntries(GROUPS.map((name,index)=>[name,groups[index].results.map(row=>({name:row.name,n:Number(row.n)}))])),
       found:Number(count.results[0].n),page,pages:Math.max(1,Math.ceil(Number(count.results[0].n)/PAGE)),
-      list:list.results.map(row=>({...plainRow(row),live:Number(row.last)>Date.now()-LIVE,reached:reached.get(row.id)||[]}))};
+      list:list.results.map(row=>({...plainRow(row),quality:row.quality,live:Number(row.last)>Date.now()-LIVE,reached:reached.get(row.id)||[]}))};
   }
 
   // One row per charged order. Rank the buyer's full valid order

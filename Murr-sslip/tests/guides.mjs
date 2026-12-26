@@ -79,7 +79,7 @@ function checkArticle(html,path,active){
  if(!key){
   for(const href of targets){
    const u=new URL(href,origin);
-   if(u.origin===origin)assert(localized(free).includes(u.pathname),path+' unexpected local link '+href);
+   if(u.origin===origin)assert(localized(free).includes(u.pathname)||(['/guides/claude-plans','/guides/claude-usage-limits','/guides/claude-team-seats'].includes(path)&&['/','/prices','/payment'].includes(u.pathname)),path+' unexpected local link '+href);
    else assert(u.protocol==='https:'&&/(^|\.)(claude\.com|anthropic\.com|claude\.ai)$/i.test(u.hostname),path+' unexpected external link '+href);
   }
   assert.doesNotMatch(staticHtml(html),/<form\b|#study-|data-a=["'](?:add|buy|checkout|cart)["']/i,path+' contains a purchase control');
@@ -100,7 +100,7 @@ function checkIndex(html,path,active){
   assert(targets.includes('/en/guides'));
   const nav=staticHtml(html).match(/<header>.*?<nav\b[^>]*>(.*?)<\/nav>.*?<\/header>/s)?.[1];
   assert(nav,'missing storefront header navigation');
-  assert.deepEqual(links(nav,'/'),['/#catalog','/guides','/#how','/#faq']);
+  assert.deepEqual(links(nav,'/'),['/prices','/guides','/payment','/support']);
   assert.match(nav,/<a href="\/guides"[^>]*>.*?Гайды<\/a>/);
  }
  if(path===prefix+'/guides'){
@@ -187,10 +187,10 @@ async function checkPages(active,full=false){
  const sitemap=await samePage('/sitemap.xml');
  assert.match(sitemap.headers.get('content-type')||'',/^(application|text)\/xml\b/i);
  const urls=Array.from(sitemap.text.matchAll(/<loc>\s*([^<]+?)\s*<\/loc>/gi),m=>m[1]);
- assert.deepEqual(urls.sort(),['/',...available].map(path=>origin+path).sort());
+ assert.deepEqual(urls.sort(),['/','/prices','/payment','/support',...available].map(path=>origin+path).sort());
  for(const [,block] of sitemap.text.matchAll(/<url>(.*?)<\/url>/g)){
   const page=block.match(/<loc>(.*?)<\/loc>/)[1].slice(origin.length).replace(/^\/en\//,'/');
-  if(page==='/'){assert.equal(tags(block,'xhtml:link').length,0);continue}
+  if(['/','/prices','/payment','/support'].includes(page)){assert.equal(tags(block,'xhtml:link').length,0);continue}
   assert.deepEqual(tags(block,'xhtml:link').map(t=>[attr(t,'hreflang'),attr(t,'href')]),[['ru',origin+page],['en',origin+'/en'+page]]);
  }
 }
@@ -280,7 +280,7 @@ try{
  const closed=(await samePage('/robots.txt')).text;
  assert.match(closed,/^Disallow:\s*\/\s*$/im);
  assert.doesNotMatch(closed,/^Sitemap:/im);
- for(const path of ['/sitemap.xml','/guides/feed.xml','/en/guides/feed.xml','/team-cost.js','/examples/duplicates.csv','/books-demo.js',...localized([...free,...keys.map(material)])]){
+ for(const path of ['/prices','/payment','/support','/visual/store.png','/sitemap.xml','/guides/feed.xml','/en/guides/feed.xml','/team-cost.js','/examples/duplicates.csv','/books-demo.js',...localized([...free,...keys.map(material)])]){
   for(const agent of agents)await call(path,[401,404],'GET',agent);
   await call(path,[401,404],'HEAD');
  }

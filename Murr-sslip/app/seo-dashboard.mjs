@@ -16,6 +16,7 @@ const labels=new Map([
  ['/materials/support','PDF · Письма в поддержку']
 ]);
 for(const [path,name] of [...labels])if(path!=='/')labels.set('/en'+path,'EN · '+name);
+for(const [url,name] of [['/prices','Цены Murr'],['/payment','Оплата'],['/support','Поддержка']])labels.set(url,name);
 function date(day,short=false){
  const pieces=/^(\d{4})-(\d\d)-(\d\d)$/.exec(String(day));
  if(!pieces)return esc(day);

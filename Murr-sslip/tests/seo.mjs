@@ -149,11 +149,12 @@ try{
  assert.match(await owner('/admin/seo/import'),/import\.js/);
  await checkTools(first,db);
  const offline=await owner('/api/admin/search?days=14');
- assert.equal(offline.keywords.length,144);
- assert.equal(offline.topics.length,13);
- assert.equal(new Set(offline.keywords.map(k=>k.toLowerCase().trim())).size,144);
+ assert.equal(offline.keywords.length,164);
+ assert.equal(offline.topics.length,16);
+ assert.equal(new Set(offline.keywords.map(k=>k.toLowerCase().trim())).size,164);
  assert.deepEqual(offline.keywords,offline.topics.flatMap(t=>t.phrases));
  for(const t of offline.topics){
+  if(['/','/prices','/payment'].includes(t.path)){assert.match(await first(t.path),/<h1>/);continue}
   assert.match(t.path,/^\/guides(?:\/[a-z-]+)?$/);
   for(const path of [t.path,'/en'+t.path])assert.match(await first(path),/<h1>/);
  }

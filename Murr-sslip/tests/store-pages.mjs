@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {activePlans,firstCards,storePage,storeRoutes} from '../app/store-pages.mjs';
+
+const base='https://murr.ac';
+const sql=new DatabaseSync(':memory:');
+const db={
+ prepare(query){const statement=sql.prepare(query);return {bind:(...args)=>()=>({results:statement.all(...args)})}},
+ batch(queries){return queries.map(run=>run())}
+};
+try{
+ sql.exec(`CREATE TABLE murr_products (
+   id TEXT PRIMARY KEY, name TEXT, note TEXT, price_cents INTEGER,
+   min_qty INTEGER, max_qty INTEGER, available INTEGER, period TEXT,
+   brand TEXT, position INTEGER, private_note TEXT
+ )`);
+ const write=sql.prepare('INSERT INTO murr_products VALUES (?,?,?,?,?,?,?,?,?,?,?)');
+ const add=(id,name,price=1250,min=1,max=1,pos=9,available=1,period='month',brand='claude',note='Для документов')=>
+   write.run(id,name,note,price,min,max,available,period,brand,pos,'private-marker');
+ assert.deepEqual(await activePlans(null),[]);
+ assert.deepEqual(await activePlans(db),[]);
+ assert.equal(firstCards([]),'');
+ assert.match(await storePage('/prices',base,db),/Подписок в продаже пока нет[\s\S]*href="\/support"/);
+ add('off','Unavailable',3000,1,1,0,0);
+ add('file','One-off',3000,1,1,0,1,'once');
+ add('other','Other brand',3000,1,1,0,1,'month','other');
+ add('free','Zero',0);
+ add('invalid','Negative',-15);
+ add('p" onclick="bad','Bad identifier');
+ add('../private','Bad path');
+ add('cb','Claude Team',2999,5,20,1);
+ add('ca','Claude Pro',1250,1,1,1);
+ add('cc-1_v2','Claude <Pro> & "Max"',2000,1,1,2,1,'month','claude','</p><script>alert(1)</script>');
+ for(let i=1;i<=4;i++)add('test'+i,'Variant '+i);
+ const plans=await activePlans(db);
+ assert.deepEqual(plans.map(p=>p.id),['ca','cb','cc-1_v2','test1','test2','test3','test4']);
+ assert.ok(!plans.some(p=>'private_note' in p));
+ const cards=firstCards(plans);
+ assert.equal(cards.match(/<article\b/g)?.length,6);
+ assert.ok(cards.includes('Claude Pro')&&cards.includes('Claude Team')&&!cards.includes('Variant 4'));
+ assert.match(cards,/12,5 \$<small>в месяц/);
+ assert.match(cards,/29,99 \$<small>за место в месяц/);
+ const prices=await storePage('/prices',base,db);
+ for(const html of [cards,prices]){
+   assert.ok(html.includes('Claude &lt;Pro&gt; &amp; &quot;Max&quot;'));
+   assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+   assert.doesNotMatch(html,/<script>alert|private-marker|onclick=|Unavailable|One-off|Other brand/);
+   for(const p of plans.slice(0,6))assert.ok(html.includes('href="/#plan/'+p.id+'"'));
+ }
+ assert.ok(prices.includes('href="/#plan/test4"'));
+ assert.match(prices,/Минимум 5 мест · 149,95 \$ в месяц/);
+ assert.equal(prices.match(/Минимум /g)?.length,1);
+ sql.exec("UPDATE murr_products SET price_cents=1355 WHERE id='ca'");
+ assert.ok((await storePage('/prices',base,db)).includes('13,55 $'));
+
+ const links={
+   '/prices':['/payment','/guides/claude-plans','/guides/claude-usage-limits'],
+   '/payment':['/prices','/#orders','/#profile','/#support','/#catalog'],
+   '/support':['/#orders','/#support','/payment','/guides/claude-login-support','mailto:support@murr.ac']
+ };
+ assert.deepEqual([...storeRoutes.keys()].sort(),Object.keys(links).sort());
+ const titles=new Set(),descriptions=new Set();
+ for(const [path,name] of storeRoutes){
+   const html=await storePage(path,base,db);
+   const url=base+path;
+   assert.equal(html.match(/<h1>/g)?.length,1);
+   const title=html.match(/<title>([^<]+)<\/title>/)?.[1];
+   const description=html.match(/<meta name="description" content="([^"]+)"/)?.[1];
+   assert.ok(title?.includes('Murr')&&description?.length>30);
+   titles.add(title);descriptions.add(description);
+   assert.equal(html.match(/rel="canonical"/g)?.length,1);
+   assert.ok(html.includes('rel="canonical" href="'+url+'"'));
+   assert.ok(html.includes('property="og:url" content="'+url+'"'));
+   assert.ok(html.includes('property="og:image" content="'+base+'/visual/store.png"'));
+   assert.ok(html.includes('rel="icon" type="image/png"'));
+   assert.ok(html.includes('src="/reading.js"'));
+   assert.ok(html.includes('max-image-preview:large'));
+   assert.doesNotMatch(html,/noindex|\/(?:api|admin)\b/i);
+   assert.equal(html.match(/aria-current="page"/g)?.length,1);
+   assert.ok(html.includes('href="'+path+'" aria-current="page"'));
+   for(const href of ['/',...storeRoutes.keys(),'/guides',...links[path]])assert.ok(html.includes('href="'+href+'"'),path+' → '+href);
+   const crumbs=JSON.parse(html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)[1]);
+   assert.equal(crumbs['@type'],'BreadcrumbList');
+   assert.deepEqual(crumbs.itemListElement.map(c=>[c.position,c.name,c.item]),[[1,'Murr',base+'/'],[2,name,url]]);
+ }
+ assert.equal(titles.size,3);
+ assert.equal(descriptions.size,3);
+ for(const path of ['/admin','/','/prices/extra','/guides','__proto__'])assert.equal(await storePage(path,base,db),null);
+ console.log('PASS store pages: live catalog, prices, team minimum, escaping, links, metadata and breadcrumbs');
+}finally{sql.close()}

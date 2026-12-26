@@ -6,7 +6,7 @@ import {domainToASCII} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 
 const own='murr.ac',engines=['google','yandex'],hour=3600000,day=24*hour,week=7*day;
-const defaults=['клод нейросеть','как работать с claude code','тарифы claude','как войти в claude'];
+const defaults=['купить клод','клод подписка','купить подписку claude','купить claude pro'];
 const countries={RU:'yandex.ru',BY:'yandex.by',US:'yandex.com'};
 const iso=ms=>new Date(ms).toISOString(),date=ms=>iso(ms).slice(0,10),month=ms=>date(ms).slice(0,7);
 const errors={

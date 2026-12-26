@@ -1,6 +1,17 @@
 // Editorial watchlist. These are intended landing pages, not measured rankings.
 // Search engines can send additional queries outside this list.
 export const topics=[
+  {label:"Покупка Claude",path:'/',phrases:[
+    "купить клод","клод подписка","купить подписку клод","клод купить подписку",
+    "подписка клод","купить подписку claude","купить claude","claude подписка",
+    "купить клод про","купить claude pro","подписка claude pro","купить claude max"
+  ]},
+  {label:"Цены Murr",path:'/prices',phrases:[
+    "клод подписка цена","стоимость клод про","цены murr","стоимость подписки claude max"
+  ]},
+  {label:"Покупка через СБП",path:'/payment',phrases:[
+    "как оплатить клод","как оплатить claude","claude через сбп","оплатить клод через сбп"
+  ]},
   {label:"Начало работы",path:'/guides',phrases:[
     "клод нейросеть",
     "клауд нейросеть",

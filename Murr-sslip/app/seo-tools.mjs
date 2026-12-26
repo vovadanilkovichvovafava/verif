@@ -65,6 +65,21 @@ function actions(){
    if(reply.status===401){out.textContent='Войдите в админку ещё раз.';return}
    const result=await reply.json().catch(()=>({}));
    if(!reply.ok||!result.ok){out.textContent=result.error||(reply.status===429?'Слишком частые запросы. Повторите позже.':'Не удалось сохранить. Проверьте поля.');return}
+   if(form.dataset.tool==='index'&&result.pending){
+    out.textContent='Проверка продолжается на сервере. Отчёт обновится автоматически. Вкладку можно закрыть.';
+    // Read only the saved status. A second POST would consume the provider quota.
+    for(let i=0;i<42;i++){
+     await new Promise(done=>setTimeout(done,10000));
+     const status=await fetch('/api/admin/seo-tools/index',{credentials:'same-origin',cache:'no-store'});
+     if(status.status===401){out.textContent='Войдите в админку ещё раз.';return}
+     if(!status.ok)throw Error();
+     const current=(await status.json()).providers.find(p=>p.id===data.provider);
+     if(!current)throw Error();
+     if(current.failed||Date.parse(current.lastSync)>=result.started){location.reload();return}
+    }
+    out.textContent='Новых данных пока нет. Обновите страницу позднее, чтобы проверить результат.';
+    return;
+   }
    if(form.dataset.tool==='costs'){
     const money=Number(data.amount.replace(',','.')).toFixed(2);
     out.textContent='Сохранено · '+money+' USDT с '+data.since.split('-').reverse().join('.')+'.';
@@ -254,7 +269,18 @@ export function createSeoTools({DB,monitor,search,ranks,digest,publisher,zone}){
     if(data.action!=='sync')invalid('Неизвестное действие.');
     if(!await publisher.sync(true))invalid('Проверка уже идёт или недоступна. Запускайте не чаще раза в 10 минут.');
     break;
-   case 'index':await monitor.sync(data.provider);break;
+   case 'index':{
+    // Do not hold the HTTP connection for the entire URL inspection queue.
+    // monitor.sync owns the database lease and writes its result independently.
+    const started=Date.now();
+    let timer;
+    try{
+     return await Promise.race([
+      monitor.sync(data.provider).then(()=>({ok:true})),
+      new Promise(resolve=>{timer=setTimeout(()=>resolve({ok:true,pending:true,started}),5000)})
+     ]);
+    }finally{clearTimeout(timer)}
+   }
    case 'costs':{
     const {amount,since,productId}=data;
     if(typeof productId!=='string'||!productId||productId.length>128)invalid('Выберите товар.');

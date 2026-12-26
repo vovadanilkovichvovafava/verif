@@ -39,12 +39,13 @@ try{
  for(const path of ['/admin.js','/api/me','/api/admin','/app.js','/owner.json'])await req(path,401,null,{'oai-authenticated-user-id':'murr-owner','oai-authenticated-user-email':'admin@murr.invalid'});
  assert((await req('/login')).txt.includes('action="/login?next=admin"'));
  assert((await req('/login')).txt.includes('<link rel="icon" href="/icon.svg">'));
- for(const path of ['/icon.svg','/favicon.ico']){const art=await req(path);assert.match(art.txt,/^<svg /);assert.equal(art.headers.get('content-type'),'image/svg+xml')}
+ assert.equal((await req('/favicon.ico')).headers.get('content-type'),'image/x-icon');
+ for(const path of ['/icon.svg']){const art=await req(path);assert.match(art.txt,/^<svg /);assert.equal(art.headers.get('content-type'),'image/svg+xml')}
  await req('/login',403,'password=test',{origin:'https://other.invalid'});
  await req('/login',401,'password=test');
  await login();
  assert.match((await req('/admin')).txt,/action="\/logout"/);
- assert.match((await req('/')).txt,/Подписки Claude/);
+ assert.match((await req('/')).txt,/Купить подписку/);
  for(const path of ['/app.js','/admin.js'])new Script((await req(path)).txt);
  for(const path of ['/style.css','/admin.css','/icon.svg'])assert((await req(path)).txt.length>200);
  assert.equal((await req('/api/me')).json().admin,true);

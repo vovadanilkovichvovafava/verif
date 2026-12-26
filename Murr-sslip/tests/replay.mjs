@@ -71,7 +71,9 @@ try{
 
  // Only the owner watches. The player is not given to buyers, the recorder is.
  await guest(watch,401);await guest('/admin-player.js',401);await guest('/admin-player.css',401);
- assert.match(await guest('/recorder.js'),/murrRecorder/);assert.match(await owner('/admin-player.js'),/sandbox','allow-same-origin'/);
+ const recorder=await guest('/recorder.js');assert.match(recorder,/murrRecorder/);
+ assert.doesNotMatch(recorder,/\bel\.(?:value|checked|selectedIndex)\b|\[document,'(?:input|change)'|function fields\(/);
+assert.match(await owner('/admin-player.js'),/sandbox','allow-same-origin'/);
  for(const wrong of ['?visit='+seen.id+'&part='+id(),'?visit=%27&part=1',''])await owner('/api/admin/replay'+wrong,404);
 
  // A piece lost on the way ends the recording there.

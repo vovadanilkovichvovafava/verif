@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
+import {runInNewContext} from 'node:vm';
+import {createSeoTools,toolsScript} from '../app/seo-tools.mjs';
 import {createIndexMonitor} from '../app/seo-index.mjs';
 
 const db=new DatabaseSync(':memory:');
@@ -161,5 +163,38 @@ try{
  assert.equal(queued.rows[2].recrawl,'DONE');
  assert.match(queued.notes.join(' '),/готовятся/);
  assert.doesNotMatch(JSON.stringify(cached()),/secret-/);
+ // A long inspection is acknowledged before the proxy times out. Poll
+ // only cached state, without sending another sync request to the provider.
+ const instant=createSeoTools({monitor:{sync:async()=>({})}});
+ assert.deepEqual(await instant.action('index',{provider:'google'}),{ok:true});
+ const reject=createSeoTools({monitor:{sync:async()=>{throw Object.assign(Error(),{code:'RATE'})}}});
+ await assert.rejects(reject.action('index',{provider:'google'}),{code:'RATE'});
+ const job=Promise.withResolvers();
+ const slow=createSeoTools({monitor:{sync:()=>job.promise}});
+ const pending=await slow.action('index',{provider:'google'});
+ assert.equal(pending.pending,true);
+ assert.equal(pending.ok,true);
+ job.resolve({});
+ const sent=[],button={},out={};
+ let submit,reloaded=false;
+ const form={dataset:{tool:'index'},elements:{namedItem:()=>null},querySelector:k=>k==='button'?button:out,
+  querySelectorAll:()=>[],addEventListener:(event,fn)=>{submit=fn}};
+ runInNewContext(toolsScript,{
+  document:{querySelectorAll:()=>[form]},location:{reload(){reloaded=true}},
+  FormData:class{* [Symbol.iterator](){yield ['provider','google']}},
+  setTimeout:done=>done(),
+  fetch:async(path,options)=>{
+   assert.equal(path,'/api/admin/seo-tools/index');
+   sent.push(options.method||'GET');
+   if(sent.length===1)return Response.json(pending);
+   assert.equal(button.disabled,true);
+   assert.match(out.textContent,/на сервере/);
+   return Response.json({providers:[{id:'google',lastSync:new Date(pending.started+(sent.length===2?-1000:1000)).toISOString()}]});
+  }
+ });
+ await submit({preventDefault(){}});
+ assert.deepEqual(sent,['POST','GET','GET']);
+ assert.ok(reloaded);
+ assert.equal(button.disabled,false);
  console.log('PASS index monitor: fixed read-only APIs, provider statuses, pagination, cache, limits, concurrent jobs and disconnect');
 }finally{db.close()}

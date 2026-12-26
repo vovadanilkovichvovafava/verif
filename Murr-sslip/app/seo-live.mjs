@@ -22,7 +22,7 @@ function liveClient(){
     for(const q of body.keywords||[])if(typeof q==='string'&&q.trim())keywords.set(norm(q),q.trim());
     const topics=new Map();
     for(const group of body.topics||[]){
-      if(!/^\/guides(?:\/[a-z-]+)?$/.test(group.path))continue;
+      if(!/^\/(?:(?:prices|payment)|guides(?:\/[a-z-]+)?)?$/.test(group.path))continue;
       for(const query of group.phrases)topics.set(norm(query),group);
     }
     const rows=[];
@@ -111,7 +111,7 @@ function liveClient(){
       const name=cell(tr,r.query);
       if(r.topic){
         const target=document.createElement('a');
-        target.href=(/[а-яё]/i.test(r.query)?'':'/en')+r.topic.path;
+        target.href=(!r.topic.path.startsWith('/guides')||/[а-яё]/i.test(r.query)?'':'/en')+r.topic.path;
         target.className='topic-link';target.target='_blank';target.rel='noopener';
         target.textContent=r.topic.label+' ↗';target.title='Целевая страница Murr';
         name.append(target);

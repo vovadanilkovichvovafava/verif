@@ -5,6 +5,9 @@ import {randomBytes,timingSafeEqual,scrypt,createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 import {gzip} from 'node:zlib';
 import {join} from 'node:path';
+import {storePage,storeRoutes} from './store-pages.mjs';
+import {createPublicMetrics} from './public-metrics.mjs';
+import {readdirSync} from 'node:fs';
 import worker from './worker.mjs';
 import {ensureGuideLinks,guideMap,guidePage,guideFeed,costScript,adDemoScript,copyScript,duplicatesCsv,booksDemoScript} from './guides.mjs';
 import {createSearch} from './seo-sync.mjs';
@@ -129,6 +132,11 @@ const readCookie=(req,name)=>(req.headers.cookie||'').split(';').map(x=>x.trim()
 const sessionKey=req=>sha(readCookie(req,cookieName));
 // MURR_STOREFRONT=public opens the shop to visitors. Each browser gets its own guest cabinet, the admin stays behind the password.
 const open=process.env.MURR_STOREFRONT==='public';
+env.publicStore=open;
+const metrika=createPublicMetrics(open&&production?(process.env.MURR_METRIKA_ID??'115854008'):'');
+const favicon=readFileSync(new URL('./favicon.ico',import.meta.url));
+const visuals=new Map(readdirSync(new URL('./visual/',import.meta.url)).filter(s=>/^[a-z0-9-]+[.]png$/.test(s))
+  .map(s=>['/visual/'+s,readFileSync(new URL('./visual/'+s,import.meta.url))]));
 const guestName=(local?'':'__Host-')+'murr-guest';
 // Lax, so a visitor who follows a link from another site keeps the same cabinet. Writes still require the site's own Origin.
 const guestCookie=value=>guestName+'='+value+'; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000'+(local?'':'; Secure');
@@ -308,12 +316,17 @@ async function handle(req,res){
    const rules=open?'Sitemap: '+origin.origin+'/sitemap.xml\n':'User-agent: *\nDisallow: /\n';
    return send(res,200,method==='HEAD'?'':rules);
  }
+ if(open&&read){
+   if(visuals.has(path))return send(res,200,method==='HEAD'?'':visuals.get(path),'image/png',{'Cache-Control':'public, max-age=86400'});
+   const asset=metrika.asset(path);
+   if(asset)return send(res,200,method==='HEAD'?'':asset.body,asset.type,asset.headers);
+ }
  if(open&&read&&path==='/examples/duplicates.csv')return send(res,200,method==='HEAD'?'':duplicatesCsv,'text/csv; charset=utf-8',
   {'Content-Disposition':'attachment; filename="duplicates.csv"','X-Robots-Tag':'noindex'});
  if(open&&read&&(path==='/campaign-math.js'||path==='/copy-example.js'))return send(res,200,method==='HEAD'?'':path==='/campaign-math.js'?adDemoScript:copyScript,'text/javascript; charset=utf-8');
  if(open&&read&&path==='/books-demo.js')return send(res,200,method==='HEAD'?'':booksDemoScript,'text/javascript; charset=utf-8');
  if(open&&read&&path==='/reading.js')return send(res,200,method==='HEAD'?'':readingScript,'text/javascript; charset=utf-8');
- if(read&&(path==='/sitemap.xml'||path==='/en/guides'||path.startsWith('/en/guides/')||path.startsWith('/en/materials/')||path==='/guides'||path==='/team-cost.js'||path.startsWith('/guides/')||path.startsWith('/materials/'))){
+ if(read&&(storeRoutes.has(path.replace(/\/+$/,''))||path==='/sitemap.xml'||path==='/en/guides'||path.startsWith('/en/guides/')||path.startsWith('/en/materials/')||path==='/guides'||path==='/team-cost.js'||path.startsWith('/guides/')||path.startsWith('/materials/'))){
    if(!open)return send(res,404,'Не найдено');
    if(path==='/team-cost.js')return send(res,200,method==='HEAD'?'':costScript,'text/javascript; charset=utf-8');
    if(path==='/sitemap.xml')return send(res,200,method==='HEAD'?'':await guideMap(origin.origin,DB),'application/xml; charset=utf-8');
@@ -321,7 +334,7 @@ async function handle(req,res){
     return send(res,200,method==='HEAD'?'':guideFeed(origin.origin,path.startsWith('/en/')),'application/rss+xml; charset=utf-8');
    }
    const canonical=path.replace(/\/+$/,'');
-   const html=await guidePage(canonical,origin.origin,DB);
+   const html=storeRoutes.has(canonical)?await storePage(canonical,origin.origin,DB):await guidePage(canonical,origin.origin,DB);
    if(html===null){
     if(method==='GET')publisher.missing(canonical);
     const en=path.startsWith('/en/'),title=en?'Page not found':'Страница не найдена';
@@ -335,9 +348,11 @@ async function handle(req,res){
    // The page runs independently of the storefront. Reuse its visitor cookie.
    if(method==='GET'&&!/^[a-f0-9]{64}$/.test(readCookie(req,guestName))&&!((sessions.get(sessionKey(req))||0)>Date.now()))
      res.setHeader('Set-Cookie',guestCookie(randomBytes(32).toString('hex')));
-   return send(res,200,method==='HEAD'?'':html,'text/html; charset=utf-8');
+   const owner=(sessions.get(sessionKey(req))||0)>Date.now();
+   return send(res,200,method==='HEAD'?'':owner?html:metrika.decorate(html,res),'text/html; charset=utf-8');
  }
- if(read&&(path==='/icon.svg'||path==='/favicon.ico'))return send(res,200,icon,'image/svg+xml',{'Cache-Control':'public, max-age=3600'});
+ if(read&&path==='/favicon.ico')return send(res,200,method==='HEAD'?'':favicon,'image/x-icon',{'Cache-Control':'public, max-age=86400'});
+ if(read&&path==='/icon.svg')return send(res,200,icon,'image/svg+xml',{'Cache-Control':'public, max-age=3600'});
  if(read&&drawn[path])return send(res,200,drawn[path],'image/png',{'Cache-Control':'public, max-age=86400'});
  // A cross-site OAuth redirect does not carry the Strict session cookie. The
  // static bridge consumes the code on a session-authenticated, same-origin POST.
@@ -465,6 +480,10 @@ async function handle(req,res){
   const tool=toolsApi?path.slice('/api/admin/seo-tools/'.length):'';
   if(toolsApi&&!toolPaths.includes(tool))return result(404,{error:'Неизвестный инструмент.'});
   try{
+   if(read&&toolsApi&&tool==='index'){
+    const {providers}=await monitor.read();
+    return result(200,{providers:providers.map(p=>({id:p.id,lastSync:p.lastSync,failed:!!p.error}))});
+   }
    if(read&&path==='/api/admin/search'){
     const report=await search.read(Number(url.searchParams.get('days')||14));
     // A search console cannot identify buyers. Keep first-party sales
@@ -590,7 +609,8 @@ async function handle(req,res){
  if(auth&&path==='/api/admin/delete'&&response.status===200){let count=0;try{count=JSON.parse(body.toString('utf8')).ids.length}catch{}note('owner-deleted-orders',req,'requested='+count)}
  const type=response.headers.get('content-type')||'text/plain; charset=utf-8',answer=Buffer.from(await response.arrayBuffer());
  if(visits&&!auth&&path==='/api/orders'&&response.ok)visits.mark(seat,'order',{user:user?.id||'',detail:JSON.parse(answer.toString('utf8')).orders?.[0]?.id||''});
- send(res,response.status,answer,type,cookies.length?{'Set-Cookie':cookies}:{});
+ const rendered=open&&!auth&&method==='GET'&&path==='/'&&response.ok?metrika.decorate(answer.toString('utf8'),res):answer;
+ send(res,response.status,rendered,type,cookies.length?{'Set-Cookie':cookies}:{});
 }
 const server=createServer({requestTimeout:130000,headersTimeout:12000},(req,res)=>handle(req,res).catch(e=>{
  if(req.url.startsWith('/admin/seo')||req.url.startsWith('/api/admin/seo')||req.url.startsWith('/api/admin/search'))console.error('[search] Ошибка обработки запроса.');

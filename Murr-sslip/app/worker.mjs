@@ -1,4 +1,5 @@
 import {seoLinks,railStyle} from './seo-nav.mjs';
+import {storeCSS,firstCards,activePlans} from './store-pages.mjs';
 import {studyStrip,studyCSS,studyLinks} from './guides.mjs';
 import {HEARD,entrySignal} from './visits.mjs';
 import {legalPages} from './legal.mjs';
@@ -453,11 +454,11 @@ async function cabinet(request, env) {
 
 const files = {
   "/":["text/html", `<!doctype html>
-<html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#f8f6f0"><title>Murr — подписки Claude</title><meta name="description" content="Сравните тарифы Claude для работы и команды. В открытых гайдах Murr есть примеры для таблиц, PDF и Claude Code с заданиями и ответами."><link rel="icon" href="/icon.svg"><link rel="apple-touch-icon" href="/icon-192.png"><link rel="manifest" href="/manifest.webmanifest"><link rel="stylesheet" href="/style.css"></head>
+<html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#f8f6f0"><title>Купить подписку Claude (Клод) — тарифы и оплата через СБП | Murr</title><meta name="description" content="Сравните цены на подписки Claude Pro и Max в Murr. Пополните баланс через СБП и получите доступ к готовому аккаунту в личном кабинете."><link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192"><link rel="apple-touch-icon" href="/icon-192.png"><link rel="manifest" href="/manifest.webmanifest"><link rel="stylesheet" href="/style.css"></head>
 <body>
 <header><div class="wrap bar">
 <a class="brand" href="#" aria-label="Murr, главная"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 46 44" width="40" height="38" aria-hidden="true"><path fill="#252421" d="M4 23 3 6Q3 2 7 5L16 11Q23 9 30 11L39 4Q43 1 43 7L42 23Q44 41 23 41Q2 41 4 23Z"/><g transform="rotate(-7 23 25)"><ellipse fill="#fff6e2" cx="16" cy="24" rx="5" ry="7"/><ellipse fill="#fff6e2" cx="30" cy="24" rx="5" ry="7"/><ellipse cx="17.4" cy="23" rx="2.4" ry="4.3"/><ellipse cx="31.4" cy="23" rx="2.4" ry="4.3"/><path fill="#e4774a" d="M20 30Q23 28 26 30L23 33Z"/></g><path fill="#d5633e" d="m22 0 1.8 4 4.2 1.4-4.2 1.3L22 11l-1.6-4.3-4.5-1.3L20.4 4Z"/></svg><span>Murr</span></a>
-<nav aria-label="Основная навигация"><a href="#catalog">Каталог</a><a href="/guides" class="guide-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" width="18" height="18" aria-hidden="true"><path d="M12 6c-3-2-6-2-10-1v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1Zm0 0v14"/></svg>Гайды</a><a href="#how">Как купить</a><a href="#faq">Вопросы</a></nav>
+<nav aria-label="Основная навигация"><a href="/prices">Цены</a><a href="/guides" class="guide-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" width="18" height="18" aria-hidden="true"><path d="M12 6c-3-2-6-2-10-1v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1Zm0 0v14"/></svg>Гайды</a><a href="/payment">Как купить</a><a href="/support">Помощь</a></nav>
 <section class="actions"><a id="manage" hidden href="/admin" title="Управление магазином" aria-label="Админка" class="round"><i data-i="manage"></i></a>
 <label class="cur" hidden><select id="currency" aria-label="Валюта цен"></select></label>
 <button class="round fav-header" data-a="saved" aria-label="Избранное"><i data-i="heart"></i><b id="nfav" hidden></b></button>
@@ -468,8 +469,8 @@ const files = {
 </div></header>
 <main><section class="wrap hero">
 <div class="intro">
-<h1>Подписки Claude<br><em>для ваших задач</em></h1>
-<p>Выберите тариф для себя или команды.<br class="wide"> Сравните возможности и лимиты тарифов.</p>
+<h1>Купить подписку<br><em>Claude</em></h1>
+<p>Выберите тариф Claude (Клод) и пополните баланс через СБП. После выдачи заказа данные для входа в готовый аккаунт появятся в кабинете Murr.</p>
 <div class="ctas"><a class="btn accent" href="#catalog"><i data-i="grid"></i>Выбрать подписку</a><button class="btn compare" data-a="compare"><i data-i="compare"></i>Сравнить</button></div></div>
 <div class="scene"><svg class="etch" viewBox="0 0 640 428" aria-hidden="true" fill="none" xmlns="http://www.w3.org/2000/svg">
 <defs>
@@ -538,16 +539,16 @@ const files = {
 <path d="M114 172q-6 18 2 28M124 170l5 13M209 128l17 10M219 110l19 2" stroke-width="2.3"/>
 </g></svg></div></section>
 <section class="wrap catalog" id="catalog">
-<div class="topline"><h2>Тарифы Claude</h2><div class="tools"><button id="sbtn" class="round" data-a="search" aria-label="Поиск по каталогу"><i data-i="search"></i></button><button data-a="sort" id="sortbtn" class="round" aria-label="Сортировка" aria-expanded="false"><i data-i="sort"></i></button><div id="sortmenu" hidden></div></div></div>
+<div class="topline"><h2>Тарифы Claude</h2><div class="tools" data-nosnippet><button id="sbtn" class="round" data-a="search" aria-label="Поиск по каталогу"><i data-i="search"></i></button><button data-a="sort" id="sortbtn" class="round" aria-label="Сортировка" aria-expanded="false"><i data-i="sort"></i></button><div id="sortmenu" hidden></div></div></div>
 <div class="filters" role="group" aria-label="Для кого нужна подписка"></div>
 <div id="find" hidden><i data-i="search"></i><input id="query" type="search" aria-label="Искать по названию или функции" placeholder="Например, Claude Code или видео" autocomplete="off"><button data-a="clear" class="round" aria-label="Закрыть поиск"><i data-i="x"></i></button></div>
-<div id="cards" class="grid"></div><div class="extra"><button class="btn outline" data-a="more" id="more">Все тарифы</button></div>
+<div id="cards" class="grid" data-nosnippet><!--public-catalog--></div><div class="extra" data-nosnippet><button class="btn outline" data-a="more" id="more">Все тарифы</button></div>
 </section>
 <section class="wrap how" id="how">
-<h2>Как купить</h2>
-<article><div><i data-i="compare"></i><h3>Сравните тарифы</h3><p>Откройте две подписки рядом и посмотрите, какие функции и лимиты входят в каждую.</p></div>
-<div><i data-i="user"></i><h3>Пополните баланс</h3><p>Создайте аккаунт в кабинете и напишите в поддержку. Оператор подскажет, как оплатить, и зачислит деньги на баланс.</p></div>
-<div><i data-i="bag"></i><h3>Оформите подписку</h3><p>Стоимость спишется с баланса. Статус заказа и всё, что нужно для входа, вы найдёте в личном кабинете.</p></div>
+<h2>Как купить Клод в Murr</h2>
+<article><div><i data-i="compare"></i><h3>Сравните тарифы</h3><p>Откройте <a href="/prices">цены на подписки</a> и сравните тарифы. Для команды проверьте число мест и полную стоимость за месяц.</p></div>
+<div><i data-i="user"></i><h3>Пополните баланс</h3><p>Войдите в Murr и уточните сумму у оператора. В <a href="/payment">инструкции по оплате через СБП</a> показан каждый шаг.</p></div>
+<div><i data-i="bag"></i><h3>Оформите подписку</h3><p>Стоимость спишется с баланса. Статус и данные для входа появятся в кабинете. Если нужна помощь, <a href="/support">напишите нам</a>.</p></div>
 </article></section>
 ${studyStrip}
 <section class="wrap faq" id="faq"><h2>Частые вопросы</h2><div>
@@ -567,6 +568,8 @@ ${studyStrip}
 :root{--ink:#252420;--accent:#c85533;--paper:#f8f6f0;--line:#dedbd2;--muted:#615f57;--soft:#ece9e1;--serif:'Iowan Old Style','Palatino Linotype','Times New Roman',serif;color:var(--ink);background:var(--paper);font:16px/1.48 -apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif;scroll-behavior:smooth;-webkit-font-smoothing:antialiased}
 body,h1,h2,h3,p{margin:0}body:has(dialog[open]){overflow:hidden}html{scrollbar-gutter:stable}a{color:inherit;text-decoration:none}button,input,select{font:inherit;color:inherit}button{border:none;background:none;cursor:pointer;padding:0;touch-action:manipulation}button:disabled{opacity:.55;cursor:progress}button,a,input,select{outline-offset:4px}button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent)}
 ${studyCSS}
+${storeCSS}
+.how article a{color:#943e25;text-decoration:underline;text-underline-offset:.2em}.hero .intro p{max-width:min(95%,31em)}
 [hidden]{display:none!important}.wrap{max-width:1220px;width:86%;margin:auto}
 header{border-bottom:1px solid var(--line);position:relative;z-index:3}.bar,nav,.brand,.actions,.btn,.user,.ctas,.tools,.filters,.row,.foot,footer .wrap,.badges,.line,.tabs{display:flex;align-items:center}
 .bar{height:82px;justify-content:space-between}.brand{gap:9px;font-size:1.9rem;font-weight:650;line-height:1;letter-spacing:-.06em}.brand svg{transition:transform .7s cubic-bezier(.2,.8,.2,1)}.brand:hover svg{transform:rotate(-14deg)}
@@ -802,7 +805,7 @@ function catalog(){
  $('#catalog h2').textContent=plans.length&&plans.every(p=>p.brand==='claude')?'Тарифы Claude':'Каталог';
  let data=plans.filter(p=>(branch==='all'||p.section===branch)&&[p.name,p.note,p.body,companies[p.brand]?.label||'',companies[p.brand]?.vendor||'',...p.features].join(' ').toLowerCase().includes(q));
  if(sort)data.sort((a,b)=>(a.price-b.price)*(sort===1?1:-1));
- $('#cards').innerHTML=data.slice(0,expanded||q?99:6).map((p,i)=>\`<article class="card \${esc(p.id)}" style="--delay:\${Math.min(.24,i*.05)}s">\${p.image?\`<img class="cover" src="\${esc(p.image)}" alt="" loading="lazy">\`:waves(p.id)+mark(p)}\${like(p.id)}<h3><button \${param('detail',p.id)}>\${esc(p.name)}</button></h3><p>\${esc(p.note)}</p><div class="foot">\${price(p)}\${ad(p,true)}</div></article>\`).join('')||empty('search','Ничего не нашлось','Попробуйте другое название или снимите фильтры.','Сбросить фильтры','reset');
+ $('#cards').innerHTML=data.slice(0,expanded||q?99:6).map((p,i)=>\`<article class="card \${esc(p.id)}" style="--delay:\${Math.min(.24,i*.05)}s">\${p.image?\`<img class="cover" src="\${esc(p.image)}" alt="\${esc(p.name)}" loading="lazy">\`:waves(p.id)+mark(p)}\${like(p.id)}<h3><button \${param('detail',p.id)}>\${esc(p.name)}</button></h3><p>\${esc(p.note)}</p><div class="foot">\${price(p)}\${ad(p,true)}</div></article>\`).join('')||empty('search','Ничего не нашлось','Попробуйте другое название или снимите фильтры.','Сбросить фильтры','reset');
  if(!plans.length)$('#cards').innerHTML=empty('bag','В каталоге пока пусто','Загляните позже.','Обновить','reload');
  $('[data-a="compare"]').hidden=plans.length<2;
  $('.extra').hidden=data.length<=6||!!q;
@@ -996,6 +999,12 @@ const studyLinks=${JSON.stringify(studyLinks)};
 function follow(){
  const part=location.hash.slice(1);
  const [hash,productId,...rest]=part.split('/');
+ if(hash==='plan'&&!rest.length&&productId&&me){
+   history.replaceState(null,'',location.pathname+location.search);
+   const p=plans.find(p=>p.id===productId&&p.period==='month'&&p.brand==='claude');
+   if(!p)return notify('Этот тариф сейчас недоступен.');
+   detail(p.id);if(d.open&&mode==='detail')track('product',p.id);return;
+ }
  const guide=!rest.length&&studyLinks.find(s=>s.hash===hash);
  if(guide){
    if(!me)return;
@@ -1021,6 +1030,7 @@ async function arrival(restart=false){
 function track(kind,detail=''){
  if(!me||me.admin||(kind!=='ping'&&kind+detail===lastStep))return;
  if(kind!=='ping')lastStep=kind+detail;
+ if(['product','cart','checkout'].includes(kind))window.murrGoal?.(kind);
  reports=reports.then(async()=>{
   if(kind==='open')return tell(await arrival());
   if((await tell({kind,detail})).again){await tell(await arrival(true));if(kind!=='ping')await tell({kind,detail})}
@@ -1043,7 +1053,7 @@ async function run(btn){
  if(working)return;
  const change=()=>{pending='';refresh();bag()};
  switch(a){
- case 'menu':panel('menu','Меню','<div class="menu"><a href="#catalog">Каталог</a><a href="/guides">Гайды</a><a href="#how">Как купить</a><a href="#faq">Вопросы</a><button data-a="saved">Избранное</button><button data-a="compare">Сравнение</button><button data-a="user">Личный кабинет</button>'+(me?.account?'<button data-a="messages">Сообщения'+(me.inbox?' · '+me.inbox:'')+'</button>':'')+'<button data-a="support">Поддержка</button></div>','side');break;
+ case 'menu':panel('menu','Меню','<div class="menu"><a href="#catalog">Каталог</a><a href="/prices">Цены</a><a href="/guides">Гайды</a><a href="/payment">Как купить</a><a href="/support">Помощь</a><button data-a="saved">Избранное</button><button data-a="compare">Сравнение</button><button data-a="user">Личный кабинет</button>'+(me?.account?'<button data-a="messages">Сообщения'+(me.inbox?' · '+me.inbox:'')+'</button>':'')+'<button data-a="support">Поддержка</button></div>','side');break;
  case 'reload':location.reload();break;
  case 'user':case 'saved':case 'profile':await initial;await api('me');account(a);break;
  case 'messages':await initial;await api('me');if(me.account)await messages();else account('profile');break;
@@ -1079,7 +1089,7 @@ async function run(btn){
   if(!cart.length||!me)return;
   if(!pending)pending=crypto.randomUUID();
   actionsBusy(true);
-  try{await api('orders',{requestId:pending,items:cart,method:pay,total:sum(cart),currency:cur(),shown:shownSum(cart)});const quick=cart.some(it=>get(it.id).auto),slow=cart.some(it=>!get(it.id).auto),got=quick?me.orders.find(o=>o.items[0].auto):null;cart=[];pending='';refresh();panel('success','Заказ сохранён',\`<div class="empty">\${ic('tick')}<h3>Заказ оформлен</h3><span>\${me.admin?'Заявка создана без списания с баланса.':'Стоимость списана с баланса. '+(quick?'Покупка уже открыта, она останется в кабинете, в разделе «Заказы». ':'')+(slow?'Статус '+(quick?'второго ':'')+'заказа виден в кабинете. Если понадобится верификация или уточнение, мы напишем в «Сообщения».':'')}</span>\${got?got.items.map(goods).join(''):''}<button class="btn accent" data-a="user">Мои заказы</button><button class="btn" data-a="back">Вернуться в каталог</button></div>\`);remind(true)}
+  try{await api('orders',{requestId:pending,items:cart,method:pay,total:sum(cart),currency:cur(),shown:shownSum(cart)});if(!me.admin)window.murrGoal?.('order');const quick=cart.some(it=>get(it.id).auto),slow=cart.some(it=>!get(it.id).auto),got=quick?me.orders.find(o=>o.items[0].auto):null;cart=[];pending='';refresh();panel('success','Заказ сохранён',\`<div class="empty">\${ic('tick')}<h3>Заказ оформлен</h3><span>\${me.admin?'Заявка создана без списания с баланса.':'Стоимость списана с баланса. '+(quick?'Покупка уже открыта, она останется в кабинете, в разделе «Заказы». ':'')+(slow?'Статус '+(quick?'второго ':'')+'заказа виден в кабинете. Если понадобится верификация или уточнение, мы напишем в «Сообщения».':'')}</span>\${got?got.items.map(goods).join(''):''}<button class="btn accent" data-a="user">Мои заказы</button><button class="btn" data-a="back">Вернуться в каталог</button></div>\`);remind(true)}
   catch(e){if(e.status===402){pending='';await api('me');checkout();notify(e.message)}else if(e.status===409){pending='';await api('me');refresh();bag();notify('Условия заказа изменились. Проверьте сумму в корзине.')}else throw e}
   finally{actionsBusy(false)}break
  }
@@ -1183,7 +1193,7 @@ if(!matchMedia('(prefers-reduced-motion: reduce)').matches){
   "/admin":["text/html", `<!doctype html>
 <html lang="ru"><head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Murr · Управление</title><link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/admin.css"><link rel="stylesheet" href="/admin-player.css">
+<title>Murr · Управление</title><link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/admin.css"><link rel="stylesheet" href="/admin-player.css">
 </head><body class="desk">
 <aside><div class="as-head"><a href="/admin" class="brand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 46 44" width="40" height="38" aria-hidden="true"><path fill="#252421" d="M4 23 3 6Q3 2 7 5L16 11Q23 9 30 11L39 4Q43 1 43 7L42 23Q44 41 23 41Q2 41 4 23Z"/><g transform="rotate(-7 23 25)"><ellipse fill="#fff6e2" cx="16" cy="24" rx="5" ry="7"/><ellipse fill="#fff6e2" cx="30" cy="24" rx="5" ry="7"/><ellipse cx="17.4" cy="23" rx="2.4" ry="4.3"/><ellipse cx="31.4" cy="23" rx="2.4" ry="4.3"/><path fill="#e4774a" d="M20 30Q23 28 26 30L23 33Z"/></g><path fill="#d5633e" d="m22 0 1.8 4 4.2 1.4-4.2 1.3L22 11l-1.6-4.3-4.5-1.3L20.4 4Z"/></svg>Murr</a><a href="/" class="to-shop"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10v11h16V10M2 9l2-6h16l2 6a3.3 3.3 0 0 1-6.7 0 3.3 3.3 0 0 1-6.6 0A3.3 3.3 0 0 1 2 9Zm7 12v-6h6v6"/></svg>Витрина</a></div>
 <div class="side-label">Магазин</div>
@@ -1654,7 +1664,7 @@ function analytics(){
  <p class="footnote">Период определяется по дате создания заявки в вашем часовом поясе.</p>\`
 }
 // ---- visits: sessions on the storefront, their sources, devices and steps
-let traffic=null,span=7,narrow={},leaf=1,linkPage=1,asked=0,visit=null;
+let traffic=null,span=7,qualityMode='clean',narrow={},leaf=1,linkPage=1,asked=0,visit=null;
 const stepName={open:'Открыл страницу',external:'Вернулся из другого источника',product:'Открыл товар',cart:'Добавил в корзину',checkout:'Перешёл к оформлению',compare:'Сравнивал товары',auth:'Открыл форму входа',signup:'Создал аккаунт',signin:'Вошёл в аккаунт',order:'Оформил заказ',support:'Открыл поддержку',message:'Написал магазину'};
 const landName=(()=>{let names;try{names=new Intl.DisplayNames(['ru'],{type:'region'})}catch{}return code=>{if(!code)return 'Не определена';if(code==='T1')return 'Сеть Tor';try{return names?.of(code)||code}catch{return code}}})();
 const groupTitle={source:'Откуда пришли',country:'Страны',device:'Устройства',os:'Системы',browser:'Браузеры',campaign:'Кампании'};
@@ -1671,7 +1681,7 @@ const place=v=>[landName(v.country),v.city].filter(Boolean).join(', ');
 const gadget=v=>[v.model||v.device,v.os,v.browser].filter(Boolean).join(', ');
 const far=v=>{const k=v.reached,[cls,text]=k.includes('order')?['issued','Заказ']:k.includes('checkout')?['working','Оформление']:k.includes('cart')?['working','Корзина']:k.includes('signup')?['working','Регистрация']:k.includes('product')?['new','Смотрел товар']:['cancelled','Зашёл'];return '<span class="chip '+cls+'"><i></i>'+text+'</span>'};
 async function loadVisits(){
- const turn=++asked,want=new URLSearchParams({days:span,page:leaf,linkPage,...narrow});
+ const turn=++asked,want=new URLSearchParams({days:span,page:leaf,linkPage,quality:qualityMode,...narrow});
  try{const fresh=await ask('admin/visits?'+want);if(turn!==asked)return;traffic=fresh;leaf=Math.min(leaf,fresh.pages);linkPage=Math.min(linkPage,fresh.tracked?.pages||1);if(view==='visits'&&!drawer.open)visitors()}catch(e){if(view==='visits'&&turn===asked){if(traffic)toast(e.message);else root.innerHTML=\`<div class="box"><div class="blank noline">\${ic('eye')}<h2>Нет данных</h2><p>\${escapeHTML(e.message)}</p></div></div>\`}}
 }
 function split(by,rows,all,hint=''){
@@ -1680,7 +1690,7 @@ function split(by,rows,all,hint=''){
  return \`<section class="box split"><h2>\${by==='product'?'Какие товары смотрели':groupTitle[by]}</h2>\${top.map(r=>line(by==='product'?r.name||'Удалённый товар':valueName(by,r.name),r.n,\`data-by="\${by}" data-id="\${escapeHTML(by==='product'?r.id:r.name)}" aria-pressed="\${narrow[by]===(by==='product'?r.id:r.name)}"\`)).join('')||'<p class="footnote">Пока нет данных.</p>'}\${rest?line('Остальные',rest,''):''}\${hint?\`<p class="footnote">\${hint}</p>\`:''}</section>\`
 }
 const tape=v=>{const sum=k=>v.recordings.reduce((n,r)=>n+r[k],0);return button('film',ic('play')+'<span>Смотреть запись экрана<small>'+spent(sum('length'))+' · '+plural(sum('taps'),'нажатие','нажатия','нажатий')+'</small></span>','btn dark full film')};
-const visitRow=v=>\`<button class="log" data-op="visit" data-id="\${v.id}">\${v.reached?far(v):''}<div><b>\${escapeHTML(visitName(v))}</b>\${v.live?'<em class="live">сейчас на сайте</em>':v.fresh?'<em>впервые</em>':''}<small>\${escapeHTML([v.source,place(v),gadget(v)].join(' · '))}</small><small>\${spent(v.active)} на сайте · \${plural(v.events,'действие','действия','действий')}\${v.filmed?' · <span class="filmed">'+ic('play')+'есть запись</span>':''}</small></div><time>\${stamp(v.started)}</time></button>\`;
+const visitRow=v=>\`<button class="log" data-op="visit" data-id="\${v.id}">\${v.reached?far(v):''}<div><b>\${escapeHTML(visitName(v))}</b>\${v.quality==='test'?'<em>тест</em>':v.quality==='suspect'?'<em>подозрительная</em>':''}\${v.live?'<em class="live">сейчас на сайте</em>':v.fresh?'<em>впервые</em>':''}<small>\${escapeHTML([v.source,place(v),gadget(v)].join(' · '))}</small><small>\${spent(v.active)} на сайте · \${plural(v.events,'действие','действия','действий')}\${v.filmed?' · <span class="filmed">'+ic('play')+'есть запись</span>':''}</small></div><time>\${stamp(v.started)}</time></button>\`;
 const promo=[['instagram','Instagram'],['threads','Threads'],['x','X (Twitter)'],['telegram','Telegram'],['tiktok','TikTok'],['youtube','YouTube'],['vk','ВКонтакте']];
 function origins(t){
  const top=t.origins.slice(0,12),rest=t.origins.slice(12),count=n=>n.toLocaleString('ru-RU');
@@ -1697,6 +1707,16 @@ function trackedLinks(t){
  \${t.rows.length?\`<table class="origins links"><thead><tr><th>Источник, кампания и последнее открытие</th><th>Открытия</th><th>Сессии</th></tr></thead><tbody>\${t.rows.map(row).join('')}</tbody></table>\`:''}
  \${t.pages>1?\`<div class="sheet-foot"><span>\${t.page} из \${t.pages}</span><span>\${button('linkprev','Назад','',t.page===1?'disabled':'')}\${button('linknext','Далее','',t.page===t.pages?'disabled':'')}</span></div>\`:''}</section>\`
 }
+function qualityControl(q){
+ if(!q)return '';
+ const size=q.total-q.tests-q.suspicious;
+ const tabs=[['clean','С фильтром · '+size],['all','Все · '+q.total]];
+ return '<div class="box-title"><div><h3>Качество трафика</h3><p class="box-sub">Тестовые сессии — '+q.tests+' · Подозрительные — '+q.suspicious+'</p>'+
+ '<details class="box-sub"><summary>Как работает фильтр</summary><p>Тестовые сессии — гостевые визиты с кампанией qa_murr_. Тестовые открытия ссылок скрываются и в обычных сессиях.</p>'+
+ '<p>Подозрительные — прямые заходы из США с Nexus 5X, Android и Chrome, одним открытием и 0 секунд на сайте. Это предположение. Если гость продолжит работу, сессия вернётся в отчёт.</p>'+
+ '<p>Фильтр пересчитывает график, воронку, источники и список сессий. Аккаунты, заказы и суммы сохраняются в обоих режимах.</p></details></div>'+
+ '<div class="period" role="group" aria-label="Фильтр посещений">'+tabs.map(([key,title])=>button('vquality',title,q.mode===key?'active':'','data-id="'+key+'" aria-pressed="'+(q.mode===key)+'"')).join('')+'</div></div>'
+}
 function visitors(){
  const t=traffic;
  if(!t){root.innerHTML='<div class="loading">Загружаем посещения…</div>';return}
@@ -1706,6 +1726,7 @@ function visitors(){
  const word={open:'Зашли на сайт',product:'Открыли товар',cart:'Добавили в корзину',checkout:'Перешли к оформлению',signup:'Создали аккаунт',order:'Оформили заказ'};
  const tags=Object.entries(narrow).map(([by,v])=>button('vdrop',escapeHTML(by==='step'?word[v]:by==='product'?t.products.find(p=>p.id===v)?.name||'Товар':valueName(by,v))+ic('close'),'tag',\`data-by="\${by}" aria-label="Убрать условие"\`)).join('');
  root.innerHTML=\`<section class="box"><div class="box-title"><div><h2>Сессии</h2><p class="box-sub">\${t.live?\`<em class="live">Сейчас на сайте: \${t.live}</em>\`:'Сейчас на сайте никого нет.'}</p></div><div class="period">\${[[1,'Сегодня'],[7,'7 дней'],[30,'30 дней'],[90,'90 дней']].map(([n,label])=>button('vspan',label,span===n?'active':'',\`data-id="\${n}" aria-pressed="\${span===n}"\`)).join('')}</div></div>
+ \${qualityControl(t.quality)}
  <div class="metrics four"><div><span>Сессии</span><strong>\${t.sessions.toLocaleString('ru-RU')}</strong></div><div><span>Посетители</span><strong>\${t.visitors.toLocaleString('ru-RU')}</strong></div><div><span>Из них впервые</span><strong>\${t.fresh.toLocaleString('ru-RU')}</strong></div><div><span>Среднее время</span><strong>\${spent(t.average)}</strong></div></div>
  <div class="flow" role="group" aria-label="Сессии \${hours?'по часам':'по дням'}"><div class="flow-top"><span>\${max.toLocaleString('ru-RU')}</span></div><div class="flow-bars">\${t.line.map((c,i)=>\`<div class="slot\${i<t.line.length*.25?' left':i>t.line.length*.75?' right':''}" tabindex="0" aria-label="\${name(c)}: \${plural(c.sessions,'сессия','сессии','сессий')}, \${plural(c.visitors,'посетитель','посетителя','посетителей')}" data-tip="\${name(c)} · \${plural(c.sessions,'сессия','сессии','сессий')} · \${plural(c.visitors,'посетитель','посетителя','посетителей')}"><i style="height:\${c.sessions?Math.max(2,100*c.sessions/max):0}%"></i></div>\`).join('')}</div><div class="flow-days">\${t.line.map((c,i)=>\`<span>\${(hours?i:t.line.length-1-i)%every===0?name(c):''}</span>\`).join('')}</div></div></section>
  <section class="box split wide"><h2>Путь к покупке</h2>\${order.map(kind=>{const n=steps.find(x=>x.kind===kind)?.n||0,tagName=kind==='open'?'div':'button';return \`<\${tagName} \${kind==='open'?'':\`data-op="vpick" data-by="step" data-id="\${kind}" aria-pressed="\${narrow.step===kind}"\`} class="split-row"><span>\${word[kind]}</span><b>\${n.toLocaleString('ru-RU')}</b><small>\${share(n,first)}</small><i class="track"><u style="width:\${first?100*n/first:0}%"></u></i></\${tagName}>\`}).join('')}</section>
@@ -1861,6 +1882,7 @@ async function run(b){
  case 'filter':status=status===id?'all':id;page=1;inbox();break;
  case 'clear':resetList();inbox();break;
  case 'period':period=Number(id);analytics();break;
+ case 'vquality':qualityMode=id==='all'?'all':'clean';narrow={};leaf=linkPage=1;await loadVisits();break;
  case 'vspan':span=Number(id);leaf=linkPage=1;await loadVisits();break;
  case 'linkprev':case 'linknext':linkPage+=op==='linknext'?1:-1;await loadVisits();break;
  case 'vpick':{const by=b.dataset.by;if(narrow[by]===id)delete narrow[by];else narrow[by]=id;leaf=1;await loadVisits();$('#visitlist')?.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'});break}
@@ -1917,9 +1939,13 @@ export default {async fetch(request,env){
  if(path.startsWith('/admin')&&!isOwner(request,env))return new Response('Раздел доступен только владельцу магазина.',{status:403,headers:{'content-type':'text/plain; charset=utf-8','cache-control':'private, no-store'}});
  const [mime,content]=files[path];
  // Public property verification tags belong only on the canonical Murr homepage.
- const body=path==='/'&&new URL(request.url).origin==='https://murr.ac'
-  ?content.replace('</head>','<link rel="canonical" href="https://murr.ac/"><meta property="og:url" content="https://murr.ac/"><meta property="og:site_name" content="Murr"><script type="application/ld+json">{"@context":"https://schema.org","@type":"WebSite","name":"Murr","url":"https://murr.ac/"}</script><meta property="og:title" content="Murr — подписки и гайды по Claude"><meta property="og:type" content="website"><meta property="og:image" content="https://murr.ac/icon-512.png"><meta name="google-site-verification" content="9gI5JB-yTOqkYeo2Juah834SYsg0WxsidbqbJr4GkKM"><meta name="yandex-verification" content="889dd538f9a0bee2"></head>')
+ let body=path==='/'&&new URL(request.url).origin==='https://murr.ac'
+  ?content.replace('</head>','<link rel="canonical" href="https://murr.ac/"><meta property="og:url" content="https://murr.ac/"><meta property="og:site_name" content="Murr"><script type="application/ld+json">{"@context":"https://schema.org","@type":"WebSite","name":"Murr","url":"https://murr.ac/"}</script><meta property="og:title" content="Подписки Claude в Murr — цены и оплата через СБП"><meta property="og:description" content="Сравните тарифы и выберите подписку для себя или команды."><meta name="robots" content="max-image-preview:large"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="https://murr.ac/visual/store.png"><meta property="og:type" content="website"><meta property="og:image" content="https://murr.ac/visual/store.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="Кот Murr сравнивает тарифы Claude Pro и Max"><script type="application/ld+json">{"@context":"https://schema.org","@type":"OnlineStore","name":"Murr","url":"https://murr.ac/","logo":"https://murr.ac/icon-512.png","image":"https://murr.ac/visual/store.png","contactPoint":{"@type":"ContactPoint","contactType":"customer support","url":"https://murr.ac/support"}}</script><meta name="google-site-verification" content="9gI5JB-yTOqkYeo2Juah834SYsg0WxsidbqbJr4GkKM"><meta name="yandex-verification" content="889dd538f9a0bee2"></head>')
   :content;
+ if(path==='/'&&env?.publicStore&&request.method==='GET'){
+  const plans=await activePlans(env.DB).catch(()=>[]);
+  body=body.replace('<!--public-catalog-->',()=>firstCards(plans));
+ }
  return new Response(request.method==='HEAD'?null:body,{headers:{
  'content-type':mime+'; charset=utf-8','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','cache-control':'private, no-store',
  'content-security-policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"

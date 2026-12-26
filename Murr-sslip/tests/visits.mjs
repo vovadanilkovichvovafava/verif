@@ -247,6 +247,58 @@ try{
  const foreign=await fetch(origin+'/api/visit',{method:'POST',headers:{origin:'https://other.test','content-type':'application/json'},body:'{"kind":"open"}'});
  assert.equal(foreign.status,403);
 
+ // The quality switch is reversible, excludes only narrow patterns, and keeps paid accounts.
+ assert.match(script,/Качество трафика/);
+ assert.match(script,/vquality/);
+ const initial=await look();
+ const openAndroid=async(country,extra={})=>{
+   const user=browser(agents.android,{'cf-ipcountry':country});
+   await user('/');
+   await user('/api/visit',200,{kind:'open',landing:'/',model:'Nexus 5X',...extra});
+   return user;
+ };
+ const anomaly=await openAndroid('US');
+ const qa=await openAndroid('US',{source:'x',campaign:'qa_murr_test'});
+ await qa('/api/visit',200,{kind:'product',detail:'cm'});
+ await qa('/api/visit',200,{kind:'cart',detail:'cm'});
+ await openAndroid('BY');
+ await openAndroid('US',{referrer:'https://www.google.com/'});
+ await openAndroid('US',{source:'x',campaign:'qaxmurr_test'});
+ await phone('/api/visit',200,{kind:'open',source:'x',landing:'/',campaign:'qa_murr_phone'});
+ const raw=await look('?quality=all');
+ assert.deepEqual(raw.quality,{mode:'all',total:initial.sessions+5,tests:1,suspicious:1});
+ assert.equal(raw.list.find(v=>v.quality==='test').campaign,'qa_murr_test');
+ assert.equal(raw.list.filter(v=>v.quality==='suspect').length,1);
+ const filtered=await look('?quality=clean');
+ assert.equal(filtered.quality.mode,'clean');
+ assert.equal(filtered.sessions,raw.sessions-2);
+ assert.equal(filtered.visitors,raw.visitors-2);
+ assert.equal(filtered.live,raw.live-2);
+ assert.equal(filtered.found,filtered.sessions);
+ assert.equal(filtered.list.length,filtered.sessions);
+ assert.equal(filtered.line.reduce((n,r)=>n+r.sessions,0),filtered.sessions);
+ assert.equal(filtered.steps.find(s=>s.kind==='cart').n,raw.steps.find(s=>s.kind==='cart').n-1);
+ assert.ok(!filtered.products.some(p=>p.id==='cm'));
+ assert.equal(filtered.origins.find(o=>o.name==='Telegram').paid,20);
+ assert.equal(filtered.origins.find(o=>o.name==='X (Twitter)').sessions,1);
+ assert.equal(filtered.groups.country.find(r=>r.name==='US').n,2);
+ assert.equal(filtered.tracked.total,raw.tracked.total-2);
+ assert.ok(filtered.tracked.rows.some(r=>r.campaign==='qaxmurr_test'));
+ const tagged=raw.tracked.rows.find(r=>r.campaign==='qa_murr_phone');
+ assert.equal((await look('?quality=clean&link='+encodeURIComponent(tagged.key))).found,0);
+ assert.equal((await look('?quality=clean&product=cm')).found,0);
+ assert.equal((await look('?quality=other')).sessions,raw.sessions);
+ await anomaly('/api/visit',200,{kind:'product',detail:'cp'});
+ assert.equal((await look('?quality=clean')).sessions,filtered.sessions+1);
+ // A campaign label must never make an actual order disappear.
+ await sql("UPDATE murr_visits SET campaign='qa_murr_sale' WHERE id='"+row.id+"'");
+ const revenue=await look('?quality=clean&step=order');
+ assert.equal(revenue.found,1);
+ assert.equal(revenue.origins.find(o=>o.name==='Telegram').paid,20);
+ assert.equal(revenue.steps.find(s=>s.kind==='order').n,1);
+ await sql("DELETE FROM murr_visit_events WHERE visit IN (SELECT id FROM murr_visits WHERE model='Nexus 5X')");
+ await sql("DELETE FROM murr_visits WHERE model='Nexus 5X'");
+
  // Old visits disappear on the next start, newer ones stay.
  await stop();
  await sql("UPDATE murr_visits SET day='2020-01-01' WHERE id='"+row.id+"'");

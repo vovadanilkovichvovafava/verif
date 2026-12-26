@@ -69,7 +69,7 @@ try{
 
  // The storefront is public: a visitor gets a guest cabinet, the admin stays closed.
  const landing=await call('/',200);
- assert.match(landing.txt,/Подписки Claude/);
+ assert.match(landing.txt,/Купить подписку/);
  assert.match(landing.txt,/href="mailto:support@murr\.ac"/);
  // The user agreement and the privacy policy open for anyone and are linked from the landing page.
  assert.match(landing.txt,/href="\/terms"/);assert.match(landing.txt,/href="\/privacy"/);

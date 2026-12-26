@@ -56,7 +56,7 @@ export function readPositions(input){
    let url;
    try{url=new URL(key,'https://murr.ac/')}catch{fail(n)}
    if(!/^https?:$/.test(url.protocol)||!['murr.ac','www.murr.ac'].includes(url.hostname)||
-      !/^\/(?:guides|materials)(?:\/|$)/.test(url.pathname)){skipped++;continue}
+      !/^\/(?:(?:prices|payment|support)|(?:en\/)?(?:guides|materials)(?:\/[a-z0-9-]+)?)?$/.test(url.pathname)){skipped++;continue}
   }
   if(rows.has(key))throw Error('В таблице есть повторяющиеся строки. Проверьте раздел и период выгрузки.');
   const c=integer(cells[clicks],n),v=integer(cells[views],n),p=cells[pos].replace(',','.');
@@ -226,7 +226,7 @@ footer{max-width:88ch;padding-top:5px}
 <button type="button" id="clear">Очистить</button></header>
 <section aria-label="Загрузка CSV">
 <details open><summary>Как подготовить выгрузки</summary>
-<ol><li>В отчёте об эффективности поиска Google выберите murr.ac. Задайте фильтр страницы по префиксу <b>https://murr.ac/guides</b> или <b>https://murr.ac/materials/</b>. Для запросов фильтр обязателен, поскольку в таком CSV нет адресов страниц.</li>
+<ol><li>В отчёте об эффективности поиска Google выберите murr.ac. Для сравнения всех страниц выгрузите весь сайт без фильтра по адресу. Для запросов фильтр обязателен, поскольку в таком CSV нет адресов страниц.</li>
 <li>Выберите период и выгрузите CSV. Если скачался архив, распакуйте его и выберите таблицу «Запросы» либо «Страницы».</li>
 <li>Для сравнения выгрузите ту же таблицу за предыдущий период той же длины с теми же фильтрами. Загружайте два отдельных файла, каждый до 2 МБ.</li></ol></details>
 <div class="files">

@@ -1,3 +1,4 @@
+import {storeRoutes} from './store-pages.mjs';
 import {englishLessons,englishMaterials} from './guides-en.mjs';
 import {practiceLessons} from './guides-practice.mjs';
 import {workflowLessons} from './guides-workflows.mjs';
@@ -245,6 +246,10 @@ const pageCSS=`
 .read{max-width:730px;width:89%;margin:0 auto 70px}
 .read header{display:flex;align-items:center;justify-content:space-between;padding:18px 0;margin-bottom:clamp(28px,6vw,65px)}
 .read header img{width:37px;height:37px}
+.read .lesson-graphic{display:block;width:100%;height:auto;margin:26px auto;border-radius:16px}
+.read .library-intro{display:grid;grid-template-columns:1fr minmax(0,38%);gap:clamp(18px,3vw,32px);align-items:center}
+.read .library-intro .lesson-graphic{margin:0}
+@media(max-width:720px){.read .library-intro{display:block}.read .library-intro .lesson-graphic{margin-top:20px;max-width:420px}}
 .read .brand{display:flex;align-items:center;gap:8px;font-size:1.55rem}
 .read h1{font-size:clamp(2.15rem,6.1vw,3.8rem);letter-spacing:-.041em;line-height:1.05;margin:14px 0 18px;text-wrap:balance}
 .read h2{font-size:clamp(1.7rem,3.8vw,2.1rem);line-height:1.14;letter-spacing:-.022em;margin:40px 0 14px}
@@ -267,6 +272,7 @@ const pageCSS=`
 .read details{margin:22px 0;padding:14px 0;border-block:1px solid var(--line)}
 .read summary{cursor:pointer;color:#933a22;font-weight:600}
 .read summary + p{padding:10px 0 0}
+.read .guide-store{margin:40px 0 0;padding-top:24px;border-top:1px solid var(--line);max-width:760px}.read .guide-store h2{margin:0 0 12px}.read .guide-store a{text-decoration:underline;text-underline-offset:.2em}
 .read .more{padding:22px 0 0}.read .more small{display:block;margin:10px 0 0;color:var(--muted)}
 .read .btn{white-space:normal;max-width:100%;text-align:center}
 .read.wide{max-width:980px}
@@ -381,8 +387,8 @@ export const copyScript='('+copyExamples.toString()+')();';
 
 const pathOf=g=>'/materials/'+g.key;
 const paths=['/guides', ...lessons.map(g=>g.path), ...notes.map(pathOf)];
-export const pageNames=new Map([['/','Главная'],['/guides','Справочник Murr'],...lessons.map(g=>[g.path,g.label]),...notes.map(g=>[pathOf(g),g.name])]);
-const entryPaths=new Set(['/',...paths,...paths.map(path=>'/en'+path)]);
+export const pageNames=new Map([['/','Главная'],...storeRoutes,['/guides','Справочник Murr'],...lessons.map(g=>[g.path,g.label]),...notes.map(g=>[pathOf(g),g.name])]);
+const entryPaths=new Set(['/',...storeRoutes.keys(),...paths,...paths.map(path=>'/en'+path)]);
 export const knownLanding=path=>entryPaths.has(path)?path:null;
 
 // Bootstrap each editorial URL from its original, unambiguous product signature.
@@ -415,7 +421,8 @@ export async function guideMap(base,DB){
   const active=await listings(DB);
   const pages=['/guides',...lessons.map(g=>g.path),...notes.filter(g=>active.has(g.key)).map(pathOf)];
   return '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n'+
-    '<url><loc>'+esc(base)+'/</loc></url>\n'+pages.flatMap(path=>{
+    '<url><loc>'+esc(base)+'/</loc></url>\n'+
+    [...storeRoutes.keys()].map(path=>'<url><loc>'+esc(base+path)+'</loc></url>\n').join('')+pages.flatMap(path=>{
       const urls=locales(base,path);
       const alternates=Object.entries(urls).map(([lang,url])=>'<xhtml:link rel="alternate" hreflang="'+lang+'" href="'+esc(url)+'"/>').join('');
       return Object.entries(urls).map(([lang,url])=>{
@@ -456,11 +463,42 @@ ${items.join('\n')}
 `;
 }
 const langSwitch=(lang,href)=>'<a class="read-lang" lang="'+lang+'" hreflang="'+lang+'" href="'+esc(href)+'">'+(lang==='en'?'English':'Русский')+'</a>';
+// Paired examples use the same figures in both languages. These are editorial
+// images, not previews of the private product files or remote content.
+const diagrams={
+  'guides':['Кот Murr ищет примеры в стопке книг.','The Murr cat searches a stack of books for examples.'],
+  'claude-compare-pdf':['В апреле 49 наборов с доставкой стоят 471 доллар, а 50 с бесплатной доставкой — 450 долларов.','In April, 49 boxes cost $471 with delivery. With free delivery, 50 cost $450.'],
+  'claude-meeting-notes':['В 10:04 срок был 14 августа. В 10:11 согласовали новую дату, 15 августа.','The August 14 deadline in the 10:04 note changed to August 15 at 10:11.'],
+  'claude-excel-ads':['У кампании A CTR равен 2 %, у B — 6 %. В обоих случаях заказ стоит 10 долларов.','The click-through rate is 2% for A and 6% for B. Both campaigns cost $10 per purchase.'],
+  'claude-md':['На складе 2 книги, в бронях 4. Правило в CLAUDE.md ограничивает доступный остаток нулём.','With two books and four reservations, the rule in CLAUDE.md keeps availability at zero.'],
+  'claude-usage-limits':['Время сброса квоты и объём документов в одном чате — два разных ограничения.','The usage reset time and the amount of material in one chat are separate limits.'],
+  'claude-projects':['На встречу записались 120 читателей. На входе отметили 86.','120 readers registered for the event. Only 86 checked in.'],
+  'claude-csv-duplicates':['После удаления второй копии A01 остаются два чека по 24 доллара. Итого 48 долларов.','Removing the extra A01 leaves two $24 receipts for a total of $48.'],
+  'claude-code-first-project':['Из трёх книг после поиска по автору и выбора статуса остаётся одна.','Only one of the three books matches both the author search and the reading status.'],
+  'claude-login-support':['Ссылка из письма открывает доступ к аккаунту в браузере.','The email link unlocks the account in the browser.'],
+  'claude-plans':['В примере на 25 декабря 2026 года недельные лимиты Max и Ultra в 5 и 10 раз выше базового лимита Pro.','In the December 25, 2026 example, Max and Ultra have 5 and 10 times the weekly allowance of Pro.'],
+  'claude-team-seats':['Команда из пяти человек занимает четыре места Standard и одно Premium.','A five-person team with four Standard seats and one Premium seat.'],
+  'claude-identity':['Документ с фотографией для проверки личности.','A photo ID for identity verification.'],
+  'material-tables':['Учебная таблица и калькулятор для самостоятельной сверки выручки.','Practice spreadsheet and calculator for checking sales totals.'],
+  'material-code':['Упражнение из PDF и проверка кода в терминале.','A PDF exercise with a code check in the terminal.'],
+  'material-support':['Три шаблона писем в поддержку в одном PDF.','Three support email templates in one PDF.']
+};
 function render({base,path,en,title,description,label,lead,content,kind,calc=false,exercise=false,sectionId,ads=false}){
   const index=kind==='CollectionPage',material=kind==='ItemPage';
   const lang=en?'en':'ru',urls=locales(base,path),url=urls[lang],root=hubPath(en);
-  const markup={'@context':'https://schema.org','@type':kind,url,name:title,description,inLanguage:lang};
+  const slug=(material?'material-':'')+path.split('/').pop();
+  const illustration='/visual/'+slug+'.png',image=base+illustration;
+  const alt=esc(diagrams[slug]?.[en?1:0]||title);
+  const graphic='<img class="lesson-graphic" src="'+illustration+'" width="1200" height="630" alt="'+alt+'">';
+  const markup={'@context':'https://schema.org','@type':kind,url,name:title,description,inLanguage:lang,image};
+  const intro='<p class="lede">'+esc(lead)+'</p>';
+  // Readers can attempt the exercise before seeing the worked solution.
+  const afterPrompt=kind==='Article'&&['claude-meeting-notes','claude-compare-pdf','claude-excel-ads','claude-csv-duplicates'].includes(slug)&&content.includes('</pre>');
+  const opening=index?'<div class="library-intro"><div>'+intro+'</div>'+graphic+'</div>':intro+(afterPrompt?'':graphic);
+  if(afterPrompt)content=content.replace('</pre>',()=>'</pre>'+graphic);
   if(kind==='Article')Object.assign(markup,{headline:title,mainEntityOfPage:url,dateModified:edited.get(path)?.[lang]});
+  const shopLinks=!en&&(index||['claude-plans','claude-usage-limits','claude-team-seats'].includes(slug))?
+    '<aside class="guide-store"><h2>Подписки в Murr</h2><p>В магазине можно <a href="/">купить подписку Claude</a> на готовом аккаунте. Существующий аккаунт останется без изменений. <a href="/prices">Сравните цены Murr</a> и посмотрите, <a href="/payment">как оплатить через СБП</a>.</p></aside>':'';
   const hubLabel=en?'Guides':'Справочник';
   const section=sectionId||(material?'pdf':exercise?'practice':'reference');
   const sectionLabel=section==='workflows'?(en?'Claude setup':'Настройка Claude'):material?(en?'PDFs in Russian':'Учебные PDF'):exercise?(en?'Exercises':'Задания и примеры'):(en?'Plans and security':'Тарифы и безопасность');
@@ -482,15 +520,21 @@ function render({base,path,en,title,description,label,lead,content,kind,calc=fal
 <meta property="og:locale" content="${en?'en_US':'ru_RU'}"><meta property="og:locale:alternate" content="${en?'ru_RU':'en_US'}">
 <meta property="og:url" content="${esc(url)}"><meta property="og:type" content="${kind==='Article'?'article':'website'}">
 <meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(description)}">
-<link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css"><style>${pageCSS}${ads?adDemoCSS:''}</style>
-<meta name="twitter:card" content="summary">
+<meta property="og:site_name" content="Murr">
+<meta property="og:image" content="${esc(image)}"><meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="${alt}">
+<meta name="robots" content="max-image-preview:large">
+<link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192"><link rel="stylesheet" href="/style.css"><style>${pageCSS}${ads?adDemoCSS:''}</style>
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="${esc(image)}"><meta name="twitter:image:alt" content="${alt}">
 <meta name="twitter:title" content="${esc(title)}"><meta name="twitter:description" content="${esc(description)}">
 ${kind==='Article'?'<script defer src="/copy-example.js"></script>':''}
 ${schema(markup)}${crumbs}${calc?'<script defer src="/team-cost.js"></script>':''}<script defer src="/reading.js"></script></head>
 <body><main class="read${index?' wide':''}">
 <header><a class="brand" href="${root}"><img src="/icon.svg" alt="" width="37" height="37">Murr</a>${nav}${langSwitch(en?'ru':'en',en?path:'/en'+path)}</header>
 <span class="read-tag">${esc(label)}</span><h1>${esc(title)}</h1>
-<p class="lede">${esc(lead)}</p>${content}
+${opening}${content}${shopLinks}
 </main></body></html>`;
 }
 const group=(name,items,id)=>`<section class="reference-grid" id="${id}"><h2>${name}</h2><div class="study-links">${links(items)}</div></section>`;

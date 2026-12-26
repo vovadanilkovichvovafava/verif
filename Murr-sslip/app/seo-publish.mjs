@@ -4,8 +4,8 @@ import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {auditPages} from './seo-audit.mjs';
 
 const origin='https://murr.ac',provider='editorial-audit',minute=60_000,hour=60*minute;
-const allowed=/^https:\/\/murr\.ac\/(?:(?:en\/)?(?:guides(?:\/[a-z0-9-]+)?|materials\/[a-z0-9-]+))?$/;
-const editorial=/^\/(?:en\/)?guides(?:\/[a-z0-9-]+)?$/;
+const allowed=/^https:\/\/murr\.ac\/(?:prices|payment|support|(?:en\/)?(?:guides(?:\/[a-z0-9-]+)?|materials\/[a-z0-9-]+))?$/;
+const editorial=/^\/(?:prices|payment|support|(?:en\/)?guides(?:\/[a-z0-9-]+)?)$/;
 const digest=text=>createHash('sha256').update(text).digest('hex');
 const stamp=now=>new Date(now).toISOString();
 const reason=status=>({
