@@ -1312,6 +1312,10 @@ button.split-row:hover{background:#fbf4eb}button.split-row[aria-pressed=true]{ba
 .trail li:not(:last-child):after{content:'';position:absolute;left:6.5px;top:24px;bottom:-12px;width:1px;background:var(--thin)}
 .trail li.good:before{background:#63885b}.trail time{flex:none;color:var(--muted);font-size:.86rem;font-variant-numeric:tabular-nums}.trail .plainlink{font-size:inherit}
 .others .log{padding:12px 0}
+.origins.links{table-layout:fixed}.origins.links th:first-child{width:56%}.origins.links th:not(:first-child){width:22%}
+.origins.links button,.trail span,.tags .tag{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.origins.links small,.trail small{display:block;color:var(--muted);font-weight:400;font-size:.86rem;margin-top:3px}
+.origins.links th{overflow-wrap:anywhere}
 @media(max-width:900px){.splits{grid-template-columns:1fr}}
 @media(max-width:720px){.origins{font-size:.88rem;table-layout:fixed}.origins th{font-size:.7rem;font-weight:500;vertical-align:bottom}.origins th:first-child{width:33%}.origins th:nth-child(3){width:18%}.origins th:last-child{width:22%}.origins th,.origins td{padding:10px 5px}.origins th:first-child,.origins td:first-child{padding-left:16px}.origins th:last-child,.origins td:last-child{padding-right:16px}.promo{padding-inline:16px}.metrics.four{grid-template-columns:1fr 1fr}.metrics.four>div{grid-column:auto}.flow{padding-inline:16px}.period button{padding:7px 9px}#visitlist .log{flex-wrap:wrap;gap:8px 12px}#visitlist .log div{order:3;flex:1 0 100%}#visitlist .log time{margin-left:auto}#visitlist .log .chip{min-width:0}}
 @media(max-width:670px){.price-row{position:relative}.price-row .mover{position:absolute;right:0;top:18px}.price-row .p-info{padding-right:44px}.sec-row{flex-wrap:wrap}.sec-row .p-info{flex:1 1 60%}}
@@ -1621,11 +1625,15 @@ function analytics(){
  <p class="footnote">Период определяется по дате создания заявки в вашем часовом поясе.</p>\`
 }
 // ---- visits: sessions on the storefront, their sources, devices and steps
-let traffic=null,span=7,narrow={},leaf=1,asked=0,visit=null;
-const stepName={open:'Открыл витрину',external:'Вернулся из другого источника',product:'Открыл товар',cart:'Добавил в корзину',checkout:'Перешёл к оформлению',compare:'Сравнивал товары',auth:'Открыл форму входа',signup:'Создал аккаунт',signin:'Вошёл в аккаунт',order:'Оформил заказ',support:'Открыл поддержку',message:'Написал магазину'};
+let traffic=null,span=7,narrow={},leaf=1,linkPage=1,asked=0,visit=null;
+const stepName={open:'Открыл страницу',external:'Вернулся из другого источника',product:'Открыл товар',cart:'Добавил в корзину',checkout:'Перешёл к оформлению',compare:'Сравнивал товары',auth:'Открыл форму входа',signup:'Создал аккаунт',signin:'Вошёл в аккаунт',order:'Оформил заказ',support:'Открыл поддержку',message:'Написал магазину'};
 const landName=(()=>{let names;try{names=new Intl.DisplayNames(['ru'],{type:'region'})}catch{}return code=>{if(!code)return 'Не определена';if(code==='T1')return 'Сеть Tor';try{return names?.of(code)||code}catch{return code}}})();
 const groupTitle={source:'Откуда пришли',country:'Страны',device:'Устройства',os:'Системы',browser:'Браузеры',campaign:'Кампании'};
-const valueName=(by,v)=>by==='country'?landName(v):v||'Без метки';
+const linkTitle=r=>[r.source,r.campaign].filter(Boolean).join(' · ');
+function valueName(by,v){
+ if(by==='link'){const item=JSON.parse(v);return 'Ссылка · '+linkTitle(item)+' · '+item.landing}
+ return by==='country'?landName(v):v||'Без метки'
+}
 const plural=(n,one,few,many)=>{const a=n%100,b=n%10;return n.toLocaleString('ru-RU')+' '+(a>10&&a<20?many:b===1?one:b>1&&b<5?few:many)};
 const spent=ms=>{const sec=Math.round(ms/1000);return sec<60?sec+' с':sec<3600?Math.floor(sec/60)+' мин'+(sec<600&&sec%60?' '+sec%60+' с':''):Math.floor(sec/3600)+' ч '+Math.floor(sec%3600/60)+' мин'};
 const share=(n,all)=>all?(n&&n/all<.01?'<1':Math.round(100*n/all))+'%':'0%';
@@ -1634,8 +1642,8 @@ const place=v=>[landName(v.country),v.city].filter(Boolean).join(', ');
 const gadget=v=>[v.model||v.device,v.os,v.browser].filter(Boolean).join(', ');
 const far=v=>{const k=v.reached,[cls,text]=k.includes('order')?['issued','Заказ']:k.includes('checkout')?['working','Оформление']:k.includes('cart')?['working','Корзина']:k.includes('signup')?['working','Регистрация']:k.includes('product')?['new','Смотрел товар']:['cancelled','Зашёл'];return '<span class="chip '+cls+'"><i></i>'+text+'</span>'};
 async function loadVisits(){
- const turn=++asked,want=new URLSearchParams({days:span,page:leaf,...narrow});
- try{const fresh=await ask('admin/visits?'+want);if(turn!==asked)return;traffic=fresh;leaf=Math.min(leaf,fresh.pages);if(view==='visits'&&!drawer.open)visitors()}catch(e){if(view==='visits'&&turn===asked){if(traffic)toast(e.message);else root.innerHTML=\`<div class="box"><div class="blank noline">\${ic('eye')}<h2>Нет данных</h2><p>\${escapeHTML(e.message)}</p></div></div>\`}}
+ const turn=++asked,want=new URLSearchParams({days:span,page:leaf,linkPage,...narrow});
+ try{const fresh=await ask('admin/visits?'+want);if(turn!==asked)return;traffic=fresh;leaf=Math.min(leaf,fresh.pages);linkPage=Math.min(linkPage,fresh.tracked?.pages||1);if(view==='visits'&&!drawer.open)visitors()}catch(e){if(view==='visits'&&turn===asked){if(traffic)toast(e.message);else root.innerHTML=\`<div class="box"><div class="blank noline">\${ic('eye')}<h2>Нет данных</h2><p>\${escapeHTML(e.message)}</p></div></div>\`}}
 }
 function split(by,rows,all,hint=''){
  const top=rows.slice(0,8),rest=rows.slice(8).reduce((sum,r)=>sum+r.n,0),max=Math.max(1,...rows.map(r=>r.n));
@@ -1652,6 +1660,14 @@ function origins(t){
  return \`<section class="box"><div class="box-title"><div><h2>Откуда приходят клиенты</h2><p class="box-sub">Аккаунты и оплаченные заказы за выбранный период. Заказ относится к источнику, с которого покупатель пришёл впервые. Если сайт его не определил, берём ответ клиента при регистрации.</p></div></div>\${top.length?\`<table class="origins"><thead><tr><th>Источник</th><th>Сессии</th><th>Аккаунты</th><th>Заказы</th><th>Оплачено, USDT</th></tr></thead><tbody>\${top.map(r=>\`<tr><td>\${name(r)}</td><td>\${count(r.sessions)}</td><td>\${count(r.clients)}</td><td>\${count(r.orders)}</td><td>\${count(r.paid)}</td></tr>\`).join('')}</tbody></table>\`:'<p class="footnote pad">Пока нет данных.</p>'}
  <div class="promo"><h3>Ссылки для соцсетей</h3><p>Поставьте в профиль и посты ссылку с меткой: приложения часто не сообщают, откуда человек пришёл. Google и Яндекс определяются сами.</p><div>\${promo.map(([id,title])=>button('promo',ic('copy')+title,'tag',\`data-id="\${id}" aria-label="Скопировать ссылку для \${title}"\`)).join('')}</div><p class="mono" id="promolink">\${escapeHTML(location.origin)}/?utm_source=instagram</p></div></section>\`
 }
+function trackedLinks(t){
+ if(!t)return '';
+ const intro=(t.total?plural(t.total,'открытие','открытия','открытий')+' с учётом повторов и обновлений страницы. Нажмите на строку, чтобы увидеть сессии.':'Пока нет открытий с UTM-метками.')+' Визиты администратора не учитываются. Для проверки откройте ссылку в другом браузере без входа в админку.';
+ const row=r=>\`<tr><td>\${button('vpick',escapeHTML(linkTitle(r))+'<small>'+escapeHTML(r.landing)+'</small><small>'+escapeHTML(stamp(r.latest))+'</small>','',\`data-by="link" data-id="\${escapeHTML(r.key)}" aria-pressed="\${narrow.link===r.key}"\`)}</td><td>\${r.opens.toLocaleString('ru-RU')}</td><td>\${r.sessions.toLocaleString('ru-RU')}</td></tr>\`;
+ return \`<section class="box"><div class="box-title"><div><h2>Открытия трек-ссылок</h2><p class="box-sub">\${intro}</p></div></div>
+ \${t.rows.length?\`<table class="origins links"><thead><tr><th>Источник, кампания и последнее открытие</th><th>Открытия</th><th>Сессии</th></tr></thead><tbody>\${t.rows.map(row).join('')}</tbody></table>\`:''}
+ \${t.pages>1?\`<div class="sheet-foot"><span>\${t.page} из \${t.pages}</span><span>\${button('linkprev','Назад','',t.page===1?'disabled':'')}\${button('linknext','Далее','',t.page===t.pages?'disabled':'')}</span></div>\`:''}</section>\`
+}
 function visitors(){
  const t=traffic;
  if(!t){root.innerHTML='<div class="loading">Загружаем посещения…</div>';return}
@@ -1665,15 +1681,17 @@ function visitors(){
  <div class="flow" role="group" aria-label="Сессии \${hours?'по часам':'по дням'}"><div class="flow-top"><span>\${max.toLocaleString('ru-RU')}</span></div><div class="flow-bars">\${t.line.map((c,i)=>\`<div class="slot\${i<t.line.length*.25?' left':i>t.line.length*.75?' right':''}" tabindex="0" aria-label="\${name(c)}: \${plural(c.sessions,'сессия','сессии','сессий')}, \${plural(c.visitors,'посетитель','посетителя','посетителей')}" data-tip="\${name(c)} · \${plural(c.sessions,'сессия','сессии','сессий')} · \${plural(c.visitors,'посетитель','посетителя','посетителей')}"><i style="height:\${c.sessions?Math.max(2,100*c.sessions/max):0}%"></i></div>\`).join('')}</div><div class="flow-days">\${t.line.map((c,i)=>\`<span>\${(hours?i:t.line.length-1-i)%every===0?name(c):''}</span>\`).join('')}</div></div></section>
  <section class="box split wide"><h2>Путь к покупке</h2>\${order.map(kind=>{const n=steps.find(x=>x.kind===kind)?.n||0,tagName=kind==='open'?'div':'button';return \`<\${tagName} \${kind==='open'?'':\`data-op="vpick" data-by="step" data-id="\${kind}" aria-pressed="\${narrow.step===kind}"\`} class="split-row"><span>\${word[kind]}</span><b>\${n.toLocaleString('ru-RU')}</b><small>\${share(n,first)}</small><i class="track"><u style="width:\${first?100*n/first:0}%"></u></i></\${tagName}>\`}).join('')}</section>
  \${origins(t)}
+ \${trackedLinks(t.tracked)}
  <div class="splits">\${split('country',t.groups.country,first)}\${split('device',t.groups.device,first)}\${split('os',t.groups.os,first)}\${split('browser',t.groups.browser,first)}\${split('product',t.products,first)}\${t.groups.campaign.some(r=>r.name)?split('campaign',t.groups.campaign,first):''}</div>
  <section class="box" id="visitlist"><div class="box-title"><div><h2>Список сессий</h2><p class="box-sub">\${tags?\`Подходит: \${t.found.toLocaleString('ru-RU')}\`:'Нажмите на строку в разделах выше, чтобы отобрать сессии.'}</p></div>\${tags?\`<div class="tags">\${tags}</div>\`:''}</div>\${t.list.map(visitRow).join('')||\`<div class="blank">\${ic('eye')}<h2>\${tags?'Ничего не найдено':'Посещений пока нет'}</h2><p>\${tags?'Уберите одно из условий.':'Они появятся, когда кто-нибудь откроет витрину. Ваши заходы под паролем администратора не считаются.'}</p></div>\`}\${t.pages>1?\`<div class="sheet-foot"><span>\${t.page} из \${t.pages}</span><span>\${button('vprev','Назад','',t.page===1?'disabled':'')}\${button('vnext','Далее','',t.page===t.pages?'disabled':'')}</span></div>\`:''}</section>
  <p class="footnote">Сессия заканчивается после 30 минут без действий. Посетитель считается по браузеру: один человек с телефона и компьютера даёт двух. Дни идут по часовому поясу \${escapeHTML(t.zone)}, данные хранятся \${t.keep} дней, записи экрана 30 дней.</p>\`
 }
 function openVisit(){
- const v=visit,rows=[['Источник',v.source],['Сайт-источник',v.referrer],['Кампания',v.campaign],['Страна',place(v)],['Часовой пояс',v.zone],['Язык',v.language],['Устройство',[v.device,v.model].filter(Boolean).join(', ')],['Система',v.os],['Браузер',v.browser],['Экран',v.screen],['Начало',stamp(v.started)],['Время на сайте',spent(v.active)]];
+ const v=visit,rows=[['Первая страница',v.landing],['Источник',v.source],['Сайт-источник',v.referrer],['Кампания',v.campaign],['Страна',place(v)],['Часовой пояс',v.zone],['Язык',v.language],['Устройство',[v.device,v.model].filter(Boolean).join(', ')],['Система',v.os],['Браузер',v.browser],['Экран',v.screen],['Начало',stamp(v.started)],['Время на сайте',spent(v.active)]];
+ const action=s=>s.link?'Открыл трек-ссылку · '+escapeHTML(linkTitle(s.link))+'<small>'+escapeHTML(s.link.landing)+'</small>':stepName[s.kind]||escapeHTML(s.kind);
  const clockTime=t=>new Date(t).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
  pop(escapeHTML(visitName(v)),\`<p class="hint">\${v.live?'<em class="live">Сейчас на сайте</em>':v.fresh?'Первое посещение с этого браузера.':'Посетитель уже бывал на сайте.'}</p>\${v.recordings.length?tape(v):''}<dl class="facts">\${rows.filter(r=>r[1]).map(r=>\`<div><dt>\${r[0]}</dt><dd>\${escapeHTML(r[1])}</dd></div>\`).join('')}</dl>\${v.login?button('write','Написать покупателю','btn dark full',\`data-id="\${escapeHTML(v.login)}"\`):''}
- <h3 class="wallet-title">Действия</h3><ol class="trail">\${v.steps.map(s=>\`<li class="\${s.kind==='order'?'good':''}"><span>\${stepName[s.kind]||escapeHTML(s.kind)}\${['product','cart'].includes(s.kind)&&s.detail?': '+escapeHTML(s.name||'удалённый товар'):''}\${s.kind==='order'&&ticket(s.detail)?' '+button('open',short(ticket(s.detail)),'plainlink',\`data-id="\${s.detail}"\`):''}</span><time>\${clockTime(s.at)}</time></li>\`).join('')}</ol>
+ <h3 class="wallet-title">Действия</h3><ol class="trail">\${v.steps.map(s=>\`<li class="\${s.kind==='order'?'good':''}"><span>\${action(s)}\${['product','cart'].includes(s.kind)&&s.detail?': '+escapeHTML(s.name||'удалённый товар'):''}\${s.kind==='order'&&ticket(s.detail)?' '+button('open',short(ticket(s.detail)),'plainlink',\`data-id="\${s.detail}"\`):''}</span><time>\${clockTime(s.at)}</time></li>\`).join('')}</ol>
  \${v.others.length?\`<h3 class="wallet-title">Другие посещения</h3><div class="others">\${v.others.map(visitRow).join('')}</div>\`:''}\`)
 }
 function pop(title,body,stay=false){
@@ -1814,7 +1832,8 @@ async function run(b){
  case 'filter':status=status===id?'all':id;page=1;inbox();break;
  case 'clear':resetList();inbox();break;
  case 'period':period=Number(id);analytics();break;
- case 'vspan':span=Number(id);leaf=1;await loadVisits();break;
+ case 'vspan':span=Number(id);leaf=linkPage=1;await loadVisits();break;
+ case 'linkprev':case 'linknext':linkPage+=op==='linknext'?1:-1;await loadVisits();break;
  case 'vpick':{const by=b.dataset.by;if(narrow[by]===id)delete narrow[by];else narrow[by]=id;leaf=1;await loadVisits();$('#visitlist')?.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'});break}
  case 'promo':{const url=location.origin+'/?utm_source='+id;$('#promolink').textContent=url;try{await navigator.clipboard.writeText(url);toast('Ссылка скопирована')}catch{const r=document.createRange();r.selectNodeContents($('#promolink'));const s=getSelection();s.removeAllRanges();s.addRange(r)}break}
  case 'vdrop':delete narrow[b.dataset.by];leaf=1;await loadVisits();break;

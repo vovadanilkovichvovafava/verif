@@ -9,6 +9,7 @@ const DAY=86400000,GAP=30*60000,STEP=45000,KEEP=180,LIMIT=300,PAGE=25,LIVE=75000
 // What the site's own script may report. Orders, accounts and messages are recorded by the server when they really happen.
 const REPORTED=new Set(['open','ping','product','cart','checkout','compare','auth','support']);
 const GROUPS=['source','campaign','country','device','os','browser'];
+const LINK_PAGE=8;
 const STEPS=['product','cart','checkout','auth','signup','order'];
 const NONE='Прямой заход';
 // Answers to «Откуда вы о нас узнали?» in the registration form: what the buyer reads and the source it stands for.
@@ -40,6 +41,27 @@ const brands=[[/^threads$|(^|\.)threads\.(net|com)$|^com\.instagram\.barcelona$/
   [/^(google\.[a-z.]{2,6}|com\.google\.android\.googlequicksearchbox)$/,'Google, поиск'],[/^mail\.google\.com$|^com\.google\.android\.gm$/,'Почта Gmail'],[/^google$|(^|\.)google\.[a-z.]{2,6}$|^com\.google\./,'Google'],
   [/^bing$|(^|\.)bing\.com$/,'Bing'],[/^duckduckgo$|(^|\.)duckduckgo\.com$/,'DuckDuckGo'],[/^mail\.?ru$|(^|\.)mail\.ru$/,'Mail.ru'],[/^chatgpt$|(^|\.)(chatgpt|openai)\.com$/,'ChatGPT'],[/^claude$|(^|\.)claude\.ai$/,'Claude'],[/(^|\.)perplexity\.ai$/,'Perplexity']];
 const named=value=>brands.find(([sign])=>sign.test(value.toLowerCase()))?.[1]||value;
+// Store only the public landing and short campaign labels. Never keep a URL,
+// query string, click ID, email address or credential in an opening's detail.
+function utmLabel(value,limit){
+  if(typeof value!=='string')return '';
+  const s=value.normalize('NFC').trim();
+  return s.length<=limit&&/^[\p{L}\p{N}][\p{L}\p{N} _.-]*$/u.test(s)&&
+    !/(?:^|[ ._-])(?:token|secret|password|api[_-]?key|bearer|private[_-]?key)(?:$|[ ._-])|^eyJ|[a-z0-9]{32,}/i.test(s)?s:'';
+}
+function openDetail(body){
+  const landing=knownLanding(body.landing),source=utmLabel(body.source,60),campaign=utmLabel(body.campaign,80);
+  if(!landing||body.tagged||(!source&&!campaign))return '';
+  return JSON.stringify({source, campaign, landing});
+}
+function readOpening(detail){
+  if(!detail)return null;
+  try{
+    const data=JSON.parse(detail);
+    if(openDetail(data)!==detail)return null;
+    return {...data,source:named(data.source)||'Без источника'};
+  }catch{return null}
+}
 const ads={msclkid:'Bing, реклама',dclid:'Google, реклама',gad_source:'Google, реклама',gad_campaignid:'Google, реклама',gclid:'Google, реклама',gbraid:'Google, реклама',wbraid:'Google, реклама',yclid:'Яндекс Директ',ttclid:'TikTok, реклама'};
 // These marks are added to ordinary links too, and stay in a link that is copied and passed on. They decide last.
 const marks={ysclid:'Яндекс, поиск',srsltid:'Google, поиск',fbclid:'Instagram, Threads или Facebook'};
@@ -259,7 +281,8 @@ export function createVisits({DB,site,zone='Europe/Moscow',recordings=async()=>[
     }
     const [open]=await run(q('SELECT id,source FROM murr_visits WHERE id='+CURRENT,key,now-GAP));
     const what=deviceOf(ua,{touch:Number(body.touch)||0,model:body.model});
-    const from=sourceOf({source:body.source,click:body.click,referrer:clean(body.referrer,500),site,browser:what.browser});
+    const campaign=utmLabel(body.campaign,80);
+    const from=sourceOf({source:utmLabel(body.source,60),click:body.click,referrer:clean(body.referrer,500),site,browser:what.browser});
     const tagged=!!(body.tagged||clean(body.medium,40)||clean(body.campaign,80)||clean(body.source,60)||clean(body.click,40));
     // Keep an intervening non-search entry separate from the immutable landing.
     // Keep only time and a direct-entry flag. A later source update must
@@ -272,13 +295,13 @@ export function createVisits({DB,site,zone='Europe/Moscow',recordings=async()=>[
        current.source===NONE?'direct':'',now,current.id,LIMIT,current.id));
     }
     // Someone who came directly and then followed a link from an advertisement is counted for that link.
-    if(open.results.length&&from.source!==NONE)await run(q('UPDATE murr_visits SET source=?,campaign=?,referrer=? WHERE id=? AND source=?',from.source,clean(body.campaign,80),from.referrer,open.results[0].id,NONE));
+    if(open.results.length&&from.source!==NONE)await run(q('UPDATE murr_visits SET source=?,campaign=?,referrer=? WHERE id=? AND source=?',from.source,campaign,from.referrer,open.results[0].id,NONE));
     if(!open.results.length&&may()){
       const {day,hour}=local(now);
       const land=/^[A-Z][A-Z0-9]$/.test(country)&&country!=='XX'?country:'';
       const zoneName=clean(body.zone,60),language=clean(body.language,20),screen=/^\d{2,5}×\d{2,5}$/.test(body.screen||'')?body.screen:'';
       const landing=knownLanding(body.landing),search_engine=landing?organicEngine(body,site):null;
-      const row={landing,search_engine,id:randomBytes(12).toString('hex'),visitor:key,user_id:user,day,hour,started:now,last:now,source:from.source,campaign:clean(body.campaign,80),referrer:from.referrer,
+      const row={landing,search_engine,id:randomBytes(12).toString('hex'),visitor:key,user_id:user,day,hour,started:now,last:now,source:from.source,campaign,referrer:from.referrer,
         country:land,city:clean(city,80),zone:/^[A-Za-z0-9_+/-]*$/.test(zoneName)?zoneName:'',language:/^[A-Za-z0-9-]*$/.test(language)?language:'',...what,screen};
       const names=Object.keys(row);
       // Serialize concurrent first opens of the same visitor inside the batch.
@@ -288,7 +311,9 @@ export function createVisits({DB,site,zone='Europe/Moscow',recordings=async()=>[
         ',CASE WHEN EXISTS (SELECT 1 FROM murr_visits WHERE visitor=?) THEN 0 ELSE 1 END WHERE NOT EXISTS (SELECT 1 FROM murr_visits WHERE visitor=? AND last>?)',
         ...Object.values(row),key,key,now-GAP));
     }
-    await run(...step(key,user,'open','',now));
+    // Every tagged page load gets its own event. Keep the session, first-order
+    // attribution and the SEO interruption marker independent of these opens.
+    await run(...step(key,user,'open',openDetail(body),now));
     return {again:false};
   }
 
@@ -308,7 +333,7 @@ export function createVisits({DB,site,zone='Europe/Moscow',recordings=async()=>[
   }
 
   const plainRow=row=>({id:row.id,visitor:row.visitor.slice(-6).toUpperCase(),login:row.login||'',started:Number(row.started),last:Number(row.last),active:Number(row.active),fresh:Number(row.fresh)===1,events:Number(row.events),filmed:Number(row.filmed||0),
-    source:row.source,campaign:row.campaign,referrer:row.referrer,country:row.country,city:row.city,zone:row.zone,language:row.language,device:row.device,model:row.model,os:row.os,browser:row.browser,screen:row.screen});
+    landing:knownLanding(row.landing),source:row.source,campaign:row.campaign,referrer:row.referrer,country:row.country,city:row.city,zone:row.zone,language:row.language,device:row.device,model:row.model,os:row.os,browser:row.browser,screen:row.screen});
 
   async function one(id){
     const [found,steps]=await run(
@@ -317,19 +342,23 @@ export function createVisits({DB,site,zone='Europe/Moscow',recordings=async()=>[
     const row=found.results[0];if(!row)return null;
     // Earlier visits of the same browser, or of the same account on another device.
     const [others]=await run(q("SELECT v.*,"+FILMED+" AS filmed,u.login FROM murr_visits v LEFT JOIN murr_users u ON u.id=v.user_id WHERE v.id<>? AND (v.visitor=? OR (v.user_id<>'' AND v.user_id=?)) ORDER BY v.started DESC LIMIT 20",id,row.visitor,row.user_id));
-    return {...plainRow(row),live:Number(row.last)>Date.now()-LIVE,steps:steps.results.map(item=>({kind:item.kind,detail:item.detail,name:item.name||'',at:Number(item.at)})),recordings:await recordings(id),others:others.results.map(plainRow)};
+    return {...plainRow(row),live:Number(row.last)>Date.now()-LIVE,steps:steps.results.map(item=>({kind:item.kind,at:Number(item.at),name:item.name||'',
+      ...(item.kind==='open'?{detail:'',link:readOpening(item.detail)}:{detail:item.detail})})),recordings:await recordings(id),others:others.results.map(plainRow)};
   }
 
   async function overview(search){
     const days=[1,7,30,90].includes(Number(search.get('days')))?Number(search.get('days')):7;
     const today=local(Date.now()).day,since=shift(today,1-days);
-    const where=['v.day>=?'],args=[since];
+    const start=begins(since),link=search.get('link'),linkPage=Math.min(10000,Math.max(1,Math.trunc(Number(search.get('linkPage')))||1));
+    // An opening just after midnight can belong to a session that began yesterday.
+    const where=link?["v.last>=? AND EXISTS (SELECT 1 FROM murr_visit_events e WHERE e.visit=v.id AND e.kind='open' AND e.at>=? AND e.detail=?)"]:['v.day>=?'];
+    const args=link?[start,start,readOpening(link)?link:'invalid']:[since];
     for(const name of GROUPS)if(search.has(name)){where.push('v.'+name+'=?');args.push(search.get(name).slice(0,100))}
     if(STEPS.includes(search.get('step'))){where.push('EXISTS (SELECT 1 FROM murr_visit_events e WHERE e.visit=v.id AND e.kind=?)');args.push(search.get('step'))}
     if(/^[a-z0-9-]{1,64}$/i.test(search.get('product')||'')){where.push("EXISTS (SELECT 1 FROM murr_visit_events e WHERE e.visit=v.id AND e.kind='product' AND e.detail=?)");args.push(search.get('product'))}
     const page=Math.min(10000,Math.max(1,Math.trunc(Number(search.get('page')))||1)),fits=' FROM murr_visits v WHERE '+where.join(' AND ');
-    const unit=days===1?'hour':'day',from=new Date(begins(since)).toISOString();
-    const [live,sum,line,steps,products,clients,sales,count,list,...groups]=await run(
+    const unit=days===1?'hour':'day',from=new Date(start).toISOString();
+    const [live,sum,line,steps,products,clients,sales,count,list,links,...groups]=await run(
       q('SELECT COUNT(DISTINCT visitor) AS n FROM murr_visits WHERE last>?',Date.now()-LIVE),
       q('SELECT COUNT(*) AS sessions,COUNT(DISTINCT visitor) AS visitors,CAST(COALESCE(SUM(fresh),0) AS BIGINT) AS fresh,CAST(COALESCE(SUM(active),0) AS BIGINT) AS active FROM murr_visits WHERE day>=?',since),
       q('SELECT '+unit+' AS slot,COUNT(*) AS sessions,COUNT(DISTINCT visitor) AS visitors FROM murr_visits WHERE day>=? GROUP BY '+unit,since),
@@ -340,6 +369,9 @@ export function createVisits({DB,site,zone='Europe/Moscow',recordings=async()=>[
       q("SELECT "+ORIGIN+" AS name,COUNT(*) AS n,CAST(COALESCE(SUM(o.paid_cents),0) AS BIGINT) AS cents FROM cabinet_orders o JOIN murr_users u ON o.user_id='user-'||u.id WHERE o.created>=? AND o.paid_cents>0 AND o.status<>'cancelled' GROUP BY "+ORIGIN,from),
       q('SELECT COUNT(*) AS n'+fits,...args),
       q('SELECT v.*,'+FILMED+' AS filmed,(SELECT u.login FROM murr_users u WHERE u.id=v.user_id) AS login'+fits+' ORDER BY v.started DESC,v.id LIMIT ? OFFSET ?',...args,PAGE,(page-1)*PAGE),
+      q("SELECT e.detail,COUNT(*) AS opens,COUNT(DISTINCT e.visit) AS sessions,MAX(e.at) AS latest,COUNT(*) OVER() AS groups_n,SUM(COUNT(*)) OVER() AS total "+
+        "FROM murr_visits v JOIN murr_visit_events e ON e.visit=v.id WHERE v.last>=? AND e.at>=? AND e.kind='open' AND e.detail<>'' "+
+        "GROUP BY e.detail ORDER BY latest DESC,e.detail LIMIT ? OFFSET ?",start,start,LINK_PAGE,(linkPage-1)*LINK_PAGE),
       ...GROUPS.map(name=>q('SELECT '+name+' AS name,COUNT(*) AS n FROM murr_visits WHERE day>=? GROUP BY '+name+' ORDER BY n DESC,name LIMIT 50',since)));
     const ids=list.results.map(row=>row.id),reached=new Map();
     if(ids.length){
@@ -353,7 +385,9 @@ export function createVisits({DB,site,zone='Europe/Moscow',recordings=async()=>[
     for(const row of groups[0].results)origin(row.name).sessions=Number(row.n);
     for(const row of clients.results)origin(row.name).clients=Number(row.n);
     for(const row of sales.results)Object.assign(origin(row.name),{orders:Number(row.n),paid:Number(row.cents)/100});
-    return {origins:[...origins.values()].sort((a,b)=>b.paid-a.paid||b.clients-a.clients||b.sessions-a.sessions),days,zone,keep:KEEP,live:Number(live.results[0].n),sessions,visitors:Number(total.visitors),fresh:Number(total.fresh),average:sessions?Math.round(Number(total.active)/sessions):0,
+    const tracked={total:Number(links.results[0]?.total||0),page:linkPage,pages:Math.max(1,Math.ceil(Number(links.results[0]?.groups_n||0)/LINK_PAGE)),
+      rows:links.results.flatMap(r=>{const data=readOpening(r.detail);return data?[{...data,key:r.detail,opens:Number(r.opens),sessions:Number(r.sessions),latest:Number(r.latest)}]:[]})};
+    return {tracked,origins:[...origins.values()].sort((a,b)=>b.paid-a.paid||b.clients-a.clients||b.sessions-a.sessions),days,zone,keep:KEEP,live:Number(live.results[0].n),sessions,visitors:Number(total.visitors),fresh:Number(total.fresh),average:sessions?Math.round(Number(total.active)/sessions):0,
       line:names.map(slot=>({slot,...(slots.get(slot)||{sessions:0,visitors:0})})),steps:STEPS.map(kind=>({kind,n:tally.get(kind)||0})),
       products:products.results.map(row=>({id:row.detail,name:row.name||'',n:Number(row.n)})),
       groups:Object.fromEntries(GROUPS.map((name,index)=>[name,groups[index].results.map(row=>({name:row.name,n:Number(row.n)}))])),

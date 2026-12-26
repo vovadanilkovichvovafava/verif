@@ -7,6 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
+import {runInNewContext} from 'node:vm';
 import {deviceOf,sourceOf} from '../app/visits.mjs';
 
 const agents={
@@ -98,6 +99,11 @@ try{
  for(const source of ['tg','google'])await late('/api/visit',200,{kind:'open',source});
  const named=(await look()).list.find(v=>v.os==='macOS');assert.equal(named.source,'Telegram');
  await sql("DELETE FROM murr_visits WHERE id='"+named.id+"'");await sql("DELETE FROM murr_visit_events WHERE visit='"+named.id+"'");
+ await late('/api/visit',200,{kind:'open',landing:'/',source:'x',campaign:'secret_never-retain'});
+ const safe=(await look()).list.find(v=>v.os==='macOS');
+ assert.equal(safe.source,'X (Twitter)');assert.equal(safe.campaign,'');
+ assert.equal((await look()).tracked.rows[0].landing,'/');
+ await sql("DELETE FROM murr_visit_events WHERE visit='"+safe.id+"'");await sql("DELETE FROM murr_visits WHERE id='"+safe.id+"'");
  const crawler=browser('Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)');
  await crawler('/');await crawler('/api/visit',200,{kind:'open'});
  await browser()('/api/visit',200,{kind:'open'});
@@ -137,6 +143,50 @@ try{
  assert.ok(!('source' in placed.orders[0]),'the buyer is not shown the source');
  const table=async()=>(await look()).origins;
  assert.deepEqual(await table(),[{name:'Telegram',sessions:1,clients:1,orders:1,paid:20},{name:'Прямой заход',sessions:1,clients:0,orders:0,paid:0}]);
+ // An iPhone opens multiple links in Telegram in the same visit. Use the actual guide script.
+ const guide='/guides/claude-excel-ads';
+ const reader=await phone('/reading.js');
+ assert.match(await phone(guide+'?utm_source=x'),/src="\/reading.js"/);
+ const openLink=async search=>{
+  let pending;
+  runInNewContext(reader,{URL,URLSearchParams,document:{referrer:'https://t.me/never-retain'},location:{pathname:guide,search},
+   navigator:{language:'ru',maxTouchPoints:5},fetch:(path,o)=>pending=phone(path,200,JSON.parse(o.body))});
+  assert(pending);await pending;
+ };
+ assert.deepEqual((await look()).tracked.rows,[]);
+ await openLink('?utm_source=x&utm_medium=organic_social&utm_campaign=murr_20261226_evening&token=never-retain');
+ await openLink('?utm_source=x&utm_campaign=murr_20261226_evening');
+ await openLink('?utm_source=telegram&utm_campaign=тест-1');
+ await openLink('?utm_source=x&utm_campaign=person@example.org');
+ await openLink('?utm_source=x&utm_campaign=token_never-retain');
+ await openLink('?utm_source=x&utm_campaign=%3Cimg%20src%3Dnever-retain%3E');
+ await openLink('?utm_source=x&utm_source=telegram');
+ await openLink('');
+ await phone('/api/visit',200,{kind:'open',source:'x',landing:'/admin?never-retain',detail:'never-retain'});
+ await crawler('/api/visit',200,{kind:'open',source:'x',landing:guide});
+ await owner('/api/visit',200,{kind:'open',source:'x',landing:guide});
+ const clicks=await look('?days=1');
+ assert.deepEqual([clicks.sessions,clicks.tracked.total,clicks.tracked.rows.length],[2,6,3]);
+ const x=clicks.tracked.rows.find(r=>r.campaign==='murr_20261226_evening');
+ assert.deepEqual([x.source,x.landing,x.opens,x.sessions],['X (Twitter)',guide,2,1]);
+ const subset=await look('?link='+encodeURIComponent(x.key)+'&country=RU');
+ assert.deepEqual([subset.found,subset.list[0].id,subset.tracked.total],[1,row.id,6]);
+ assert.equal((await look('?link='+encodeURIComponent(x.key)+'&country=DE')).found,0);
+ assert.equal((await look('?link=invalid')).found,0);
+ const detail=await look('?id='+row.id),opens=detail.steps.filter(s=>s.link);
+ assert.deepEqual(opens.map(s=>s.link.source),['X (Twitter)','X (Twitter)','Telegram','X (Twitter)','X (Twitter)','X (Twitter)']);
+ assert.equal(opens[2].link.campaign,'тест-1');
+ assert.equal(opens[1].at,x.latest);
+ assert.equal(detail.steps[0].link,null);
+ assert.doesNotMatch(JSON.stringify([clicks.tracked,detail.steps]),/never-retain|person@|<img/);
+ assert.deepEqual([detail.source,detail.campaign,clicks.origins[0].paid],['Telegram','winter',20]);
+ assert.deepEqual([(await client('visitor_one')).source,(await client('visitor_one')).campaign],['Telegram','winter']);
+ for(let n=0;n<6;n++)await openLink('?utm_source=x&utm_campaign=variant_'+n);
+ const page1=(await look()).tracked,page2=(await look('?linkPage=2')).tracked;
+ assert.deepEqual([page1.total,page1.pages,page2.total,page2.page,page2.rows.length],[12,2,12,2,1]);
+ assert.equal(new Set([...page1.rows,...page2.rows].map(r=>r.key)).size,9);
+ const script=await owner('/admin.js');new Function(script);
+ assert.match(script,/Открытия трек-ссылок/);
  // A direct visit first, a search later: the search is what is known about the client. An account without any visit has no source.
  const seeker=browser(agents.mac);await seeker('/');await seeker('/api/visit',200,{kind:'open'});
  await sql("UPDATE murr_visits SET last=last-3600000,started=started-3600000 WHERE os='macOS'");
