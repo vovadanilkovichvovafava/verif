@@ -70,7 +70,7 @@ for(const vat of [0,17,18,19,20,21,22,23,24,25,25.5,27]){
 // renewals exclude issue costs; a new card can push the first payment below target.
 for(const [transaction,prices] of [
  [.5,[[20,62,66,42],[100,213,229,205],[200,410,433,409],[25,71,76,52],[125,260,280,256]]],
- [1.71,[[8,41,44,20],[20,63,68,44],[100,215,231,207],[200,412,435,411],[500,1024,1047,1023]]]
+ [1.71,[[20,63,68,44],[100,215,231,207],[200,412,435,411],[500,1024,1047,1023]]]
 ]){
  for(const [bill,single,start,renewal] of prices){
   const q=calculateQuote({bill,issue:15,transaction});
@@ -78,6 +78,9 @@ for(const [transaction,prices] of [
   assert.equal(q.start.total,start*100);
   assert.ok(q.start.margin>=27&&q.start.ok);
   assert.equal(q.repeat.total,renewal*100);
+  assert.equal(q.once.reserve,0);
+  assert.equal(q.start.reserve,start*5);
+  assert.equal(q.repeat.reserve,renewal*5);
   assert.equal(q.regular.total,q.repeat.total);
   assert.equal(q.regular.ok,false);
   assert.ok(q.once.margin>=27&&q.repeat.margin>=27);

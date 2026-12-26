@@ -19,7 +19,16 @@ const fixture=(id,brand,period)=>({
 });
 assert.deepEqual(offers.map(p=>p.id),['chatgpt','pay-claude','pay-claude-regular','pay-chatgpt','pay-chatgpt-regular']);
 assert.ok(offers.every(p=>p.inquiry&&p.price===null&&p.available));
+const plus={
+ chatgpt:{name:'Plus',amount:68},
+ 'pay-chatgpt':{name:'Plus',amount:63},
+ 'pay-chatgpt-regular':{name:'Plus',first:68,amount:44}
+};
 for(const p of offers){
+ if(plus[p.id]){
+  assert.deepEqual(p.tiers.map(t=>t.name),['Plus','Pro 100','Pro 200','Pro 500']);
+  assert.deepEqual(p.tiers[0],plus[p.id]);
+ }
  const priced={...p,id:'alternative',name:p.name.toUpperCase(),inquiry:false,price:8,available:false};
  const result=combineOffers([priced]);
  assert.ok(!result.some(item=>item.id===p.id),'keep disabled products hidden');
@@ -129,6 +138,14 @@ for(const p of plans){
   for(const html of [card,detail,ui.price(p)])assert.doesNotMatch(html,/21[.,]75|\$0\b|>null<|>undefined<|NaN/);
   assert.match(ui.price(p),/от \$\d/);
   assert.match(detail,/murr-tiers/);
+  if(plus[p.id]){
+   for(const markup of [card,detail]){
+    assert.doesNotMatch(markup,/\bGo\b/i);
+    assert.ok(markup.includes('от $'+plus[p.id].amount),p.id+' starting price');
+   }
+   assert.match(detail,/<th scope="row">Plus<\/th>/);
+   if(p.regular)assert.match(card,/Первый платёж от \$68\b/);
+  }
   if(p.regular)assert.match(detail,/Первый платёж/);
   assert.match(card,/Уточнить цену/);
   if(p.period!=='once')assert.match(detail,/номер заказа/i);

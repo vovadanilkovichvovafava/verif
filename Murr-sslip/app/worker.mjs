@@ -580,12 +580,13 @@ nav{gap:clamp(20px,2.4vw,36px);margin-left:2%}
 .bar nav a:after{bottom:6px}
 .bar nav a[aria-current="page"]{color:#953d27}
 .bar nav a[aria-current="page"]:after{transform:scaleX(1)}
-.bar nav{gap:clamp(16px,2.1vw,34px);margin:0}
-.bar .guide-link{gap:6px}
+.bar nav{gap:clamp(15px,1.8vw,30px);margin:0}
+.bar nav a{gap:7px}
+.nav-cat{display:block;width:28px;height:28px;flex:none;transition:transform .22s ease-out;transform-origin:50% 80%}
+@media(hover:hover){.bar nav a:hover .nav-cat,.menu a:hover .nav-cat{transform:translateY(-2px) rotate(-5deg)}}
 .bar .user [data-i="user"]{min-width:19px}
 .bar .cur{min-width:82px}
 .bar .cur[hidden]{display:flex!important;visibility:hidden}
-.bar .guide-link svg{color:var(--accent)}
 nav a,footer button{font-size:.96rem;position:relative;font-weight:500;transition:color .2s}nav a:after,footer button:after{content:'';position:absolute;bottom:-4px;left:0;right:0;height:1.5px;background:var(--accent);transform:scaleX(0);transition:transform .24s;transform-origin:left}nav a:hover:after,footer button:hover:after{transform:scaleX(1)}
 i{display:inline-flex;font-style:normal}svg{display:block;flex-shrink:0}.ico{height:21px;width:21px;flex-shrink:0}
 .actions{gap:5px}.user{background:var(--ink);color:var(--paper);margin-left:14px;gap:8px;font-size:.96rem;font-weight:500;border-radius:999px;height:43px;padding:0 20px;transition:background .25s,transform .25s}.user .ico,.btn .ico{width:19px;height:19px}.user:hover,.dark:hover{background:#494640;transform:translateY(-2px)}
@@ -762,21 +763,24 @@ footer .mail{color:var(--ink);font-weight:500;text-decoration:underline;text-und
  .bar{width:calc(100% - 24px)}
  .bar .user{width:38px;justify-content:center;padding:0}
  .bar .user span{display:none}
- .bar .guide-link{font-size:.92rem}
- .bar .guide-link svg{display:none}
  .bar .cur{margin-right:0}
 }
-@media(min-width:1001px) and (max-width:1130px){
- .bar nav{gap:16px}.bar nav a{font-size:.92rem}.bar .actions{gap:0}.bar .user{padding:0 15px;margin-left:5px}
+@media(min-width:1101px) and (max-width:1270px){
+ .bar nav{gap:14px}.bar nav a{font-size:.92rem;gap:5px}.bar .nav-cat{width:24px;height:24px}
+ .bar .actions{gap:0}.bar .user{padding:0 15px;margin-left:5px}
 }
-@media(max-width:1000px){
+@media(max-width:1100px){
  .wrap.bar{height:auto;flex-wrap:wrap;padding-top:12px}
- .bar nav{order:3;flex:0 0 100%;min-width:0;gap:clamp(10px,4vw,36px);margin:3px 0 0;justify-content:center}
+ .bar nav{order:3;flex:0 0 100%;min-width:0;gap:clamp(12px,calc(10vw - 52px),36px);margin:3px 0 0;justify-content:center}
  .bar nav a{font-size:.93rem;min-height:44px}.bar nav a:after{bottom:0}
  .bar .mobile{display:grid}
 }
+@media(max-width:680px){
+ .bar nav{justify-content:space-between;gap:5px;margin-top:8px}
+ .bar nav a{flex-direction:column;justify-content:center;gap:3px;padding:2px 0 8px;line-height:1.28;min-width:42px}
+ .bar .nav-cat{width:26px;height:26px}
+}
 @media(max-width:550px){
- .bar nav{justify-content:space-between;gap:5px}
  .bar nav a{font-size:clamp(.75rem,3.55vw,.93rem)}
  .bar .actions{gap:0}.bar .cur{min-width:74px}.bar .cur select{font-size:.86rem}
  .bar:has(#manage:not([hidden])) .brand span{display:none}
@@ -1145,7 +1149,7 @@ async function run(btn){
  if(working)return;
  const change=()=>{pending='';refresh();bag()};
  switch(a){
- case 'menu':panel('menu','Меню','<div class="menu">${menuLinks}<a href="/#catalog">Каталог</a><button data-a="saved">Избранное</button><button data-a="compare">Сравнение</button><button data-a="user">Личный кабинет</button>'+(me?.account?'<button data-a="messages">Сообщения'+(me.inbox?' · '+me.inbox:'')+'</button>':'')+'<button data-a="support">Поддержка</button></div>','side');break;
+ case 'menu':panel('menu','Меню','<div class="menu">'+${JSON.stringify(menuLinks)}+'<a href="/#catalog">Каталог</a><button data-a="saved">Избранное</button><button data-a="compare">Сравнение</button><button data-a="user">Личный кабинет</button>'+(me?.account?'<button data-a="messages">Сообщения'+(me.inbox?' · '+me.inbox:'')+'</button>':'')+'<button data-a="support">Поддержка</button></div>','side');break;
  case 'reload':location.reload();break;
  case 'user':case 'saved':case 'profile':await initial;await api('me');account(a);break;
  case 'messages':await initial;await api('me');if(me.account)await messages();else account('profile');break;

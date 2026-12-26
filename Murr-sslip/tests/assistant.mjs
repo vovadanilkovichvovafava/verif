@@ -67,6 +67,14 @@ async function settled(visitor,count){
 try{
  await start();
  const owner=browser(),buyer=browser();
+ const publicPlans=(await buyer('/api/me')).plans.filter(p=>p.id.includes('chatgpt'));
+ assert.deepEqual(publicPlans.map(p=>[p.id,p.tiers[0].name,p.tiers[0].amount]),[
+  ['chatgpt','Plus',68],['pay-chatgpt','Plus',63],['pay-chatgpt-regular','Plus',44]
+ ]);
+ for(const p of publicPlans)assert.ok(p.tiers.every(t=>t.name!=='Go'));
+ const publicPrices=await buyer('/prices');
+ assert.doesNotMatch(publicPrices,/<th scope="row">Go<\/th>/i);
+ assert.equal(publicPrices.match(/<th scope="row">Plus<\/th>/g)?.length,3);
  await owner('/login?next=admin',303,'password='+encodeURIComponent(password),true);
  let desk=await owner('/api/admin/assistant');
  assert.equal(desk.configured,true);assert.equal(desk.enabled,true);assert.equal(desk.model,'qwen/qwen3-235b-a22b-2507');assert.equal(desk.today,0);
@@ -90,6 +98,14 @@ try{
  const brief=calls[0].body.messages[0];
  assert.equal(brief.role,'system');
  for(const offer of offers)assert.ok(brief.content.includes(inquiryPrices(offer)),offer.name);
+ // Check the actual catalogue in the assistant brief separately from the
+ // shop's instructions, which may mention unavailable plans by name.
+ const catalogue=brief.content.match(/Товары в каталоге:\n([\s\S]*?)\n\nСведения от владельца магазина:/)?.[1];
+ assert.ok(catalogue);
+ assert.doesNotMatch(catalogue,/\bGo\b/i);
+ assert.match(catalogue,/Подписка ChatGPT \(через поддержку\) — Plus — 68 USD\./);
+ assert.match(catalogue,/ChatGPT · Единоразовая оплата \(через поддержку\) — Plus — 63 USD\./);
+ assert.match(catalogue,/ChatGPT · Регулярная оплата \(через поддержку\) — Plus — первый платёж 68 USD, продление 44 USD\./);
  const terms=await buyer('/terms');
  for(const text of [terms,brief.content]){
   assert.match(text,/При единоразовой оплате замена не предусмотрена, даже если аккаунт пополняли через Murr/);

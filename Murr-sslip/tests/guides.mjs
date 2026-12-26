@@ -76,6 +76,16 @@ function storeShell(html,path){
  assert.ok(nav,path+' missing navigation');
  const anchors=[...nav.matchAll(/(<a\b[^>]*>)([\s\S]*?)<\/a>/g)];
  assert.deepEqual(anchors.map(([,a,label])=>[attr(a,'href'),label.replace(/<[^>]+>/g,'').trim()]),sections,path+' navigation');
+ const marks=['home','prices','guides','payment','support'];
+ const icons=anchors.map(([,a,inside],i)=>{
+  assert.equal(tags(inside,'svg').length,1,path+' one mark per tab');
+  const svg=tags(inside,'svg')[0];
+  assert.equal(attr(svg,'class'),'nav-cat nav-cat-'+marks[i]);
+  assert.equal(attr(svg,'aria-hidden'),'true');
+  assert.equal(attr(svg,'focusable'),'false');
+  return inside.split('</svg>')[0].split('>').slice(1).join('>');
+ });
+ assert.equal(new Set(icons).size,marks.length,path+' distinct illustrations');
  const selected=anchors.filter(([,a])=>attr(a,'aria-current')==='page');
  assert.deepEqual(selected.map(([,a])=>attr(a,'href')),[path.startsWith('/guides/')?'/guides':path],path+' active section');
  assert.match(header,/<a\b[^>]*class="brand"[^>]*>\s*<svg\b[^>]*viewBox="0 0 46 44"/,path+' Murr cat');

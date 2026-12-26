@@ -6,7 +6,7 @@ const claude=[
  ['Pro',20,'cp',45],['Max',100,'cm',179],['Ultra',200,'cu',349],
  ['Team Standard',25,'ts',55,2],['Team Premium',125,'tp',225,2]
 ];
-const gpt=[['Go',8],['Plus',20],['Pro 100',100],['Pro 200',200],['Pro 500',500]];
+const gpt=[['Plus',20],['Pro 100',100],['Pro 200',200],['Pro 500',500]];
 const priceTiers=(rows,transaction)=>rows.map(([name,monthly,id,previous,seats=1])=>{
  const q=calculateQuote({bill:monthly*seats,issue:15,transaction});
  if(!q.start?.ok||!q.once?.ok||!q.repeat?.ok)throw Error('Invalid tariff: '+name);
