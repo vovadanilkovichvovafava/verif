@@ -1,6 +1,6 @@
 // The shop's catalog: products, sections, product pictures and the files a buyer gets right after paying.
 // The owner edits them in the admin.
-import {offers} from './offers.mjs';
+import {offers,quoteOnly} from './offers.mjs';
 import {randomBytes} from 'node:crypto';
 
 export const productFields='id,name,note,body,features,price_cents,available,section,period,min_qty,max_qty,image,brand,delivery,gift,updated';
@@ -112,6 +112,7 @@ export function createCatalog({DB}){
   async function saveProduct(body){
     const name=text(body.name,80),note=text(body.note??'',160),long=text(body.body??'',3000,true);
     if(!name)return fail(400,'Укажите название до 80 знаков.');
+    if(quoteOnly({id:body.id??body.offer,name}))return fail(400,'Итоговую стоимость оплаты подписки согласуйте с покупателем в чате.');
     if(note===null)return fail(400,'Короткое описание: до 160 знаков, без переносов строк.');
     if(long===null)return fail(400,'Полное описание: до 3000 знаков.');
     if(!Array.isArray(body.features)||body.features.length>12)return fail(400,'Список «Что входит»: до 12 строк.');
@@ -147,7 +148,7 @@ export function createCatalog({DB}){
     }
     if(body.offer!==undefined){
       const o=offers.find(p=>p.id===body.offer);
-      if(!o||body.period!==o.period||auto||attached.length||gift||body.min!==1||body.max!==1)
+      if(!o||o.quoteOnly||body.period!==o.period||auto||attached.length||gift||body.min!==1||body.max!==1)
         return fail(400,'Проверьте вид услуги и период. Подписку и оплату оформляет оператор, по одной за заказ.');
       const [created]=await run(q('INSERT INTO murr_products (name,note,body,features,price_cents,available,section,period,min_qty,max_qty,image,updated,delivery,gift,id,brand,position) '+
         'SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(position),0)+1 FROM murr_products) WHERE (SELECT COUNT(*) FROM murr_products)<'+PRODUCTS+

@@ -1,5 +1,5 @@
 // Store pages share the public catalogue. No personal orders or account details.
-import {offers,combineOffers,protection} from './offers.mjs';
+import {offers,offerFor,combineOffers,protection,productArt} from './offers.mjs';
 export const storeRoutes=new Map([
  ['/prices','Цены'],['/payment','Как купить'],['/support','Поддержка']
 ]);
@@ -12,7 +12,7 @@ export async function activePlans(db){
  const [list]=await db.batch([db.prepare("SELECT id,name,note,price_cents,min_qty,max_qty,available,brand,period FROM murr_products ORDER BY position,id").bind()]);
  const visible=[],excluded=[];
  for(const p of list.results){
-  const offer=offers.find(o=>p.id===o.id||p.name.trim().toLowerCase()===o.name.toLowerCase());
+  const offer=offerFor(p);
   const subscription=p.period==='month'&&['claude','chatgpt'].includes(p.brand);
   if(Number(p.available)!==1||!Number.isSafeInteger(Number(p.price_cents))||Number(p.price_cents)<=0||
      !/^[a-zA-Z0-9_-]+$/.test(p.id)||(!subscription&&!offer)){
@@ -32,14 +32,14 @@ const priceLabel=p=>p.inquiry?'По запросу':dollars(p.price_cents);
 const periodLabel=p=>p.inquiry?'':p.period==='once'?'разово':Number(p.max_qty)>1?'за место в месяц':'в месяц';
 const action=p=>p.inquiry?'Уточнить цену':'Выбрать';
 export function firstCards(rows){
- return rows.slice(0,6).map(p=>`<article class="card"><h3><a href="${productLink(p)}">${e(p.name)}</a></h3><p>${e(p.note)}</p>${protection(p)}<div class="foot"><div class="price${p.inquiry?' by-request':''}">${priceLabel(p)}${p.inquiry?'':'<small>'+periodLabel(p)+'</small>'}</div><a class="btn outline" href="${productLink(p)}">${p.inquiry?action(p):'Подробнее'}</a></div></article>`).join('');
+ return rows.slice(0,9).map(p=>`<article class="card">${productArt(p)}<h3><a href="${productLink(p)}">${e(p.name)}</a></h3><p>${e(p.note)}</p>${protection(p)}<div class="foot"><div class="price${p.inquiry?' by-request':''}">${priceLabel(p)}${p.inquiry?'':'<small>'+periodLabel(p)+'</small>'}</div><a class="btn outline" href="${productLink(p)}">${p.inquiry?action(p):'Подробнее'}</a></div></article>`).join('');
 }
 function priceTable(rows){
  if(!rows.length)return '<p>Подписок в продаже пока нет. Уточните наличие в <a href="/support">поддержке</a>.</p>';
  return '<div class="rate-list">'+rows.map(p=>{
  const min=Number(p.min_qty);
  const minimum=!p.inquiry&&p.period==='month'&&min>1?`<p>Минимум ${min} мест · ${dollars(p.price_cents*min)} в месяц</p>`:'';
- return `<div class="rate"><div><h2>${e(p.name)}</h2><p>${e(p.note)}</p>${protection(p)}</div><div class="rate-price"><strong>${priceLabel(p)}</strong> ${periodLabel(p)}${minimum}</div><a class="btn outline" href="${productLink(p)}">${action(p)}<span class="rate-sr"> ${e(p.name)}</span> ↗</a></div>`;
+ return `<div class="rate"><div>${productArt(p,'rate-art')}<h2>${e(p.name)}</h2><p>${e(p.note)}</p>${protection(p)}</div><div class="rate-price"><strong>${priceLabel(p)}</strong> ${periodLabel(p)}${minimum}</div><a class="btn outline" href="${productLink(p)}">${action(p)}<span class="rate-sr"> ${e(p.name)}</span> ↗</a></div>`;
  }).join('')+'</div>';
 }
 function serviceLinks(rows){
@@ -56,8 +56,8 @@ const pages={
   <p>Если нужны черновики писем и разбор документов, начните со сравнения возможностей Pro с вашими задачами. Если уже упираетесь в ограничения, сначала выясните, <a href="/guides/claude-usage-limits">что именно закончилось</a>. Иногда достаточно начать новый чат.</p>
   <p>Для команды сравните стоимость всех мест за месяц. Цены Anthropic и магазина могут отличаться. <a href="/guides/claude-plans">В справочнике разбираем условия самих планов</a>.</p>
   <h2>Подписка или оплата на своём аккаунте?</h2>
-  <p>При покупке готовой подписки Claude вы получаете доступ к учётной записи на оплаченный срок. Если нужна подписка ChatGPT, обсудите тариф с оператором.</p>
-  <p>Если хотите продолжить работу на своём аккаунте Claude или ChatGPT, выберите услугу оплаты для него. Сначала уточните у оператора условия и сумму.</p>`,
+  <p>Если не нужна старая переписка, рекомендуем выбрать новый аккаунт и продлевать подписку через Murr. При регулярной оплате комиссия ниже. Если аккаунт заблокируют после пополнения через Murr, мы бесплатно его заменим.</p>
+  <p>Хотите сохранить свои чаты? Выберите оплату на своём аккаунте. Для одного платежа подойдёт единоразовая оплата. Если планируете продлевать подписку, выберите регулярную. Сумму каждого платежа поддержка согласует с вами заранее.</p>`,
   btn:'Как оплатить',to:'/payment'
  },
  '/payment':{
@@ -65,7 +65,8 @@ const pages={
   description:'Как купить подписку Claude или ChatGPT в Murr, уточнить цену и пополнить баланс через СБП. Что проверить, если вы оплачиваете свой аккаунт.',
   h:'Как купить подписку Claude или ChatGPT через СБП',lead:'Через СБП вы пополняете баланс Murr. До перевода уточните, какой аккаунт будете использовать и сколько нужно внести.',
   content:async db=>serviceLinks(await activePlans(db))+`<ol class="buy-steps"><li><h2>Выберите, что хотите оплатить</h2><p><a href="/prices">Сравните цены</a> на готовые подписки Claude. Проверьте срок и число мест. Если нужен ChatGPT, уточните тариф у оператора.</p>
-  <p>Уже есть аккаунт Claude или ChatGPT? Укажите в чате сервис и нужный тариф. До перевода оператор уточнит стоимость и порядок оплаты. В свой аккаунт вы входите сами.</p></li>
+  <p>Уже есть аккаунт Claude или ChatGPT? Выберите единоразовую оплату для одного платежа или регулярную для продлений с меньшей комиссией. В свой аккаунт вы входите сами.</p></li>
+  <li><h2>Уточните полную сумму</h2><p>Напишите в чат, какой у вас тариф и в какой стране выставляется счёт. От этого зависит налог. Поддержка даст все инструкции и назовёт итог с учётом налога и комиссии Murr. При регулярной оплате каждое продление подтверждаете отдельно. Murr не списывает деньги автоматически.</p></li>
   <li><h2>Пополните баланс Murr</h2><p>Войдите в <a href="/#profile">кабинет Murr</a> или зарегистрируйтесь. Откройте <a href="/#support">чат с поддержкой</a> и укажите тариф. До перевода через СБП уточните, сколько рублей нужно внести и сколько USDT зачислят на баланс.</p></li>
   <li><h2>Завершите заказ</h2><p>Для тарифа с указанной ценой проверьте баланс, вернитесь к корзине и подтвердите заказ. Во вкладке <a href="/#orders">«Заказы»</a> появится его статус. Если цену назвал оператор, уточните у него дальнейшие шаги.</p></li></ol>
   <h2>Деньги списались, а баланс не изменился</h2><p>Не повторяйте перевод. Для проверки укажите в чате только дату, время и сумму платежа. Банковские данные и коды подтверждения вводите только в приложении или на сайте банка.</p>`,
@@ -77,8 +78,8 @@ const pages={
   h:'Поддержка Murr',lead:'Откройте заказ в кабинете и посмотрите его статус. Если понадобится помощь, напишите нам из того же аккаунта Murr.',
   content:async db=>serviceLinks(await activePlans(db))+`<h2>Где найти доступ к Claude?</h2><p>Откройте <a href="/#orders">«Заказы»</a> и выберите нужную покупку. При покупке готовой подписки данные для входа появятся в сообщении магазина после выдачи. Если заказ ещё обрабатывается, уточните его статус в чате.</p>
   <h2>Заблокировали аккаунт?</h2><p>Если вы пополняли этот аккаунт Claude или ChatGPT через Murr, мы бесплатно заменим его. Найдите номер заказа во вкладке <a href="/#orders">«Заказы»</a> и отправьте его в <a href="/#support">чат Murr</a>.</p>
-  <h2>Как уточнить стоимость до оплаты?</h2><p>Откройте <a href="/prices">список предложений</a> и выберите нужную услугу. Если нужна новая подписка ChatGPT, расскажите, какие задачи хотите решать. Для оплаты на своём аккаунте Claude или ChatGPT назовите оператору текущий и желаемый тарифы.</p>
-  <h2>Как отменить или продлить заказ?</h2><p>До выдачи заказ можно отменить в кабинете. Деньги вернутся на баланс Murr. Чтобы продлить подписку, откройте выданный заказ и выберите «Продлить». Сверьте цену перед подтверждением.</p>
+  <h2>Как уточнить стоимость до оплаты?</h2><p>Откройте <a href="/prices">список предложений</a> и выберите нужную услугу. Если нужна новая подписка ChatGPT, расскажите, какие задачи хотите решать. Для оплаты на своём аккаунте укажите сервис, тариф, страну выставления счёта и вариант оплаты. Поддержка даст все инструкции и назовёт полную сумму с учётом налогов и комиссии.</p>
+  <h2>Как отменить или продлить заказ?</h2><p>До выдачи заказ можно отменить в кабинете. Деньги вернутся на баланс Murr. Для продления на своём аккаунте напишите в чат. Для тарифа с фиксированной ценой откройте выданный заказ и выберите «Продлить». Сверьте цену перед подтверждением.</p>
   <h2>Не получается войти</h2><p>Если не пришло письмо от Claude, проверьте <a href="/guides/claude-login-support">адрес и способ входа</a>. Если не открывается сам кабинет Murr, напишите на <a href="mailto:support@murr.ac">support@murr.ac</a>.</p>
   <h2>Что написать оператору</h2><p>Укажите номер заказа и опишите, на каком шаге возникла проблема. Если видите ошибку, приведите её текст без личных и платёжных данных. По вопросам перевода пригодится <a href="/payment">порядок оплаты через СБП</a>.</p>`,
   btn:'Открыть чат Murr',to:'/#support'
@@ -99,10 +100,11 @@ export const storeCSS=`
 .store-page .accent{margin:24px 0 0}
 .buy-steps{padding-left:1.7rem}.buy-steps li::marker{font-size:1.2rem;color:#953d27}
 .rate-list{border-top:1px solid var(--line)}
-.rate{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr) auto;align-items:center;gap:20px;padding:24px 0;border-bottom:1px solid var(--line)}
-.rate .replacement{margin:12px 0 0}.rate h2{margin:0 0 6px;font-size:1.75rem}.rate p{font-size:.98rem;color:var(--muted);margin:0}.rate-price>strong{display:block;font-size:1.45rem;font-weight:550;letter-spacing:-.04em}
+.rate{display:grid;grid-template-columns:minmax(0,2fr) minmax(110px,.72fr) auto;align-items:center;gap:20px;padding:24px 0;border-bottom:1px solid var(--line)}
+.rate .rate-art{width:clamp(128px,16vw,180px);margin-bottom:14px}
+.rate .replacement{margin:12px 0 0}.rate h2{margin:0 0 6px;font-size:1.75rem}.rate p{font-size:.98rem;color:var(--muted);margin:0}.rate-price>strong{display:block;font-size:1.3rem;font-weight:550;letter-spacing:-.04em}
 .rate-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-@media(max-width:680px){.store-page nav{gap:10px 16px}.store-page nav a{font-size:.88rem}.store-page .trail{margin:22px 0 16px}.rate{grid-template-columns:1fr auto;gap:14px}.rate>div:first-child{grid-column:1/-1}.rate .btn{padding:10px 14px}}
+@media(max-width:680px){.store-page nav{gap:10px 16px}.store-page nav a{font-size:.88rem}.store-page .trail{margin:22px 0 16px}.rate{grid-template-columns:1fr auto;gap:14px}.rate .rate-art{width:min(100%,290px)}.rate>div:first-child{grid-column:1/-1}.rate .btn{padding:10px 14px}}
 @media(max-width:359px){.rate{display:block}.rate>div{margin-bottom:12px}}`;
 export async function storePage(path,base,db){
  if(!storeRoutes.has(path))return null;

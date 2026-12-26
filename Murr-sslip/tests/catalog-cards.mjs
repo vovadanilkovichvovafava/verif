@@ -17,13 +17,14 @@ const fixture=(id,brand,period)=>({
  id,brand,period,name:'Товар '+id+' <A&B>',note:'Кратко <script>',body:'Описание <script>',
  features:['Проверка <script>'],section:'test',price:21.75,min:1,max:1,available:true,image:'',auto:false
 });
-assert.deepEqual(offers.map(p=>p.brand).sort(),['chatgpt','pay-chatgpt','pay-claude']);
+assert.deepEqual(offers.map(p=>p.id),['chatgpt','pay-claude','pay-claude-regular','pay-chatgpt','pay-chatgpt-regular']);
 assert.ok(offers.every(p=>p.inquiry&&p.price===null&&p.available));
 for(const p of offers){
  const priced={...p,id:'alternative',name:p.name.toUpperCase(),inquiry:false,price:8,available:false};
  const result=combineOffers([priced]);
  assert.ok(!result.some(item=>item.id===p.id),'keep disabled products hidden');
- assert.ok(result.includes(priced));
+ if(!p.quoteOnly)assert.ok(result.includes(priced));
+ else assert.ok(!result.includes(priced));
 }
 assert.equal(protection(fixture('file','claude','once')),'');
 assert.equal(protection(fixture('file','chatgpt','once')),'');
@@ -36,6 +37,7 @@ const plans=combineOffers([
 const guest={account:false,admin:false,email:'guest@murr.invalid',plans,orders:[],favorites:[],sections:offerSections};
 const nodes=new Map();
 function querySelector(key){
+ if(key==='.tglink')return null;
  if(!nodes.has(key))nodes.set(key,{value:'',open:false,hidden:false,innerHTML:'',parentElement:{},
   addEventListener(){},setAttribute(){},contains(){return false},focus(){},animate(){},scrollIntoView(){},
   classList:{toggle(){},add(){},remove(){}},showModal(){this.open=true},close(){this.open=false}});
@@ -69,6 +71,15 @@ querySelector('#query').value='PDF';
 ui.catalog();
 assert.ok(querySelector('#cards').innerHTML.includes('data-id="pdf"'));
 assert.doesNotMatch(querySelector('#cards').innerHTML,/class="[^"]*\breplacement\b/);
+for(const [query,service] of [
+ ['Оплата Claude','claude'],['оплата клод','claude'],['оплата   клауд','claude'],
+ ['Оплата ChatGPT','chatgpt'],['оплата гпт','chatgpt'],['Оплата подписки ChatGPT','chatgpt']
+]){
+ querySelector('#query').value=query;
+ ui.catalog();
+ const called=[...querySelector('#cards').innerHTML.matchAll(/data-a="quote" data-id="([^"]+)"/g)].map(m=>m[1]);
+ assert.deepEqual(called,['pay-'+service,'pay-'+service+'-regular'],query);
+}
 querySelector('#query').value='';
 ui.catalog();
 const panel=()=>querySelector('#panel').innerHTML;
@@ -101,7 +112,8 @@ for(const p of plans){
  const detail=panel();
  for(const markup of [card,detail]){
   assert.doesNotMatch(markup,/<script>|<A&B>/);
-  if(['cp','chatgpt','pay-claude','pay-chatgpt'].includes(p.id)){
+  assert.match(markup,/murr-art art-\d+/);
+  if(p.inquiry||p.id==='cp'){
    assert.match(markup,/class="[^"]*\breplacement\b/);
    for(const re of [/бесплатно/i,/замен/i,/Murr/,/блокиров/i])assert.match(markup,re,p.id+' '+re);
   }else assert.doesNotMatch(markup,/class="[^"]*\breplacement\b/);
@@ -116,9 +128,14 @@ for(const p of plans){
   assert.match(card,/Уточнить цену/);
   assert.match(detail,/номер заказа/i);
   assert.doesNotMatch(detail,/парол|логин|коды (входа|подтверждения)/i);
-  if(p.brand.startsWith('pay-')){
-   assert.ok(detail.includes('В '+p.name.slice('Оплата '.length)+' вы входите сами.'));
-   assert.match(detail,/подключить или продлить/);
+  assert.match(card,/Поддержка даст все инструкции/);
+  if(p.service){
+   assert.ok(p.quoteOnly);
+   assert.match(detail,/страну выставления счёта/);
+   assert.match(detail,/налога и комиссии Murr/);
+   assert.match(detail,p.regular?/Каждое продление подтверждаете отдельно/:/Комиссия выше/);
+   assert.ok(detail.includes('data-id="'+p.brand+(p.regular?'':'-regular')+'"'));
+   assert.doesNotMatch(detail,/наценка|выпуск карты|17%|25%|минимальн.{0,6}риск/i);
   }
   await action('add',p.id);
   assert.equal(ui.cartState().length,0,'inquiries cannot enter the cart');
@@ -126,8 +143,49 @@ for(const p of plans){
   await action('quote',p.id);
   assert.match(panel(),/id="chatbox"/);
   assert.ok(querySelector('#chatbox').value.includes(p.name));
+  if(p.service)assert.match(querySelector('#chatbox').value,/страна выставления счёта/);
   assert.equal(ui.cartState().length,0);
  }else assert.match(ui.price(p),/21[.,]75/);
 }
+// Both the regular cards and the comparison panel use a product's own image first.
+await action('vs','pay-claude-regular');
+assert.match(panel(),/mark murr-art art-8/);
+assert.match(css,/\.hero-cover \.like\{position:absolute/);
+guest.plans.push({...fixture('custom','claude','month'),image:'/img/own.webp'});
+guest.account={login:'customer'};
+guest.balance=100;
+guest.reach={};
+const legacy={id:'chatgpt',name:'Оплата подписки ChatGPT',qty:1,price:30};
+const old={id:'older',name:'Нет в продаже',qty:1,price:12};
+const order={id:randomUUID(),history:[],created:'2026-01-30T12:00:00Z',status:'issued',total:30,items:[legacy]};
+guest.orders=[order];
+await action('user');
+assert.match(panel(),/Оплата подписки ChatGPT/);
+assert.match(panel(),/\$30/);
+assert.match(panel(),/data-a="quote" data-id="pay-chatgpt">Уточнить цену/);
+assert.doesNotMatch(panel(),/data-a="(?:renew|repeat)"|\$0\b/);
+await action('repeat',order.id);
+assert.equal(ui.cartState().length,0);
+await action('renew',order.id);
+assert.doesNotMatch(panel(),/data-a="renewgo"/);
+await action('vs','custom');
+assert.match(panel(),/src="\/img\/own.webp" alt="Товар custom &lt;A&amp;B&gt;"/);
+order.items=[old];
+order.total=12;
+await action('user');
+assert.match(panel(),/Нет в продаже/);
+assert.doesNotMatch(panel(),/data-a="(?:renew|repeat|quote)"|undefined/);
+order.items=[legacy,old,{id:'cp',name:'Claude Pro',qty:1,price:20}];
+order.total=62;
+await action('user');
+assert.match(panel(),/data-a="quote" data-id="pay-chatgpt"/);
+assert.match(panel(),/data-a="renew"/);
+await action('renew',order.id);
+assert.match(panel(),/data-a="renewgo"/);
+assert.match(panel(),/21[.,]75/);
+assert.doesNotMatch(panel(),/ChatGPT|Нет в продаже/);
+await action('repeat',order.id);
+assert.equal(ui.cartState().length,1);
+assert.equal(ui.cartState()[0].id,'cp');
 assert.ok(!calls.some(([url,method])=>url==='/api/orders'||url==='/api/support'&&method==='POST'));
 console.log('PASS guest cards, details, replacement terms, price inquiries and disabled guest orders');

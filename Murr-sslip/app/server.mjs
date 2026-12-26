@@ -135,7 +135,7 @@ const open=process.env.MURR_STOREFRONT==='public';
 env.publicStore=open;
 const metrika=createPublicMetrics(open&&production?(process.env.MURR_METRIKA_ID??'115854008'):'');
 const favicon=readFileSync(new URL('./favicon.ico',import.meta.url));
-const visuals=new Map(readdirSync(new URL('./visual/',import.meta.url)).filter(s=>/^[a-z0-9-]+[.]png$/.test(s))
+const visuals=new Map(readdirSync(new URL('./visual/',import.meta.url)).filter(s=>/^[a-z0-9-]+[.](?:png|webp)$/.test(s))
   .map(s=>['/visual/'+s,readFileSync(new URL('./visual/'+s,import.meta.url))]));
 const guestName=(local?'':'__Host-')+'murr-guest';
 // Lax, so a visitor who follows a link from another site keeps the same cabinet. Writes still require the site's own Origin.
@@ -317,7 +317,7 @@ async function handle(req,res){
    return send(res,200,method==='HEAD'?'':rules);
  }
  if(open&&read){
-   if(visuals.has(path))return send(res,200,method==='HEAD'?'':visuals.get(path),'image/png',{'Cache-Control':'public, max-age=86400'});
+   if(visuals.has(path))return send(res,200,method==='HEAD'?'':visuals.get(path),path.endsWith('.webp')?'image/webp':'image/png',{'Cache-Control':'public, max-age=86400'});
    const asset=metrika.asset(path);
    if(asset)return send(res,200,method==='HEAD'?'':asset.body,asset.type,asset.headers);
  }

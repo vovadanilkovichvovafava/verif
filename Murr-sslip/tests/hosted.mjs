@@ -84,9 +84,16 @@ try{
  for(const path of ['/app.js','/style.css','/icon.svg'])assert((await call(path,200,{headers:guest})).txt.length>200);
  for(const path of ['/admin.js','/admin.css','/api/admin'])await call(path,401,{headers:guest});
  await call('/api/admin/plan',401,{headers:guest,json:{id:'cp',price:1,available:true}});
+ const art=await call('/visual/murr-catalog-1.webp',200);
+ assert.equal(art.headers['content-type'],'image/webp');
+ assert.ok(art.txt.startsWith('RIFF'));
+ assert.doesNotMatch(landing.txt+(await call('/app.js',200)).txt,/Выпуск карты|Разовая наценка|Регулярная наценка|quoteCalculator/);
+ const adminJs=(await call('/admin.js',200,{headers:owner})).txt;
+ assert.match(adminJs,/Калькулятор оплаты подписки/);
+ new Function(adminJs);
  const mine=JSON.parse((await call('/api/me',200,{headers:guest})).txt);
- assert.equal(mine.admin,false);assert.equal(mine.email,'Гость');assert.equal(mine.plans.length,8);
- assert.deepEqual(mine.plans.filter(p=>p.inquiry).map(p=>[p.id,p.price]),[['chatgpt',null],['pay-claude',null],['pay-chatgpt',null]]);
+ assert.equal(mine.admin,false);assert.equal(mine.email,'Гость');assert.equal(mine.plans.length,10);
+ assert.deepEqual(mine.plans.filter(p=>p.inquiry).map(p=>[p.id,p.price]),['chatgpt','pay-claude','pay-claude-regular','pay-chatgpt','pay-chatgpt-regular'].map(id=>[id,null]));
  assert.equal(mine.orders.length,0);
  await call('/api/orders',403,{headers:{...guest,origin:'https://other.example.test'},json:{requestId:randomUUID(),items:[{id:'cp',qty:1}],method:'sbp',total:20}});
  // A guest cannot order. With an account and money on the balance the order goes through and is paid.
@@ -97,7 +104,7 @@ try{
  const buyer={cookie:guest.cookie+'; '+session.split(';')[0]};
  await call('/api/orders',402,{headers:buyer,json:{requestId:randomUUID(),items:[{id:'cp',qty:1}],method:'sbp',total:20}});
  await call('/api/admin/balance',200,{headers:owner,json:{login:'hosted_buyer',amount:50}});
- for(const id of ['chatgpt','pay-claude','pay-chatgpt'])await call('/api/orders',400,{headers:buyer,json:{requestId:randomUUID(),items:[{id,qty:1}],method:'sbp',total:1}});
+ for(const id of ['chatgpt','pay-claude','pay-claude-regular','pay-chatgpt','pay-chatgpt-regular'])await call('/api/orders',400,{headers:buyer,json:{requestId:randomUUID(),items:[{id,qty:1}],method:'sbp',total:1}});
  assert.equal(JSON.parse((await call('/api/me',200,{headers:buyer})).txt).balance,50);
  const bought=JSON.parse((await call('/api/orders',200,{headers:buyer,json:{requestId:randomUUID(),items:[{id:'cp',qty:1}],method:'sbp',total:20}})).txt);
  const placed=bought.orders;

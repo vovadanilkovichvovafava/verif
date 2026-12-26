@@ -39,11 +39,11 @@ try{
  await owner('/login?next=admin',303,'password='+encodeURIComponent(password),'application/x-www-form-urlencoded');
  const ids=list=>list.map(item=>item.id);
 
- // The public catalog has five priced plans plus three inquiries.
+ // The public catalog has five priced plans plus five inquiries.
  let shop=await buyer('/api/me');
- assert.deepEqual(ids(shop.plans),['cp','chatgpt','pay-claude','pay-chatgpt','cm','cu','ts','tp']);
+ assert.deepEqual(ids(shop.plans),['cp','chatgpt','pay-claude','pay-claude-regular','pay-chatgpt','pay-chatgpt-regular','cm','cu','ts','tp']);
  assert.deepEqual(shop.sections,[{id:'self',name:'Для себя'},{id:'team',name:'Для команды'},{id:'murr-gpt',name:'ChatGPT'},{id:'murr-pay',name:'Оплата подписки'}]);
- assert.deepEqual([shop.plans[6].price,shop.plans[6].min,shop.plans[6].max,shop.plans[6].section,shop.plans[6].features.length],[25,2,150,'team',3]);
+ assert.deepEqual([shop.plans[8].price,shop.plans[8].min,shop.plans[8].max,shop.plans[8].section,shop.plans[8].features.length],[25,2,150,'team',3]);
 
  // Only the owner edits it.
  for(const path of ['product','product/delete','section','section/delete','arrange','image','file'])await buyer('/api/admin/'+path,401,{});
@@ -114,27 +114,51 @@ try{
  assert.equal(desk.items[0].name,fresh.name);
  await owner('/api/admin/order',200,{id:desk.id,status:'working',updated:desk.updated,note:'',message:''});
 
- // A quote can be activated only by an owner with a real price. The old
- // deep link stays valid and a hidden paid product cannot revive its enquiry.
+ // Price activation is available only for new subscriptions, never for a payment service.
  const quotes=(await owner('/api/admin')).inquiries;
- assert.deepEqual(ids(quotes),['chatgpt','pay-claude','pay-chatgpt']);
- const {id:offer,name,note,body,features,period,min,max}=quotes[1];
+ assert.deepEqual(ids(quotes),['chatgpt','pay-claude','pay-claude-regular','pay-chatgpt','pay-chatgpt-regular']);
+ for(const payment of quotes.slice(1)){
+  const {id:offer,name,note,body,features,period,min,max}=payment;
+  const payable={offer,name,note,body,features,period,min,max,price:13.33,available:true,section:'self'};
+  await buyer('/api/admin/product',401,payable);
+  await owner('/api/admin/product',400,payable);
+  await owner('/api/admin/product',400,{...payable,name:'Новое название'});
+  await owner('/api/admin/product',400,{...payable,offer:undefined});
+  await buyer('/api/orders',400,order(offer,1,13.33));
+ }
+ const {id:offer,name,note,body,features,period,min,max}=quotes[0];
  const payable={offer,name,note,body,features,period,min,max,price:13.33,available:true,section:'self'};
- await buyer('/api/admin/product',401,payable);
+ await owner('/api/admin/product',400,{...payable,name:'Оплата подписки ChatGPT'});
  await owner('/api/admin/product',400,{...payable,price:0});
  await owner('/api/admin/product',400,{...payable,offer:'untrusted'});
- await owner('/api/admin/product',400,{...payable,period:'month'});
+ await owner('/api/admin/product',400,{...payable,period:'once'});
  await owner('/api/admin/product',200,payable);
  await owner('/api/admin/product',409,payable);
  const single=(await buyer('/api/me')).plans.filter(row=>row.id===offer);
- assert.equal(single.length,1);assert.equal(single[0].price,13.33);assert.equal(single[0].brand,'pay-claude');assert(!single[0].inquiry);
+ assert.equal(single.length,1);assert.equal(single[0].price,13.33);assert.equal(single[0].brand,'chatgpt');assert(!single[0].inquiry);
  await owner('/api/admin/plan',200,{id:offer,price:13.33,available:false});
  assert(!(await buyer('/api/me')).plans.some(p=>p.id===offer));
+ // Recreate the legacy entry from the previous release, without a change to any real order.
+ if(!env.DATABASE_URL){
+  const {DatabaseSync}=await import('node:sqlite');
+  const db=new DatabaseSync(dir+'/murr.sqlite');
+  db.prepare("UPDATE murr_products SET name='Оплата подписки ChatGPT',available=1,price_cents=3000 WHERE id='chatgpt'").run();
+  db.close();
+  const legacy=await buyer('/api/me'),admin=await owner('/api/admin');
+  const plan=legacy.plans.find(p=>p.id==='chatgpt');
+  assert.equal(legacy.plans.filter(p=>p.id==='chatgpt').length,1);
+  assert.equal(plan.price,null);assert.ok(plan.inquiry&&plan.quoteOnly);
+  assert(!admin.plans.some(p=>p.id==='chatgpt'));assert(admin.inquiries.find(p=>p.id==='chatgpt').quoteOnly);
+  await buyer('/api/orders',400,order('chatgpt',1,30));
+  assert.equal((await buyer('/api/me')).balance,legacy.balance);
+  await owner('/api/admin/plan',400,{id:offer,price:30,available:true});
+  for(const path of ['/prices','/'])assert.doesNotMatch(await buyer(path),/30 \$|Оплата подписки ChatGPT/);
+ }
  // The catalog and pictures survive a restart.
  await owner('/api/admin/plan',200,{id:'cp',price:44.95,available:true});
  await stop();await start();
  shop=await buyer('/api/me');
- assert.equal(shop.plans.find(item=>item.id==='cp').price,44.95);assert.deepEqual(ids(shop.sections),['team','self','murr-gpt','murr-pay']);
+ assert.equal(shop.plans.find(item=>item.id==='cp').price,44.95);assert.deepEqual(ids(shop.sections),env.DATABASE_URL?['team','self','murr-pay']:['team','self','murr-gpt','murr-pay']);
  assert((await buyer(image,200,undefined,undefined,true)).bytes.equals(png));
  console.log('PASS starting catalog, sections, products, pictures, limits, order of items, hidden and removed products on '+(env.DATABASE_URL?'PostgreSQL':'SQLite'));
 }finally{await stop();rmSync(dir,{recursive:true,force:true})}
