@@ -9,10 +9,23 @@ const offerName=id=>offers.find(p=>p.id===id)?.name||'';
 
 const DAY=86400000,GAP=30*60000,STEP=45000,KEEP=180,LIMIT=300,PAGE=25,LIVE=75000;
 // What the site's own script may report. Orders, accounts and messages are recorded by the server when they really happen.
-const REPORTED=new Set(['open','ping','product','cart','checkout','compare','auth','support']);
+const REPORTED=new Set(['open','ping','product','cart','checkout','compare','auth','support','payform']);
 const GROUPS=['source','campaign','country','device','os','browser'];
 const LINK_PAGE=8;
-const STEPS=['product','cart','checkout','auth','signup','order'];
+const STEPS=['product','cart','checkout','auth','signup','order','signin','compare','support','message','payform','payrequest'];
+// Independent steps are not a funnel: a returning customer can skip sign-in,
+// and quotes need no cart. For each pair, count only visits where at least
+// one completion follows an opening, even if a form was reopened or retried.
+const transitions={product:['cart'],cart:['checkout'],auth:['signup','signin'],payform:['payrequest'],checkout:['order']};
+const firstSteps=STEPS.map(kind=>`MIN(CASE WHEN e.kind='${kind}' THEN e.seq END) AS first_${kind}`);
+const lastSteps=Object.entries(transitions).map(([kind,ends])=>
+  `MAX(CASE WHEN e.kind IN ('${ends.join("','")}') THEN e.seq END) AS last_${kind}`);
+const stepTotals=STEPS.map(kind=>`COUNT(first_${kind}) AS n_${kind}`);
+const transitionTotals=Object.keys(transitions).map(kind=>
+  `COUNT(CASE WHEN last_${kind}>first_${kind} THEN 1 END) AS done_${kind}`);
+const funnelQuery=`SELECT ${[...stepTotals,...transitionTotals].join(',')} FROM (
+  SELECT ${[...firstSteps,...lastSteps].join(',')} FROM murr_visit_events e
+  JOIN murr_visits v ON v.id=e.visit WHERE v.day>=?`;
 const NONE='Прямой заход';
 // Answers to «Откуда вы о нас узнали?» in the registration form: what the buyer reads and the source it stands for.
 export const HEARD={instagram:['Instagram','Instagram'],threads:['Threads','Threads'],telegram:['Telegram','Telegram'],tiktok:['TikTok','TikTok'],youtube:['YouTube','YouTube'],vk:['ВКонтакте','ВКонтакте'],
@@ -330,7 +343,8 @@ export function createVisits({DB,site,zone='Europe/Moscow',recordings=async()=>[
     if(!key)return;
     try{
       if(!user&&login)user=(await run(q('SELECT id FROM murr_users WHERE login=?',login)))[0].results[0]?.id||'';
-      await run(...step(key,user,kind,detail,Date.now()),...(kind==='signup'&&user?[remember(key,user)]:[]));
+      // Only an order needs a reference. Never persist support or form payloads.
+      await run(...step(key,user,kind,kind==='order'?detail:'',Date.now()),...(kind==='signup'&&user?[remember(key,user)]:[]));
     }catch(err){log('mark '+kind+': '+err.message)}
   }
 
@@ -382,7 +396,7 @@ export function createVisits({DB,site,zone='Europe/Moscow',recordings=async()=>[
       q('SELECT COUNT(DISTINCT visitor) AS n FROM murr_visits v WHERE v.last>?'+segment,Date.now()-LIVE),
       q('SELECT COUNT(*) AS sessions,COUNT(DISTINCT visitor) AS visitors,CAST(COALESCE(SUM(fresh),0) AS BIGINT) AS fresh,CAST(COALESCE(SUM(active),0) AS BIGINT) AS active'+period,since),
       q('SELECT '+unit+' AS slot,COUNT(*) AS sessions,COUNT(DISTINCT visitor) AS visitors'+period+' GROUP BY '+unit,since),
-      q('SELECT e.kind,COUNT(DISTINCT e.visit) AS n FROM murr_visit_events e JOIN murr_visits v ON v.id=e.visit WHERE v.day>=?'+segment+' GROUP BY e.kind',since),
+      q(funnelQuery+segment+' GROUP BY e.visit) AS visits_with_steps',since),
       q("SELECT e.detail,COUNT(DISTINCT e.visit) AS n,(SELECT p.name FROM murr_products p WHERE p.id=e.detail) AS name FROM murr_visit_events e JOIN murr_visits v ON v.id=e.visit WHERE v.day>=? AND e.kind='product' AND e.detail<>''"+segment+" GROUP BY e.detail ORDER BY n DESC,e.detail LIMIT 50",since),
       q('SELECT '+ORIGIN+' AS name,COUNT(*) AS n FROM murr_users u WHERE u.created>=? GROUP BY '+ORIGIN,from),
       // Orders and money by the source of the client who paid, not of the visit in which the order was made.
@@ -400,7 +414,7 @@ export function createVisits({DB,site,zone='Europe/Moscow',recordings=async()=>[
     }
     const slots=new Map(line.results.map(row=>[String(row.slot),{sessions:Number(row.sessions),visitors:Number(row.visitors)}]));
     const names=days===1?Array.from({length:24},(_,hour)=>String(hour)):Array.from({length:days},(_,index)=>shift(since,index));
-    const total=sum.results[0],sessions=Number(total.sessions),tally=new Map(steps.results.map(row=>[row.kind,Number(row.n)]));
+    const total=sum.results[0],sessions=Number(total.sessions),tally=steps.results[0];
     const origins=new Map(),origin=name=>{if(!origins.has(name))origins.set(name,{name,sessions:0,clients:0,orders:0,paid:0});return origins.get(name)};
     for(const row of groups[0].results)origin(row.name).sessions=Number(row.n);
     for(const row of clients.results)origin(row.name).clients=Number(row.n);
@@ -410,7 +424,8 @@ export function createVisits({DB,site,zone='Europe/Moscow',recordings=async()=>[
     const totals=counts.results[0];
     const quality={mode:cleanView?'clean':'all',total:Number(totals.total),tests:Number(totals.tests),suspicious:Number(totals.suspicious)};
     return {quality,tracked,origins:[...origins.values()].sort((a,b)=>b.paid-a.paid||b.clients-a.clients||b.sessions-a.sessions),days,zone,keep:KEEP,live:Number(live.results[0].n),sessions,visitors:Number(total.visitors),fresh:Number(total.fresh),average:sessions?Math.round(Number(total.active)/sessions):0,
-      line:names.map(slot=>({slot,...(slots.get(slot)||{sessions:0,visitors:0})})),steps:STEPS.map(kind=>({kind,n:tally.get(kind)||0})),
+      line:names.map(slot=>({slot,...(slots.get(slot)||{sessions:0,visitors:0})})),steps:STEPS.map(kind=>({kind,n:Number(tally['n_'+kind])})),
+      transitions:Object.fromEntries(Object.keys(transitions).map(kind=>[kind,Number(tally['done_'+kind])])),
       products:products.results.map(row=>({id:row.detail,name:row.name||offerName(row.detail),n:Number(row.n)})),
       groups:Object.fromEntries(GROUPS.map((name,index)=>[name,groups[index].results.map(row=>({name:row.name,n:Number(row.n)}))])),
       found:Number(count.results[0].n),page,pages:Math.max(1,Math.ceil(Number(count.results[0].n)/PAGE)),

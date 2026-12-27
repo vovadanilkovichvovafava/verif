@@ -208,6 +208,59 @@ try{
  await owner('/api/admin/telegram',200,{test:true});
  await message('Проверка уведомлений Murr');
  assert.equal(sent.slice(paymentStart,-1).length,3);
+ // A signed-in buyer can request a private USDT quote, never buy at a client-supplied price.
+ const visitor=browser();
+ const crypto={requestId:randomUUID(),id:'pay-claude-regular',tier:'Pro',renew:false,qty:1,amount:55,
+   country:'Польша',email:'PRIVATE_MAIL@example.test',telegram:'@PRIVATE_TG'};
+ await visitor('/api/support',403,{crypto});
+ await visitor('/api/support',403,{body:'Хочу оплатить Claude через USDT'});
+ await owner('/api/support',403,{crypto});
+ await payer('/api/support',400,{crypto,body:'лишнее поле'});
+ for(const change of [{email:''},{telegram:'@a'},{requestId:'xyz'},{qty:2},{country:''},{tier:'Pro+'},{amount:1.999}])
+   await payer('/api/support',400,{crypto:{...crypto,...change}});
+ await payer('/api/support',409,{crypto:{...crypto,amount:35}});
+ const pair=await Promise.all([payer('/api/support',200,{crypto}),payer('/api/support',200,{crypto})]);
+ const number=pair[0].paymentRequest;
+ assert(Number.isSafeInteger(number)&&number>0);
+ assert.deepEqual(pair.map(r=>r.duplicate).sort(),[false,true]);
+ for(const response of pair){
+   assert.equal(response.assistant,false);
+   assert.equal(response.paymentRequest,number);
+   assert.equal(response.messages.filter(m=>m.id===number).length,1);
+   const entry=response.messages.at(-1);
+   assert.equal(entry.id,number);assert.equal(entry.author,'user');
+   for(const phrase of ['№'+number,'Claude Pro','55 USDT',crypto.country,crypto.email,crypto.telegram])
+     assert(entry.body.includes(phrase));
+ }
+ await notice(number,'Claude · Регулярная оплата');
+ await payer('/api/support',409,{crypto:{...crypto,email:'different@example.test'}});
+ assert.equal((await owner('/api/admin/support?message='+number)).messages.at(-1).body,pair[0].messages.at(-1).body);
+ assert.doesNotMatch(JSON.stringify((await owner('/api/admin/support')).threads),/PRIVATE_MAIL|PRIVATE_TG|Польша/);
+ assert.doesNotMatch(JSON.stringify(await buyer('/api/support')),/PRIVATE_MAIL|PRIVATE_TG|Польша/);
+ assert.deepEqual((await visitor('/api/support')).messages,[]);
+ assert.equal((await payer('/api/support',200,{body:'Дополнение PRIVATE_PAYMENT'})).assistant,false);
+ const teamQuote={...crypto,requestId:randomUUID(),tier:'Team Standard · за место, от 2',qty:2,amount:128};
+ await payer('/api/support',400,{crypto:{...teamQuote,qty:1}});
+ const seats=await payer('/api/support',200,{crypto:teamQuote});
+ assert.match(seats.messages.at(-1).body,/мест 2.*128 USDT/);
+ await notice(seats.paymentRequest,'Claude · Регулярная оплата');
+ const renewed=await payer('/api/support',200,{crypto:{...crypto,requestId:randomUUID(),renew:true,amount:35}});
+ await notice(renewed.paymentRequest,'Claude · Продление');
+ await owner('/api/admin/balance',200,{login:'quote_buyer',amount:3});
+ const beforeCart=await payer('/api/me');
+ const cart={requestId:randomUUID(),id:'cart',items:[{id:'cp',qty:1}],amount:17,email:crypto.email,telegram:crypto.telegram};
+ await payer('/api/support',409,{crypto:{...cart,amount:20}});
+ await payer('/api/support',409,{crypto:{...cart,items:[{id:'pay-claude',qty:1}]}});
+ await payer('/api/support',400,{crypto:{...cart,items:[...cart.items,...cart.items]}});
+ const topup=await payer('/api/support',200,{crypto:cart});
+ assert.match(topup.messages.at(-1).body,/20 USDT.*3 USDT.*17 USDT/);
+ await notice(topup.paymentRequest,'Пополнение баланса Murr');
+ const afterCart=await payer('/api/me');
+ assert.equal(afterCart.balance,3);
+ assert.deepEqual(afterCart.ledger,beforeCart.ledger);
+ assert.deepEqual(afterCart.orders,[]);
+ assert.equal(sent.filter(m=>m.text.startsWith('💳 Заявка на оплату №'+number+'\n')).length,1);
+ assert.doesNotMatch(output,/PRIVATE_MAIL|PRIVATE_TG|Польша/);
  const probe=await payer('/api/support',200,{body:'ТЕСТ Murr — заявка на оплату Claude, заказ не оформлять'});
  const probeNotice=await message('🧪 ТЕСТ Murr · заявка на оплату №'+probe.messages.at(-1).id);
  assert.equal(String(probeNotice.chat_id),team);
@@ -221,6 +274,9 @@ try{
  // The chosen chat survives a restart. Unlinked, the shop sends nothing.
  await stop();await start();
  await owner('/login?next=admin',303,'password='+encodeURIComponent(password),true);
+ const retry=await payer('/api/support',200,{crypto});
+ assert.equal(retry.paymentRequest,number);assert.equal(retry.duplicate,true);
+ assert.equal(retry.messages.find(m=>m.id===number).body,pair[0].messages.at(-1).body);
  assert.deepEqual((await owner('/api/admin/telegram')).chat,{id:team,title:'Murr · команда'});
  // The chats the bot has seen are remembered too, so the owner can pick one again after a restart.
  link=await owner('/api/admin/telegram',200,{chat:null});

@@ -8,7 +8,8 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {runInNewContext} from 'node:vm';
-import {deviceOf,sourceOf} from '../app/visits.mjs';
+import {createVisits,deviceOf,sourceOf} from '../app/visits.mjs';
+import {visitFunnel} from '../app/visit-funnel.mjs';
 
 const agents={
  iphone:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1',
@@ -39,6 +40,25 @@ assert.equal(from({referrer:'https://t.me/',source:'blogger_anna'}),'blogger_ann
 assert.equal(from({referrer:'https://www.google.com/',click:'gclid'}),'Google, реклама');
 assert.equal(from({browser:'Instagram'}),'Instagram');
 assert.equal(from({click:'constructor'}),'Прямой заход');
+
+// Server-confirmed payment requests carry no message text, contacts or receipt.
+const recorded=[];
+const calls=createVisits({DB:{
+ prepare(sql){return {bind:(...args)=>({sql,args})}},
+ batch(statements){recorded.push(...statements)}
+}});
+await calls.mark('browser','payrequest',{user:'buyer',detail:'private@example.org @personal'});
+assert.ok(recorded.some(s=>s.args.includes('payrequest')));
+assert.doesNotMatch(JSON.stringify(recorded),/private@example|@personal/);
+
+// The admin browser receives this function through its source text only.
+const renderFunnel=runInNewContext('('+visitFunnel.toString()+')');
+assert.equal(renderFunnel({steps:[]}), '');
+const demo=renderFunnel({steps:[{kind:'cart',n:3},{kind:'product',n:2},{kind:'auth',n:1}],
+ transitions:{cart:1,product:0,auth:'<img>'}});
+assert.match(demo,/1 из 3<\/b><small>33,3%/);
+assert.match(demo,/0 из 2<\/b><small>0%/);
+assert.doesNotMatch(demo,/<img>|NaN|undefined|Infinity/);
 
 const dir=mkdtempSync(tmpdir()+'/murr-visits-'),origin='http://127.0.0.1:14788',password=randomUUID();
 const env={...process.env,PUBLIC_ORIGIN:origin,PORT:'14788',DATA_DIR:dir,MURR_PASSWORD:password,MURR_STOREFRONT:'public',MURR_FX_FIXED:'EUR=0.9,RUB=90'};
@@ -72,6 +92,8 @@ try{
  const look=(search='')=>owner('/api/admin/visits'+search);
  const empty=await look();
  assert.deepEqual([empty.sessions,empty.visitors,empty.average,empty.list.length,empty.line.length],[0,0,0,0,7]);
+ assert.deepEqual(empty.transitions,{product:0,cart:0,auth:0,payform:0,checkout:0});
+ assert.equal(renderFunnel(empty).match(/Нет сессий<\/b><small>—/g).length,5);
 
  // A phone from Telegram, with a label, a product and a cart.
  const phone=browser(agents.iphone,{'cf-ipcountry':'RU','cf-ipcity':Buffer.from('Казань','utf8').toString('latin1')});
@@ -81,8 +103,9 @@ try{
  assert.deepEqual(await phone('/api/visit',200,{kind:'product',detail:'cp'}),{again:false});
  await phone('/api/visit',200,{kind:'cart',detail:'cp'});
  await phone('/api/visit',200,{kind:'checkout'});
- // Only the server may say that an order was made.
- for(const forged of ['order','signup','message','nonsense',7,null])await phone('/api/visit',200,{kind:forged,detail:'x'});
+ await phone('/api/visit',200,{kind:'auth'});
+ // Only the server can confirm a submission, sign-in or purchase.
+ for(const forged of ['order','signup','signin','message','payrequest','nonsense',7,null])await phone('/api/visit',200,{kind:forged,detail:'x'});
  await phone('/api/account/register',200,{login:'visitor_one',password:'long enough password'});
  await owner('/api/admin/balance',200,{login:'visitor_one',amount:50});
  const bill={requestId:randomUUID(),items:[{id:'cp',qty:1}],method:'sbp',total:20};
@@ -94,6 +117,9 @@ try{
  // A computer without a source, a crawler, a visitor without cookies, and the owner.
  const desk=browser(agents.windows,{'cf-ipcountry':'DE'});
  await desk('/');await desk('/api/visit',200,{kind:'open',referrer:'',screen:'<b>'});
+ for(const kind of ['compare','support','payform','payform']){
+  await desk('/api/visit',200,{kind,detail:'private@example.org @personal',contacts:'never-retain'});
+ }
  // A link with a label names the source of a session that began without one, and only then.
  const late=browser(agents.mac);await late('/');await late('/api/visit',200,{kind:'open'});
  for(const source of ['tg','google'])await late('/api/visit',200,{kind:'open',source});
@@ -112,7 +138,28 @@ try{
  const all=await look();
  assert.deepEqual([all.sessions,all.visitors,all.fresh,all.live],[2,2,2,2]);
  assert.equal(all.line.reduce((sum,slot)=>sum+slot.sessions,0),2);
- assert.deepEqual(Object.fromEntries(all.steps.map(s=>[s.kind,s.n])),{product:1,cart:1,checkout:1,auth:0,signup:1,order:1});
+ assert.deepEqual(Object.fromEntries(all.steps.map(s=>[s.kind,s.n])),{
+   product:1,cart:1,checkout:1,auth:1,signup:1,order:1,signin:0,compare:1,support:1,message:1,payform:1,payrequest:0
+ });
+ assert.deepEqual(all.transitions,{product:1,cart:1,auth:1,payform:0,checkout:1});
+ assert.match(renderFunnel(all),/Форма USDT → заявка принята сайтом<\/span><b>0 из 1/);
+ const desktopId=all.list.find(v=>v.country==='DE').id;
+ const desktopStory=await look('?id='+desktopId);
+ assert.ok(desktopStory.steps.every(s=>s.detail===''));
+ // Repeated submits count once. An earlier success does not count towards a later form.
+ const completion=(id,kind)=>sql("INSERT INTO murr_visit_events(visit,kind,at) VALUES ('"+id+"','"+kind+"',"+Date.now()+")");
+ await completion(desktopId,'payrequest');
+ await completion(desktopId,'payrequest');
+ await completion(desktopId,'signin');
+ await desk('/api/visit',200,{kind:'auth'});
+ const beforeLogin=await look('?step=payrequest&quality=clean');
+ assert.deepEqual(beforeLogin.transitions,{product:1,cart:1,auth:1,payform:1,checkout:1});
+ assert.equal(renderFunnel(beforeLogin).match(/1 из 1<\/b><small>100%/g).length,4);
+ assert.match(renderFunnel(beforeLogin),/вход или регистрация<\/span><b>1 из 2<\/b><small>50%/);
+ assert.equal(beforeLogin.steps.find(s=>s.kind==='payrequest').n,1);
+ assert.equal(beforeLogin.found,1);
+ await completion(desktopId,'signin');
+ assert.equal((await look('?step=signin&quality=clean')).transitions.auth,2);
  assert.deepEqual(all.products.map(p=>[p.id,p.name,p.n]),[['cp','Claude Pro',1]]);
  assert.deepEqual(all.groups.source.map(g=>g.name).sort(),['Telegram','Прямой заход']);
  assert.deepEqual(all.groups.country.map(g=>g.name).sort(),['DE','RU']);
@@ -130,7 +177,7 @@ try{
   const part=await look('?'+search);assert.deepEqual([part.found,part.list.length,part.sessions],[count,count,2],search);
  }
  const story=await look('?id='+row.id);
- assert.deepEqual(story.steps.map(s=>s.kind),['open','product','cart','checkout','signup','order','message'],'one purchase is recorded once');
+ assert.deepEqual(story.steps.map(s=>s.kind),['open','product','cart','checkout','auth','signup','order','message'],'one purchase is recorded once');
  assert.equal(story.steps.find(s=>s.kind==='order').detail,placed.orders[0].id);
  assert.equal(story.steps[1].name,'Claude Pro');
  await owner('/api/admin/visits?id='+'0'.repeat(24),404);await owner('/api/admin/visits?id=1',404);
@@ -187,6 +234,9 @@ try{
  assert.equal(new Set([...page1.rows,...page2.rows].map(r=>r.key)).size,9);
  const script=await owner('/admin.js');new Function(script);
  assert.match(script,/Открытия трек-ссылок/);
+ assert.ok(script.includes(visitFunnel.toString()));
+ assert.ok(script.includes('${visitFunnel(t)}'));
+ assert.match(script,/payrequest:'Отправили заявку на оплату в USDT'/);
  // A direct visit first, a search later: the search is what is known about the client. An account without any visit has no source.
  const seeker=browser(agents.mac);await seeker('/');await seeker('/api/visit',200,{kind:'open'});
  await sql("UPDATE murr_visits SET last=last-3600000,started=started-3600000 WHERE os='macOS'");
@@ -210,6 +260,25 @@ try{
  await sql("DELETE FROM murr_users WHERE login LIKE 'told_%'");
  for(const id of (await look()).list.filter(v=>!v.login&&v.os==='Windows'&&v.country==='').map(v=>v.id)){await sql("DELETE FROM murr_visit_events WHERE visit='"+id+"'");await sql("DELETE FROM murr_visits WHERE id='"+id+"'")}
 
+ // Only the first successful support submission adds an event. Neither an
+ // authenticated client event nor a repeated POST can create an extra receipt.
+ const payment={id:'cart',requestId:randomUUID(),amount:20,items:bill.items,email:'private@example.org',telegram:'@personal'};
+ const supportId=(await look()).list.find(v=>v.login==='visitor_two').id;
+ const supportSteps=async()=>(await look('?id='+supportId)).steps.filter(s=>['payform','message','payrequest'].includes(s.kind));
+ await desk('/api/support',403,{crypto:payment});
+ await seeker('/api/visit',200,{kind:'payform'});
+ await seeker('/api/visit',200,{kind:'payrequest'});
+ await seeker('/api/support',400,{crypto:{...payment,email:''}});
+ assert.deepEqual((await supportSteps()).map(s=>s.kind),['payform']);
+ const accepted=await seeker('/api/support',200,{crypto:payment});
+ assert.ok(accepted.paymentRequest&&!accepted.duplicate);
+ assert.equal((await seeker('/api/support',200,{crypto:payment})).duplicate,true);
+ const saved=await supportSteps();
+ assert.deepEqual(saved.map(s=>s.kind),['payform','message','payrequest']);
+ assert.ok(saved.every(s=>s.detail===''));
+ assert.doesNotMatch(JSON.stringify(saved),/private@example|@personal/);
+ assert.equal((await look('?quality=clean')).transitions.payform,2);
+
  // A cancelled order brings no money.
  await owner('/api/admin/balance',200,{login:'visitor_two',amount:20});
  const undone=await seeker('/api/orders',200,{...bill,requestId:randomUUID()});
@@ -221,7 +290,7 @@ try{
 
  // Neither the address, nor the full link, nor what was typed is stored.
  const stored=JSON.stringify([await sql('SELECT * FROM murr_visits'),await sql('SELECT * FROM murr_visit_events')]);
- for(const secret of [phone.address,desk.address,'secret=1','Секретный','long enough','Mozilla'])assert.ok(!stored.includes(secret),secret);
+ for(const secret of [phone.address,desk.address,'secret=1','Секретный','long enough','Mozilla','private@example','@personal','never-retain'])assert.ok(!stored.includes(secret),secret);
 
  // Time counts between close signals only. Half an hour of silence ends the session.
  const at=Date.now();
@@ -261,6 +330,9 @@ try{
  const qa=await openAndroid('US',{source:'x',campaign:'qa_murr_test'});
  await qa('/api/visit',200,{kind:'product',detail:'cm'});
  await qa('/api/visit',200,{kind:'cart',detail:'cm'});
+ await qa('/api/visit',200,{kind:'checkout'});
+ await qa('/api/visit',200,{kind:'payform'});
+ await completion((await look()).list.find(v=>v.campaign==='qa_murr_test').id,'payrequest');
  await openAndroid('BY');
  await openAndroid('US',{referrer:'https://www.google.com/'});
  await openAndroid('US',{source:'x',campaign:'qaxmurr_test'});
@@ -278,6 +350,10 @@ try{
  assert.equal(filtered.list.length,filtered.sessions);
  assert.equal(filtered.line.reduce((n,r)=>n+r.sessions,0),filtered.sessions);
  assert.equal(filtered.steps.find(s=>s.kind==='cart').n,raw.steps.find(s=>s.kind==='cart').n-1);
+ assert.equal(filtered.steps.find(s=>s.kind==='payrequest').n,raw.steps.find(s=>s.kind==='payrequest').n-1);
+ assert.equal(filtered.transitions.payform,raw.transitions.payform-1);
+ assert.equal(filtered.transitions.product,raw.transitions.product-1);
+ assert.equal(filtered.transitions.cart,raw.transitions.cart-1);
  assert.ok(!filtered.products.some(p=>p.id==='cm'));
  assert.equal(filtered.origins.find(o=>o.name==='Telegram').paid,20);
  assert.equal(filtered.origins.find(o=>o.name==='X (Twitter)').sessions,1);

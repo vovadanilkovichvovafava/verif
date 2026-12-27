@@ -8,7 +8,12 @@ import {DatabaseSync} from 'node:sqlite';
 import {tmpdir} from 'node:os';
 import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
-import {paymentIntent,paymentTitle,messageNumber} from '../app/payment-request.mjs';
+import {cryptoIntent,paymentIntent,paymentTitle,messageNumber} from '../app/payment-request.mjs';
+for(const body of ['Хочу оплатить криптой','Готов платить USDT','Пришлите реквизиты TRC-20',
+ 'Хочу пополнить баланс на 20USDT','Оплата в ЮСДТ','Оплачу в ＵＳＤＴ'])assert(cryptoIntent(body),body);
+for(const body of ['Можно ли платить криптой?', 'Что такое USDT?', 'Сколько стоит Claude в USDT?',
+ 'Где кнопка поддержки?', 'Хочу оплатить через СБП', 'Уже оплатил в USDT'])assert(!cryptoIntent(body),body);
+assert.equal(paymentIntent('Хочу пополнить баланс Murr через USDT.\nВозврат × 1'),'balance');
 for(const [body,expected] of [
  ['Здравствуйте! Интересует «Claude · Единоразовая оплата». Подскажите полную сумму и порядок оплаты. Тариф — …, страна выставления счёта — …','claude:once'],
  ['Здравствуйте! Интересует «ChatGPT · Регулярная оплата». Подскажите полную сумму и порядок оплаты. Тариф — …, страна выставления счёта — …','chatgpt:regular'],

@@ -65,15 +65,17 @@ const nodes=new Map();
 function querySelector(key){
  if(key==='.tglink')return null;
  if(!nodes.has(key))nodes.set(key,{value:'',open:false,hidden:false,innerHTML:'',parentElement:{},
-  addEventListener(){},setAttribute(){},contains(){return false},focus(){},animate(){},scrollIntoView(){},
+  reportValidity(){return true},addEventListener(){},setAttribute(){},contains(){return false},focus(){},animate(){},scrollIntoView(){},
   classList:{toggle(){},add(){},remove(){}},showModal(){this.open=true},close(){this.open=false}});
  return nodes.get(key);
 }
-const calls=[];
-async function fakeFetch(path,{method='GET'}={}){
+const calls=[],paymentRequests=[];
+async function fakeFetch(path,{method='GET',body}={}){
  calls.push([path,method]);
  if(path==='/api/me'&&method==='GET')return Response.json(guest);
  if(path==='/api/support?open=1'&&method==='GET')return Response.json({messages:[],unread:0});
+ if(path==='/api/account/register'&&method==='POST'){guest.account={login:'customer'};return Response.json({ok:true})}
+ if(path==='/api/support'&&method==='POST'){paymentRequests.push(JSON.parse(body));return Response.json({paymentRequest:123})}
  if(path==='/api/visit')return Response.json({again:false});
  assert.fail('Unexpected storefront call '+method+' '+path);
 }
@@ -81,11 +83,11 @@ const start=js.indexOf('const initial=loadMe()');
 assert.ok(start>0,'Run the production script up to shop startup');
 const ui=runInNewContext(js.slice(0,start)+`
  const initial=loadMe().then(catalog);
- ({initial,catalog,detail,ad,price,checkout,run,cartState:()=>cart.slice()});
+ ({initial,catalog,detail,ad,price,checkout,run,change:usdtFlow.change,cartState:()=>cart.slice()});
 `,{
  document:{querySelector,querySelectorAll:()=>[],addEventListener(){}},
  sessionStorage:{getItem:()=>JSON.stringify(offers.map(p=>({id:p.id,qty:1}))),setItem(){}},
- navigator:{},window:{addEventListener(){}},location:{hash:''},fetch:fakeFetch,
+ crypto:{randomUUID},navigator:{},window:{addEventListener(){}},location:{hash:''},fetch:fakeFetch,
  matchMedia:()=>({matches:false}),setTimeout(){},clearTimeout(){},setInterval(){},addEventListener(){}
 });
 await ui.initial;
@@ -103,7 +105,7 @@ for(const [query,service] of [
 ]){
  querySelector('#query').value=query;
  ui.catalog();
- const called=[...querySelector('#cards').innerHTML.matchAll(/data-a="quote" data-id="([^"]+)"/g)].map(m=>m[1]);
+ const called=[...querySelector('#cards').innerHTML.matchAll(/data-a="payplan" data-id="([^"]+)"/g)].map(m=>m[1]);
  assert.deepEqual(called,['pay-'+service,'pay-'+service+'-regular'],query);
 }
 querySelector('#query').value='';
@@ -152,8 +154,8 @@ for(const p of plans){
   }else assert.doesNotMatch(markup,/class="[^"]*\breplacement\b/);
  }
  for(const markup of [card,detail,ui.ad(p),ui.ad(p,true)]){
-  assert.ok(markup.includes('data-a="'+(p.inquiry?'quote':'add')+'"'));
-  assert.ok(!markup.includes('data-a="'+(p.inquiry?'add':'quote')+'"'));
+  assert.ok(markup.includes('data-a="'+(p.inquiry?'payplan':'add')+'"'));
+  assert.ok(!markup.includes('data-a="'+(p.inquiry?'add':'payplan')+'"'));
  }
  if(p.inquiry){
   for(const html of [card,detail,ui.price(p)])assert.doesNotMatch(html,/21[.,]75|\$0\b|>null<|>undefined<|NaN/);
@@ -168,7 +170,7 @@ for(const p of plans){
    if(p.regular)assert.match(card,/Первый платёж от \$68\b/);
   }
   if(p.regular)assert.match(detail,/Первый платёж/);
-  assert.match(card,/Уточнить цену/);
+  assert.match(card,/Тариф и оплата/);
   if(p.regular)assert.match(detail,/номер заказа/i);
   assert.doesNotMatch(detail,/парол|логин|коды (входа|подтверждения)/i);
   assert.match(card,/Поддержка даст все инструкции/);
@@ -183,6 +185,13 @@ for(const p of plans){
   await action('add',p.id);
   assert.equal(ui.cartState().length,0,'inquiries cannot enter the cart');
   querySelector('#chatbox').value='';
+  await action('payplan',p.id);
+  assert.match(panel(),/id="payTier"/);
+  assert.match(panel(),/USDT · войти или зарегистрироваться/);
+  assert.match(panel(),/СБП · уточнить в чате/);
+  await action('usdt');
+  assert.match(panel(),/Создать аккаунт и продолжить/);
+  assert.doesNotMatch(panel(),/id="payEmail"/);
   await action('quote',p.id);
   assert.match(panel(),/id="chatbox"/);
   assert.ok(querySelector('#chatbox').value.includes(p.name));
@@ -246,6 +255,49 @@ await action('repeat',order.id);
 assert.equal(ui.cartState().length,1);
 assert.equal(ui.cartState()[0].id,'cp');
 assert.ok(!calls.some(([url,method])=>url==='/api/orders'||url==='/api/support'&&method==='POST'));
+// Exercise the actual storefront handlers, including the round trip through registration.
+guest.account=false;guest.balance=5.5;
+await action('checkout');
+await action('quickpro','pay-claude');
+assert.match(panel(),/52 USDT/);
+await action('payplan','pay-claude-regular');
+assert.match(panel(),/55 USDT/);
+ui.change({id:'payTier',value:'Max'});
+ui.change({id:'payPeriod',value:'renew'});
+assert.match(panel(),/169 USDT/);
+await action('usdt');
+assert.match(panel(),/Создать аккаунт Murr/);
+querySelector('#alogin').value='customer';
+querySelector('#apass').value='example-only';
+await action('signup');
+assert.match(panel(),/Claude Max · продление/);
+assert.match(panel(),/169 USDT/);
+assert.match(panel(),/data-private.*payCountry.*payEmail.*payTelegram/);
+querySelector('#payCountry').value='Польша';
+querySelector('#payEmail').value='client@example.com';
+querySelector('#payTelegram').value='client_test';
+await action('sendusdt');
+assert.equal(paymentRequests.length,1);
+const request=paymentRequests[0].crypto;
+assert.match(request.requestId,/^[a-f0-9-]{36}$/);
+assert.deepEqual(request,{requestId:request.requestId,id:'pay-claude-regular',tier:'Max',renew:true,qty:1,country:'Польша',amount:169,email:'client@example.com',telegram:'@client_test'});
+assert.match(panel(),/Заявка № 123/);
+assert.doesNotMatch(panel(),/client_test|client@example/);
+await action('checkout');
+assert.match(panel(),/СБП через поддержку/);
+await action('sbpquote','cart');
+assert.match(querySelector('#chatbox').value,/16,25 USDT/);
+assert.equal(paymentRequests.length,1);
+await action('checkout');
+await action('usdt','cart');
+assert.doesNotMatch(panel(),/payCountry/);
+assert.match(panel(),/16,25 USDT/);
+await action('sendusdt');
+assert.deepEqual(paymentRequests[1].crypto.items,[{id:'cp',qty:1}]);
+assert.equal(paymentRequests[1].crypto.amount,16.25);
+assert.equal(paymentRequests[1].crypto.id,'cart');
+assert.ok(!calls.some(([url])=>url==='/api/orders'));
+
 // Start the real app without any home-only elements. The price list and articles
 // share the buyer's state and must not send a second page-view event.
 {

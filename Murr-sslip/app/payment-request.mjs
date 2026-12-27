@@ -14,6 +14,9 @@ export function messageNumber(value){
 }
 export function paymentIntent(value){
  if(typeof value!=='string')return '';
+ // Product names in a basket are editable. A name such as "Возврат" must
+ // never turn a private payment conversation back into a general question.
+ if(value.startsWith('Хочу пополнить баланс Murr через USDT.\n'))return 'balance';
  const s=' '+value.normalize('NFKC').toLowerCase().replace(/ё/g,'е').replace(/[^a-zа-я0-9]+/g,' ').trim()+' ';
  const claude=/ (?:claude|кл[оа]у?д[а-я]*) /.test(s);
  const chat=/ (?:chat ?gpt|чат ?(?:гпт|джипити)|гпт|gpt|чатгпт[а-я]+) /.test(s);
@@ -32,4 +35,12 @@ export function paymentIntent(value){
  if(!(topUp||pay||((buy||renew)&&objective)||((once||regular)&&/ оплат[а-я]* /.test(s))||
     (service!=='other'&&/ (?:оплата|оплату|заявка на оплату|что нужно для оформления) /.test(s))))return '';
  return service+':'+(once?'once':regular?'regular':renew?'renew':buy?'new':'pay');
+}
+
+// A guest may ask about supported payment methods, but cannot open a USDT enquiry.
+export function cryptoIntent(value){
+ if(typeof value!=='string')return false;
+ const s=' '+value.normalize('NFKC').toLowerCase().replace(/ё/g,'е').replace(/[^a-zа-я0-9]+/g,' ').trim()+' ';
+ if(!/ (?:[0-9]*u ?s ?d ?t|юсдт|юсдити|тезер[а-я]*|tether|крипт[а-я]*|trc ?20|erc ?20) /.test(s))return false;
+ return !!paymentIntent(value)||/ (?:заявк[ауи]|реквизиты|кошелек|оплат[ау]|оплачу|перевести|хочу купить|готов платить|хочу заплатить|хочу через) /.test(s);
 }

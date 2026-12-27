@@ -1,7 +1,8 @@
 // Customer accounts, the support chat and currency rates for the public storefront.
 // Everything here answers JSON under /api/account, /api/support, /api/messages, /api/reach and the owner-only /api/admin/{support,fx,users}.
 import {HEARD} from './visits.mjs';
-import {messageNumber,paymentIntent} from './payment-request.mjs';
+import {messageNumber,paymentIntent,cryptoIntent} from './payment-request.mjs';
+import {cryptoSupport} from './crypto-request.mjs';
 import {randomBytes,timingSafeEqual,scrypt,createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 
@@ -41,6 +42,7 @@ const text=(value,limit,multiline=false)=>{
 export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifier=null,reach=null}){
   const q=(sql,...args)=>args.length?DB.prepare(sql).bind(...args):DB.prepare(sql);
   const run=(...statements)=>DB.batch(statements);
+  const crypto=cryptoSupport({DB,q,run,notifier});
   const cookieName=(secure?'__Host-':'')+'murr-user';
   const cookie=(value,ttl)=>cookieName+'='+value+'; Path=/; HttpOnly; SameSite=Lax; Max-Age='+ttl+(secure?'; Secure':'');
   const readCookie=req=>(req.headers.cookie||'').split(';').map(part=>part.trim()).find(part=>part.startsWith(cookieName+'='))?.slice(cookieName.length+1)||'';
@@ -237,12 +239,18 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
   const thread=async(id,read,team=false)=>{
     const statements=[];
     if(read)statements.push(q('UPDATE murr_messages SET seen=1 WHERE thread=? AND author=? AND seen=0',id,read));
-    statements.push(q('SELECT seq,author,label,body,created,seen,rating FROM murr_messages WHERE thread=? ORDER BY seq DESC LIMIT 200',id));
+    // Only the private conversation joins payment contacts. No contact data
+    // enters the team bot, chat previews, generic message storage or assistant.
+    statements.push(q('SELECT m.seq,m.author,m.label,m.body,m.created,m.seen,m.rating,c.email,c.telegram,c.country '+
+      'FROM murr_messages m LEFT JOIN murr_crypto_requests c ON c.message_seq=m.seq AND c.thread=m.thread '+
+      'WHERE m.thread=? ORDER BY m.seq DESC LIMIT 200',id));
     const rows=(await run(...statements)).at(-1).results.reverse();
     // bot marks a reply written by the automatic assistant rather than by a person from the shop.
     // The rating is the team's own mark. Buyers never receive it.
     return rows.map(row=>({id:Number(row.seq),author:row.author,bot:row.author==='staff'&&row.label.startsWith('bot'),
-      corrected:row.author==='staff'&&row.label==='bot-fixed',body:row.body,created:row.created,
+      corrected:row.author==='staff'&&row.label==='bot-fixed',created:row.created,
+      body:row.email?'Заявка на оплату №'+row.seq+'\n'+row.body+(row.country?'\nСтрана счёта — '+row.country:'')+
+        '\nПочта — '+row.email+'\nTelegram — '+row.telegram:row.body,
       seen:Number(row.seen)===1,...(team?{rating:Number(row.rating)}:{})}));
   };
 
@@ -296,9 +304,13 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
     const id=ctx.uid;
     // The assistant answers buyers. The owner testing the chat from the storefront gets no automatic reply.
     let helper=!!assistant&&assistant.active()&&!ctx.owner;
+    let receipt;
     if(!ctx.read){
+      const structured=Object.hasOwn(body,'crypto');
       const message=text(body.body,1000,true);
-      if(!message)return fail(400,'Напишите сообщение до 1000 знаков.');
+      if((structured||cryptoIntent(message))&&(!ctx.user||ctx.owner))return fail(403,'Для оплаты в USDT войдите в аккаунт покупателя или зарегистрируйтесь.');
+      if(structured&&Object.keys(body).length!==1)return fail(400,'Проверьте форму заявки.');
+      if(!structured&&!message)return fail(400,'Напишите сообщение до 1000 знаков.');
       const [size]=await run(q("SELECT COUNT(*) AS n,SUM(CASE WHEN author='user' AND created>? THEN 1 ELSE 0 END) AS recent FROM murr_messages WHERE thread=?",
         new Date(Date.now()-DAY).toISOString(),id));
       if(Number(size.results[0].recent||0)>=200)return fail(429,'Слишком много сообщений за сутки. Напишите нам позже.');
@@ -311,7 +323,11 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
         hit('thread:'+ctx.ip,DAY);
       }
       const label=ctx.owner?'Администратор':ctx.user?ctx.user.login:'Гость '+id.slice(-6);
-      if(ctx.owner){
+      if(structured){
+        receipt=await crypto.request(ctx,body.crypto);
+        if(receipt.error)return fail(receipt.status,receipt.error);
+        helper=false;
+      }else if(ctx.owner){
         await run(q("INSERT INTO murr_messages (thread,author,label,body,created) VALUES (?,'user',?,?,?)",id,label,message,new Date().toISOString()));
         if(!paymentIntent(message))notifier?.asked(label,message);
       }else if(await saveBuyerMessage(id,label,message))helper=false;
@@ -324,7 +340,7 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
       const [fresh]=await run(q("SELECT COUNT(*) AS n FROM murr_messages WHERE thread=? AND author='staff' AND seen=0",'direct-'+ctx.user.id));
       inbox=Number(fresh.results[0].n);
     }
-    return ok({messages,unread:waiting(messages),inbox,assistant:helper});
+    return ok({messages,unread:waiting(messages),inbox,assistant:helper,...receipt});
   }
 
   async function desk(ctx,body){
@@ -412,6 +428,7 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
     return refreshing;
   }
   async function start(){
+    await crypto.start();
     const [saved]=await run(q('SELECT key,value FROM murr_settings'));
     for(const row of saved.results){
       try{

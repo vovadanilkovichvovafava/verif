@@ -605,10 +605,15 @@ async function handle(req,res){
   const out=await shop.handle({req,url,path,method,read,body,owner:auth,user,uid,guest,ip:clientOf(req)});
   const all=[...cookies,...out.cookies];
   const act={'/api/account/register':'signup','/api/account/login':'signin','/api/support':'message','/api/messages':'message'}[path];
-  if(act&&!read&&!auth&&out.status===200){
+  if(act&&!read&&!auth&&out.status===200&&!out.body.duplicate){
    const marked=visits.mark(seat,act,{user:user?.id||'',login:out.body.login||''});
    // The first order may follow at once, and its announcement names the client's source.
    if(act==='signup')await marked;
+   // Only a new, saved request in the buyer's support thread counts. Never record the receipt or contacts.
+   if(path==='/api/support'&&user?.id&&out.body.paymentRequest){
+    await marked;
+    await visits.mark(seat,'payrequest',{user:user.id});
+   }
   }
   return send(res,out.status,JSON.stringify(out.body),json,all.length?{'Set-Cookie':all}:{});
  }

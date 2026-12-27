@@ -107,7 +107,7 @@ try{
    }
    assert.doesNotMatch(html,/Бесплатная замена при блокировке|При регулярной оплате через Murr заменим/);
    assert.doesNotMatch(html,/По запросу/);
-   assert.equal(html.match(/Уточнить цену/g)?.length,5);
+   assert.equal(html.match(/Тариф и оплата/g)?.length,5);
    assert.doesNotMatch(html,/NaN|undefined|>0 \$|>null|по запросу<\/strong> в месяц/);
    assert.ok(html.includes('Claude &lt;Pro&gt; &amp; &quot;Max&quot;'));
    assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
@@ -183,7 +183,7 @@ try{
  assert.equal(updated.find(p=>p.id==='pay-claude').brand,'pay-claude');
  const revised=await storePage('/prices',base,db);
  assert.ok(revised.includes('27,49 $')&&!revised.includes('39,5 $'));
- assert.match(revised,/Уточнить цену/);
+ assert.match(revised,/Тариф и оплата/);
  assert.doesNotMatch(revised,/href="\/#plan\/(?:chatgpt|pay-chatgpt|stopped)"/);
  assert.equal(revised.match(/class="replacement"/g)?.length,2);
  assert.equal(revised.match(/class="replacement no-replacement"/g)?.length,1);
