@@ -1,6 +1,6 @@
 {
   "name": "murr",
-  "version": "1.13.2",
+  "version": "1.13.3",
   "private": true,
   "description": "Murr: закрытая витрина и админка",
   "engines": {

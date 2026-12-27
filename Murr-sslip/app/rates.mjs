@@ -15,9 +15,17 @@ const priceTiers=(rows,transaction)=>rows.map(([name,monthly,id,previous,seats=1
 });
 const accounts=priceTiers(claude,.50);
 const chat=priceTiers(gpt,1.71);
+// Payments on a customer's existing account are quoted separately from
+// ready-made accounts. Keep the catalogue migration and all other plans intact.
+const individualPayments={
+ cp:{single:52,first:55,renewal:35},
+ cm:{single:179,first:189,renewal:169},
+ cu:{single:339,first:355,renewal:335}
+};
+const claudePayments=accounts.map(t=>({...t,...individualPayments[t.id]}));
 // Only customer-facing dollar amounts leave the server.
 export function publishedTiers(p){
- return (p.service==='Claude'?accounts:chat).map(t=>({
+ return (p.service==='Claude'?claudePayments:chat).map(t=>({
   name:t.name+(t.seats>1?' · за место, от 2':''),
   amount:p.regular?t.renewal:p.service?t.single:t.first,
   ...(p.regular?{first:t.first}:{})

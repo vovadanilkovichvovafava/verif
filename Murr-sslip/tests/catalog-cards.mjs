@@ -24,9 +24,18 @@ const monthly=(rows,choice,convert)=>paymentCompare(rows,n=>'$'+n,String,choice,
 assert.equal(monthly([],'Claude Pro'),'');
 assert.equal(monthly(offers.map(p=>p.regular?{...p,available:false}:p),''),'');
 assert.match(monthly(offers,'ChatGPT Pro 500'),/разовые платежи дешевле на \$21\..*\$3072.*\$3093/);
-assert.match(monthly(offers,'Claude Max'),/итог одинаковый/);
+const claudeFees=offers.find(p=>p.id==='pay-claude').tiers;
+const claudeRegular=offers.find(p=>p.id==='pay-claude-regular').tiers;
+assert.deepEqual(claudeFees.map(t=>[t.name.split(' · ')[0],t.amount]),[
+ ['Pro',52],['Max',179],['Ultra',339],['Team Standard',59],['Team Premium',257]
+]);
+assert.deepEqual(claudeRegular.map(t=>[t.name.split(' · ')[0],t.first,t.amount]),[
+ ['Pro',55,35],['Max',189,169],['Ultra',355,335],['Team Standard',64,52],['Team Premium',268,256]
+]);
+assert.match(monthly(offers,'Claude Max'),/экономия \$10\..*\$537.*\$527/);
+assert.match(monthly(offers,'Claude Ultra'),/разовые платежи дешевле на \$8\..*\$1017.*\$1025/);
 assert.match(monthly(offers,'Claude Team Standard'),/Минимум 2 места/);
-assert.match(monthly(offers,'Claude Pro',n=>Math.round(n*1.042)),/экономия \$38\..*\$195.*\$157/);
+assert.match(monthly(offers,'Claude Pro',n=>Math.round(n*1.042)),/экономия \$33\..*\$162.*\$129/);
 const plus={
  chatgpt:{name:'Plus',amount:68},
  'pay-chatgpt':{name:'Plus',amount:63},
@@ -183,7 +192,7 @@ for(const p of plans){
 }
 await action('compare');
 assert.match(panel(),/Как выгоднее платить/);
-assert.match(panel(),/за три месяца экономия \$36/i);
+assert.match(panel(),/за три месяца экономия \$31/i);
 assert.match(panel(),/Одного платежа недостаточно/);
 await action('howcompare','pay-chatgpt-regular');
 assert.match(panel(),/value="ChatGPT Plus" selected/);
