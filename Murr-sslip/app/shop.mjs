@@ -18,7 +18,8 @@ const unpack=stored=>{
   return {cost,hex:parts[4],current:cost.N===KDF.N&&cost.r===KDF.r&&cost.p===KDF.p};
 };
 const sha=text=>createHash('sha256').update(text).digest('hex');
-const CIS=new Set('RU BY KZ KG AM AZ MD TJ UZ TM'.split(' '));
+// Belarus is left out on purpose: its visitors see dollars, like the rest of the world.
+const CIS=new Set('RU KZ KG AM AZ MD TJ UZ TM'.split(' '));
 const EUROPE=new Set(('AT BE BG HR CY CZ DK EE FI FR DE GR HU IE IT LV LT LU MT NL PL PT RO SK SI ES SE '+
   'IS NO LI CH GB AD MC SM VA AL BA ME MK RS XK UA').split(' '));
 const RESERVED=new Set(['admin','administrator','murr','support','root','owner','guest']);

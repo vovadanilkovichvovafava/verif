@@ -59,6 +59,7 @@ try{
  // Region decides the currency a buyer sees. Prices stay in USDT underneath.
  const first=await ru('/api/me');
  assert.equal(first.fx.currency,'RUB');assert.deepEqual(first.fx.rates,{USD:1,EUR:0.9,RUB:90.5});assert.equal(first.account,null);
+ for(const [country,currency] of [['BY','USD'],['by','USD'],['KZ','RUB'],['PL','EUR']])assert.equal((await browser(country)('/api/me')).fx.currency,currency,country);
  assert.equal(first.balance,0);assert.deepEqual(first.ledger,[]);
  assert.equal((await de('/api/me')).fx.currency,'EUR');
  assert.equal((await us('/api/me')).fx.currency,'USD');
