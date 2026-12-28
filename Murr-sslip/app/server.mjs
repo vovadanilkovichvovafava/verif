@@ -593,7 +593,7 @@ async function handle(req,res){
   const out=await visits.view(url.searchParams);return send(res,out.status,JSON.stringify(out.body),json);
  }
  const filing=auth&&path==='/api/admin/file';
- const body=read?undefined:await getBytes(req,filing?fileLimit:auth&&path==='/api/admin/image'?pictureLimit:16384,filing?120000:15000);
+ const body=read?undefined:await getBytes(req,filing?fileLimit:auth&&path==='/api/admin/image'?pictureLimit:auth&&path==='/api/admin/product'?32768:16384,filing?120000:15000);
  if(catalog.owns(path)){
   const productChange=auth&&method==='POST'&&path==='/api/admin/product';
   if(productChange)await ensureGuideLinks(DB);

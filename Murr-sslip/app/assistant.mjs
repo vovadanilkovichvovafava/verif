@@ -89,7 +89,7 @@ export function createAssistant({DB,key='',model,base,dailyLimit=1000,threadLimi
   function brief({prices,account,orders,balance}){
     const catalog=clip(combineOffers(prices.map(productOf)).filter(plan=>plan.available).map(plan=>(plan.inquiry||plan.tiers?.length)?inquiryPrices(plan):
       '- '+plan.name+': '+number(plan.price)+' USDT'+(plan.max>1?(plan.period==='once'?' за штуку':' за одно место в месяц')+', от '+plan.min+' до '+plan.max:
-        plan.period==='once'?' разово':' в месяц')+(plan.auto?', файлы сразу после оплаты':'')+'. '+[plan.note,clip(plan.body.replace(/\s+/g,' '),400),plan.features.join('; ')].filter(Boolean).join('. ')+'.'
+        plan.period==='once'?' разово':' в месяц')+(plan.auto?', файлы сразу после оплаты':'')+'. '+[plan.note,clip(plan.body.replace(/\s+/g,' '),400),clip(plan.features.join('; '),1500)].filter(Boolean).join('. ')+'.'
     ).join('\n'),16000);
     const mine=orders.map(row=>{
       let items=[];try{items=JSON.parse(row.items)}catch{}

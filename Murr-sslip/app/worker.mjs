@@ -1709,7 +1709,7 @@ function editProduct(id,offer){
  <div class="field"><span>Картинка</span><div class="shot" id="pshot">\${shot()}</div><div class="cat-actions">\${button('picpick','Загрузить картинку','btn outline')}\${button('picdrop','Убрать','btn outline','id="picdrop" '+(p.image?'':'hidden'))}</div><input type="file" id="pfile" accept="image/png,image/jpeg,image/webp" hidden><small>PNG, JPG или WebP. Лучше горизонтальная, 16 на 9: на карточке края обрезаются.</small></div>
  \${entry('Короткое описание','pnote',p.note,160,'Одна строка под названием на карточке.')}
  \${area('Полное описание','pbody',p.body,3000,6,'Видно, когда покупатель открывает товар.')}
- \${area('Что входит','pfeatures',p.features.join('\\n'),1600,4,'Каждый пункт с новой строки, до 12 пунктов.')}
+ \${area('Что входит','pfeatures',p.features.join('\\n'),3700,4,'Каждый пункт с новой строки, до 12 пунктов по 300 знаков.')}
  <div class="pair-fields">\${entry('Цена, USDT','pprice',p.price?p.price.toFixed(2).replace('.',','):'',9,'','inputmode="decimal" placeholder="20"')}<label class="field perunit"><span>Оплата</span>\${pick('pperiod','Оплата',[['month','За месяц'],['once','Разовая']],p.period)}</label></div>
  <div class="pair-fields perunit">\${entry('Минимум в заказе','pmin',p.min,4,'','inputmode="numeric"')}\${entry('Максимум в заказе','pmax',p.max,4,'','inputmode="numeric"')}</div>
  <div class="handover"><label class="switch"><input type="checkbox" id="pauto" \${p.auto?'checked':''}><span>Выдавать автоматически после оплаты</span></label><p class="hint">Для гайдов, PDF и других файлов. Покупатель получит их в кабинете сразу, заказ закроется без вашего участия. Такой товар продаётся разово, по одной штуке.</p>
@@ -1768,7 +1768,7 @@ async function saveProduct(){
  if($('[data-op=filepick]').disabled)throw Error('Дождитесь, пока загрузятся файлы.');
  if(auto&&!draft.files.length&&!$('#pgift').value.trim())wrong('#pgift','Добавьте файл или текст, который получит покупатель.');
  const features=$('#pfeatures').value.split('\\n').map(x=>x.trim()).filter(Boolean);
- if(features.length>12||features.some(x=>x.length>120))wrong('#pfeatures','«Что входит»: до 12 пунктов, каждый до 120 знаков.');
+ if(features.length>12||features.some(x=>x.length>300))wrong('#pfeatures','«Что входит»: до 12 пунктов, каждый до 300 знаков.');
  await ask('admin/product',{...(draft.id?{id:draft.id}:{}),...(draft.offer?{offer:draft.offer}:{}),name:$('#pname').value,note:$('#pnote').value,body:$('#pbody').value,features,price,available:$('#pavailable').checked,section:$('#psection').value,period:auto?'once':$('#pperiod').value,min,max,image:draft.image,auto,gift:$('#pgift').value,files:draft.files.map(f=>f.id)});
  await settled(draft.id?'Товар сохранён':'Товар добавлен')
 }

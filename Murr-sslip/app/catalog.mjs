@@ -116,8 +116,8 @@ export function createCatalog({DB}){
     if(note===null)return fail(400,'Короткое описание: до 160 знаков, без переносов строк.');
     if(long===null)return fail(400,'Полное описание: до 3000 знаков.');
     if(!Array.isArray(body.features)||body.features.length>12)return fail(400,'Список «Что входит»: до 12 строк.');
-    const features=body.features.map(item=>text(item,120));
-    if(features.some(item=>!item))return fail(400,'Строка в списке «Что входит»: от 1 до 120 знаков.');
+    const features=body.features.map(item=>text(item,300));
+    if(features.some(item=>!item))return fail(400,'Строка в списке «Что входит»: от 1 до 300 знаков.');
     const cents=typeof body.price==='number'?Math.round(body.price*100):NaN;
     if(!whole(cents,1,9999999)||Math.abs(body.price*100-cents)>1e-6)return fail(400,'Цена: от 0,01 до 99 999,99 USDT, с точностью до цента.');
     if(typeof body.available!=='boolean'||!['month','once'].includes(body.period))return fail(400,'Проверьте период оплаты и видимость товара.');

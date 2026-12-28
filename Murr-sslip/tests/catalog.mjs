@@ -63,9 +63,9 @@ try{
  assert.equal(served.headers.get('cache-control'),'public, max-age=31536000, immutable');assert.equal(served.headers.get('set-cookie'),null);
  await buyer('/img/'+'0'.repeat(32)+'.png',404);await buyer('/img/../owner.json',404);
 
- const fresh={name:'Ключ <b>Steam</b>',note:'Подарочный код',body:'Первая строка\nВторая "строка"',features:['Приходит в кабинет','Любой регион'],
+ const fresh={name:'Ключ <b>Steam</b>',note:'Подарочный код',body:'Первая строка\nВторая "строка"'+'я'.repeat(2900),features:['Приходит в кабинет','Любой регион',...Array(10).fill('я'.repeat(300))],
   price:15.5,available:true,section:games,period:'once',min:1,max:5,image};
- for(const bad of [{name:''},{price:0},{price:1.005},{price:'15'},{features:Array(13).fill('x')},{features:['']},{period:'year'},{min:3,max:2},{max:1001},{section:'nope'},{image:'/img/'+'0'.repeat(32)+'.png'},{note:'две\nстроки'},{body:'я'.repeat(3001)}])
+ for(const bad of [{name:''},{price:0},{price:1.005},{price:'15'},{features:Array(13).fill('x')},{features:['']},{features:['я'.repeat(301)]},{price:0,gift:'я'.repeat(2000)},{period:'year'},{min:3,max:2},{max:1001},{section:'nope'},{image:'/img/'+'0'.repeat(32)+'.png'},{note:'две\nстроки'},{body:'я'.repeat(3001)}])
   await owner('/api/admin/product',400,{...fresh,...bad});
  const id=(await owner('/api/admin/product',200,fresh)).id;
  assert.match(id,/^p[a-f0-9]{16}$/);
