@@ -17,6 +17,7 @@ import {googleFlow} from './seo-auth.mjs';
 import {livePage,liveScript,returnScript} from './seo-live.mjs';
 import {positionsPage,positionsScript} from './seo-positions.mjs';
 import {createCatalog,fileLimit,pictureLimit} from './catalog.mjs';
+import {vibePage,vibeScript} from './vibe-page.mjs';
 import {createShop} from './shop.mjs';
 import {messageNumber} from './payment-request.mjs';
 import {createAssistant} from './assistant.mjs';
@@ -315,6 +316,13 @@ async function handle(req,res){
  if(open&&read&&path.endsWith('.txt')){
   const key=publisher.keyFor(path);
   if(key)return send(res,200,method==='HEAD'?'':key,'text/plain; charset=utf-8',{'X-Robots-Tag':'noindex'});
+ }
+ if(open&&read&&['/vibe','/vibe.js','/vibe-cover.png'].includes(path)){
+   res.setHeader('X-Robots-Tag','noindex, nofollow');
+   res.setHeader('Referrer-Policy','no-referrer');
+   if(path==='/vibe-cover.png')return send(res,200,method==='HEAD'?'':readFileSync(new URL('./vibe-cover.png',import.meta.url)),'image/png',{'Cache-Control':'public, max-age=3600'});
+   if(path==='/vibe.js')return send(res,200,method==='HEAD'?'':vibeScript,'text/javascript; charset=utf-8');
+   return send(res,200,method==='HEAD'?'':vibePage(),'text/html; charset=utf-8');
  }
  if(read&&path==='/robots.txt'){
    const rules=open?'Sitemap: '+origin.origin+'/sitemap.xml\n':'User-agent: *\nDisallow: /\n';
