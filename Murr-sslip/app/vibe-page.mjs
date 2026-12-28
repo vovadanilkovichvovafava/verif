@@ -1,4 +1,4 @@
-// Public parody. The form never sends a nickname or project to the server.
+// The form and printable ticket are local. Only the number is linked to a buyer.
 const articles=[
  ['404','Выложил в прод, потому что у меня работает.','Свидетель по делу — мой ноутбук.'],
  ['001','Мой язык программирования — русский.','Стаж определяется по длине переписки.'],
@@ -69,6 +69,7 @@ function vibeClient(settings,makeTicket,clean){
  const {demo,articles}=settings;
  const $=id=>document.getElementById(id);
  const storage='murr-ticket-v2';
+ const query=new URLSearchParams(location.search);
  const shareUrl='https://murr.ac/vibe?utm_source=share&utm_medium=referral&utm_campaign=vibe2027';
  const choices=Array.from(document.querySelectorAll('input[name="line"]'));
  const selected=()=>Math.max(0,choices.findIndex(button=>button.checked));
@@ -81,10 +82,11 @@ function vibeClient(settings,makeTicket,clean){
  if(Number.isInteger(saved.line)&&choices[saved.line])choices[saved.line].checked=true;
  let number=/^\d{6}$/.test(saved.number)?saved.number:'010127';
  let issued=!!(saved.issued&&$('name').value&&$('project').value);
- let svg='';
- function remember(){
+ const returning=!!(issued&&saved.attach&&query.get('return')==='account');
+ let svg='',seq=0;
+ function remember(attach=false){
   if(demo)return;
-  try{sessionStorage.setItem(storage,JSON.stringify({issued,number,name:clean($('name').value,true),project:clean($('project').value),line:selected()}))}catch{}
+  try{sessionStorage.setItem(storage,JSON.stringify({attach,issued,number,name:clean($('name').value,true),project:clean($('project').value),line:selected()}))}catch{}
  }
  function draw(){
   const line=selected();
@@ -94,6 +96,7 @@ function vibeClient(settings,makeTicket,clean){
   $('comment').textContent=articles[line][2];
  }
  function paint(){
+  seq++;
   $('entry').hidden=issued;
   $('result').hidden=!issued;
   $('tools').hidden=!issued;
@@ -101,7 +104,42 @@ function vibeClient(settings,makeTicket,clean){
   $('caseTitle').textContent=issued?'Талон выдан':'Госрасстрел для вайбкодеров';
   $('lead').textContent=issued?'ВК-'+number+' · '+articles[selected()][2]:'Достаточно самого факта вайбкодинга. Если код работает, это отягчающее обстоятельство.';
   $('notice').textContent='';$('copy').hidden=true;
+  $('signin').hidden=true;$('retry').hidden=true;
+  $('caseText').textContent='При себе иметь ноутбук. Объяснительную можно написать с помощью Claude.';
   draw();
+ }
+ // The ticket already exists when we check the account. A stale response
+ // from a previous form must never repaint or submit a different number.
+ async function attach(want){
+  if(demo||!issued)return;
+  const current=++seq,folio=number;
+  $('retry').hidden=true;
+  const request=async post=>{
+   const response=await fetch('/api/vibe',{cache:'no-store',credentials:'same-origin',...(post?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({number:folio}),keepalive:true}:{})});
+   if(!response.ok)throw Error();
+   const item=await response.json();
+   if(typeof item.registered!=='boolean'||typeof item.number!=='string')throw Error();
+   return item;
+  };
+  try{
+   let info=await request(false);
+   if(current!==seq)return;
+   if(info.registered&&info.number!==folio&&want)info=await request(true);
+   if(current!==seq)return;
+   if(info.registered&&info.number===folio){
+    $('caseText').textContent='Талон ВК-'+folio+' прикреплён к профилю Murr. Картинку сохрани на устройство.';
+   }else if(info.registered){
+    $('caseText').textContent='Этот номер можно прикрепить к профилю Murr.';
+    $('retry').hidden=false;
+   }else{
+    $('caseText').textContent='Талон уже твой. Войди, если хочешь сохранить его номер в профиле Murr.';
+    $('signin').hidden=false;
+   }
+  }catch{
+   if(current!==seq)return;
+   $('caseText').textContent='Талон готов. Не удалось проверить привязку к профилю. Картинку можно скачать прямо сейчас.';
+   $('retry').hidden=false;
+  }
  }
  $('entry').addEventListener('input',()=>{
   $('name').setCustomValidity('');$('project').setCustomValidity('');draw();
@@ -124,10 +162,15 @@ function vibeClient(settings,makeTicket,clean){
    remember();paint();
    $('folio').focus({preventScroll:true});
    $('folio').scrollIntoView({block:'nearest'});
+   void attach(true);
  };
  $('edit').onclick=()=>{
    issued=false;number='010127';remember();paint();$('name').focus();
  };
+ if(!demo){
+  $('retry').onclick=()=>attach(true);
+  for(const a of document.querySelectorAll('#signin a'))a.addEventListener('click',()=>remember(true));
+ }
   function download(blob,extension,file){
     const href=URL.createObjectURL(blob);
     const link=document.createElement('a');
@@ -178,6 +221,11 @@ function vibeClient(settings,makeTicket,clean){
 
  if(selected()>2)$('extra').open=true;
  paint();
+ if(issued)void attach(returning);
+ if(returning){
+  remember(false);
+  history.replaceState(null,'',location.pathname);
+ }
 }
 function script(demo){
  return '('+vibeClient.toString()+')('+JSON.stringify({demo,articles})+', '+certificate.toString()+', '+normalize.toString()+');';
@@ -385,13 +433,17 @@ ${articles.map(([law,text],i)=>(i===3?'<button type="button" class="textbtn" id=
 <p id="comment" aria-live="polite"></p>
 </fieldset>
 <button class="btn full" type="submit" id="issue">Получить талон →</button>
-<p class="inset">Талон выдаётся сразу, без регистрации. Ник и проект остаются в этой вкладке и на талоне.</p>
+<p class="inset">Талон выдаётся сразу, без регистрации. Ник и проект остаются в этой вкладке и на талоне.${demo?'':' Если ты уже вошёл в Murr, в профиле сохранится номер последнего талона.'}</p>
 </form>
 <div class="box" id="result" hidden>
 <h2>Дело принято</h2>
-<p id="caseText">При себе иметь ноутбук. Объяснительную можно написать с помощью Claude.</p>
-${demo?'':'<div class="actions"><a class="btn" href="/#catalog">Встать на путь исправления →</a></div>'}
+<p id="caseText"></p>
+<div class="actions" id="signin" hidden>
+${demo?'':'<a class="btn" href="/#vibe-register">Регистрация</a><a class="btn alt" href="/#vibe-login">Войти</a>'}
+</div>
+<button type="button" id="retry" class="btn alt full" hidden>Прикрепить номер талона</button>
 <button type="button" class="edit" id="edit">Оформить ещё один талон</button>
+${demo?'':'<div class="actions"><a class="btn alt" href="/#catalog">Встать на путь исправления →</a></div>'}
 </div>
 <div class="board"><span>Госпошлина<strong>0 ₽</strong></span><span>Срок выдачи<strong>Сразу</strong></span><span>Оригиналы документов<strong>В голове у Claude</strong></span></div>
 </section>

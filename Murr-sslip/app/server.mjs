@@ -17,6 +17,7 @@ import {googleFlow} from './seo-auth.mjs';
 import {livePage,liveScript,returnScript} from './seo-live.mjs';
 import {positionsPage,positionsScript} from './seo-positions.mjs';
 import {createCatalog,fileLimit,pictureLimit} from './catalog.mjs';
+import {ticketRegistry} from './vibe-tickets.mjs';
 import {vibePage,vibeScript} from './vibe-page.mjs';
 import {createShop} from './shop.mjs';
 import {messageNumber} from './payment-request.mjs';
@@ -137,6 +138,7 @@ const sessionKey=req=>sha(readCookie(req,cookieName));
 // MURR_STOREFRONT=public opens the shop to visitors. Each browser gets its own guest cabinet, the admin stays behind the password.
 const open=process.env.MURR_STOREFRONT==='public';
 env.publicStore=open;
+const handleTicket=open?await ticketRegistry(DB):null;
 if(production&&open)await publishAccountRates(DB);
 const metrika=createPublicMetrics(open&&production?(process.env.MURR_METRIKA_ID??'115854008'):'');
 const favicon=readFileSync(new URL('./favicon.ico',import.meta.url));
@@ -602,6 +604,10 @@ async function handle(req,res){
  }
  const filing=auth&&path==='/api/admin/file';
  const body=read?undefined:await getBytes(req,filing?fileLimit:auth&&path==='/api/admin/image'?pictureLimit:auth&&path==='/api/admin/product'?32768:16384,filing?120000:15000);
+ if(path==='/api/vibe'&&handleTicket){
+   const out=await handleTicket({user,method,body,type:req.headers['content-type']});
+   return send(res,out.status,JSON.stringify(out.body),json);
+ }
  if(catalog.owns(path)){
   const productChange=auth&&method==='POST'&&path==='/api/admin/product';
   if(productChange)await ensureGuideLinks(DB);
