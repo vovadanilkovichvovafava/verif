@@ -17,6 +17,7 @@ import {googleFlow} from './seo-auth.mjs';
 import {livePage,liveScript,returnScript} from './seo-live.mjs';
 import {positionsPage,positionsScript} from './seo-positions.mjs';
 import {createCatalog,fileLimit,pictureLimit} from './catalog.mjs';
+import {createReceipts,receiptLimit} from './receipts.mjs';
 import {ticketRegistry} from './vibe-tickets.mjs';
 import {vibePage,vibeScript} from './vibe-page.mjs';
 import {createShop} from './shop.mjs';
@@ -98,7 +99,7 @@ if(databaseUrl){
   const {DatabaseSync}=await import('node:sqlite');
   const db=new DatabaseSync(join(data,'murr.sqlite'));
   db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;');
-  const migrations=['0000_cabinet.sql','0001_management.sql','0002_shop.sql','0003_feedback.sql','0004_balance.sql','0005_catalog.sql','0006_delivery.sql','0007_visits.sql','0008_wording.sql','0009_sources.sql','0010_heard.sql','0011_seo.sql','0012_search.sql','0013_seo_tools.sql','0014_replays.sql'];
+  const migrations=['0000_cabinet.sql','0001_management.sql','0002_shop.sql','0003_feedback.sql','0004_balance.sql','0005_catalog.sql','0006_delivery.sql','0007_visits.sql','0008_wording.sql','0009_sources.sql','0010_heard.sql','0011_seo.sql','0012_search.sql','0013_seo_tools.sql','0014_replays.sql','0015_receipts.sql'];
   const version=db.prepare('PRAGMA user_version').get().user_version;
   if(version>migrations.length)throw Error('Schema is newer than this version');
   const transaction=fn=>{db.exec('BEGIN IMMEDIATE');try{const result=fn();db.exec('COMMIT');return result}catch(err){db.exec('ROLLBACK');throw err}};
@@ -163,6 +164,7 @@ const assistant=open?createAssistant({DB,key:helperKey,notifier,
  dailyLimit:Number(process.env.SUPPORT_AI_DAILY_LIMIT)||1000,log:line=>console.log('[assistant] '+line)}):null;
 // Notifications to buyers: the browser's push service and the bot's private chats.
 const reachActions={};
+const receipts=open?createReceipts({DB,notifier}):null;
 const reach=open?createReach({DB,site:origin.origin,local,notifier,actions:reachActions,log:line=>console.log('[reach] '+line)}):null;
 const shop=open?createShop({DB,secure:!local,fixed:process.env.MURR_FX_FIXED||'',log:line=>console.log('[security] '+line),assistant,notifier,reach}):null;
 // How the storefront is used. The owner's own visits are not counted.
@@ -275,7 +277,7 @@ async function turn(){
 }
 const done=()=>{const next=waiting.shift();if(next)next();else signing--};
 const strangers=new Set();
-// A body has fifteen seconds to arrive. Only the owner's file upload gets longer.
+// A body has fifteen seconds to arrive. Only file uploads get longer.
 async function getBytes(req,limit,wait=15000){
  const chunks=[];let size=0;
  const timer=setTimeout(()=>req.destroy(),wait);
@@ -284,6 +286,9 @@ async function getBytes(req,limit,wait=15000){
   return Buffer.concat(chunks)
  }finally{clearTimeout(timer)}
 }
+// A stored file is always saved, never opened as a page of this site.
+const attach=(res,{name,bytes})=>send(res,200,bytes,name.toLowerCase().endsWith('.pdf')?'application/pdf':'application/octet-stream',
+ {'Content-Length':bytes.length,'Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(name).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase())});
 async function handle(req,res){
  res.setHeader('Cache-Control','private, no-store');
  res.setHeader('Referrer-Policy','same-origin');
@@ -462,8 +467,31 @@ async function handle(req,res){
   if(!auth&&!spend('file:'+uid,60))return limited();
   const found=await catalog.download(path.slice(10),uid,auth);
   if(!found)return send(res,404,'Файл не найден. Войдите в аккаунт, с которого он куплен.');
-  return send(res,200,found.bytes,found.name.toLowerCase().endsWith('.pdf')?'application/pdf':'application/octet-stream',
-   {'Content-Length':found.bytes.length,'Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(found.name).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase())});
+  return attach(res,found);
+ }
+ // Payment receipts: the buyer's own, or any buyer's for the owner.
+ if(receipts&&/^\/api\/(receipts(\/[a-f0-9]{32})?|admin\/receipts(\/delete)?)$/.test(path)){
+  const reply=out=>send(res,out.status,JSON.stringify(out.body),json),manage=path.startsWith('/api/admin/'),type=(req.headers['content-type']||'').split(';')[0].trim().toLowerCase();
+  if(path.startsWith('/api/receipts/')){
+   if(!read)return send(res,405);
+   if(!auth&&!spend('file:'+uid,60))return limited();
+   const found=await receipts.download(path.slice(14),user?.id||'',auth);
+   return found?attach(res,found):send(res,404,'Чек не найден. Войдите в аккаунт, в который он загружен.');
+  }
+  if(path.endsWith('/delete')){
+   if(read)return send(res,405);
+   if(type!=='application/json')return send(res,415);
+   let told;try{told=JSON.parse((await getBytes(req,1024)).toString('utf8'))}catch{return send(res,400)}
+   return reply(await receipts.remove(told?.id));
+  }
+  const target=manage?await receipts.buyer(url.searchParams.get('login')):user;
+  if(!target)return reply(manage?{status:404,body:{error:'Покупатель не найден.'}}:{status:403,body:{error:'Войдите в аккаунт, чтобы загрузить чек.'}});
+  if(read)return reply(await receipts.list(target.id,manage));
+  if(type!=='application/pdf')return reply({status:415,body:{error:'Загрузите чек в формате PDF.'}});
+  if(Number(req.headers['content-length'])>receiptLimit)return reply({status:413,body:{error:'Чек должен быть не больше 5 МБ.'}});
+  // Counted before the file is read, so refused uploads cost nothing.
+  if(!manage&&!(spend('receipt:'+user.id,20,86400000)&&spend('receipt:*',300,86400000)))return reply({status:429,body:{error:'Сегодня загружено слишком много чеков. Попробуйте завтра или напишите в поддержку.'}});
+  return reply(await receipts.add(target,manage?'shop':'user',url.searchParams.get('name'),await getBytes(req,receiptLimit,120000)));
  }
  // One browser is one visitor. Without its cookie a visit cannot be told from the next one, so it is not counted.
  if(path==='/api/visit'){

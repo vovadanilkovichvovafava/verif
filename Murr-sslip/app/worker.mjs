@@ -1034,14 +1034,14 @@ function profile(){
  if(!acc)return \`<p class="text">Покупать можно только с аккаунтом. Он сохраняет заказы, чеки и переписку с магазином и открывает их с любого устройства. Придумайте логин и пароль или войдите.</p><label class="fld"><span>Логин</span><input id="alogin" autocomplete="username" maxlength="32" autocapitalize="none" spellcheck="false" placeholder="Латиница и цифры, от 3 знаков"></label><label class="fld"><span>Пароль</span><input id="apass" type="password" autocomplete="current-password" maxlength="128" placeholder="От 8 знаков"></label><button class="btn accent full" data-a="signin">Войти</button><label class="fld ask"><span>Впервые у нас? Расскажите, откуда о нас узнали (необязательно)</span><select id="aheard"><option value="">Выберите вариант</option>${Object.entries(HEARD).map(([key,[title]])=>`<option value="${key}">${title}</option>`).join("")}</select></label><button class="btn outline full" data-a="signup">Создать аккаунт</button><p class="hint">Создавая аккаунт, вы принимаете <a class="plainlink" href="/terms" target="_blank" rel="noopener">Пользовательское соглашение</a> и <a class="plainlink" href="/privacy" target="_blank" rel="noopener">Политику конфиденциальности</a>.</p><p class="hint">Если забудете пароль, напишите в поддержку или на почту <a class="plainlink" href="mailto:support@murr.ac">support@murr.ac</a>, и мы выдадим новый.</p>\`;
  const kinds={topup:'Пополнение',order:'Оплата заказа',refund:'Возврат',adjust:'Корректировка'};
  const wallet=\`<div class="funds"><div class="pair"><span>Баланс</span><b>\${usdt(me.balance)}</b></div>\${cur()==='USD'?'':\`<div class="pair"><span>По текущему курсу</span><span>≈ \${fmt(me.balance)}</span></div>\`}</div><button class="btn outline full" data-a="support">Пополнить через поддержку</button><details class="ledger" data-private><summary>История баланса · \${me.ledger.length}</summary>\${me.ledger.map(l=>\`<div class="row"><div class="sp">\${kinds[l.kind]}\${l.note?' · '+esc(l.note):''}<small>\${when(l.created)}\${l.order?' · № '+l.order.slice(0,8).toUpperCase():''}</small></div><b class="\${l.amount>0?'plus':''}">\${l.amount>0?'+':'−'}\${usdt(Math.abs(l.amount))}</b></div>\`).join('')||'<p class="hint">Операций пока нет.</p>'}</details><h3>Профиль</h3>\`;
- return wallet+\`<div id="vibeFolio" class="note" data-private hidden></div><label class="fld"><span>Логин</span><input value="\${esc(acc.login)}" disabled></label><label class="fld"><span>Имя</span><input id="pname" maxlength="60" value="\${esc(acc.name)}" placeholder="Как к вам обращаться"></label><label class="fld"><span>Контакт для связи</span><input id="pcontact" maxlength="80" value="\${esc(acc.contact)}" placeholder="Telegram или почта"></label><button class="btn dark full" data-a="saveprofile">Сохранить профиль</button><h3>Уведомления</h3>\${ways()}<h3>Смена пароля</h3><label class="fld"><span>Текущий пароль</span><input id="pold" type="password" autocomplete="current-password" maxlength="128"></label><label class="fld"><span>Новый пароль</span><input id="pnew" type="password" autocomplete="new-password" maxlength="128" placeholder="От 8 знаков"></label><button class="btn outline full" data-a="newpass">Изменить пароль</button><button class="btn full" data-a="signout">Выйти из аккаунта</button>\`
+ return wallet+\`<div id="vibeFolio" class="note" data-private hidden></div><label class="fld"><span>Логин</span><input value="\${esc(acc.login)}" disabled></label><label class="fld"><span>Имя</span><input id="pname" maxlength="60" value="\${esc(acc.name)}" placeholder="Как к вам обращаться"></label><label class="fld"><span>Контакт для связи</span><input id="pcontact" maxlength="80" value="\${esc(acc.contact)}" placeholder="Telegram или почта"></label><button class="btn dark full" data-a="saveprofile">Сохранить профиль</button><h3>Чеки об оплате</h3><div id="slips" class="goods" data-private></div><button class="btn outline full" data-a="slippick">\${ic('plus')}<span id="sliptext">Загрузить чек в PDF</span></button><input type="file" id="slipfile" accept="application/pdf,.pdf" multiple hidden><p class="hint">PDF до 5 МБ. Чеки видите только вы и магазин. Номер карты целиком и документы присылать не нужно.</p><h3>Уведомления</h3>\${ways()}<h3>Смена пароля</h3><label class="fld"><span>Текущий пароль</span><input id="pold" type="password" autocomplete="current-password" maxlength="128"></label><label class="fld"><span>Новый пароль</span><input id="pnew" type="password" autocomplete="new-password" maxlength="128" placeholder="От 8 знаков"></label><button class="btn outline full" data-a="newpass">Изменить пароль</button><button class="btn full" data-a="signout">Выйти из аккаунта</button>\`
 }
 function account(view='user'){
  if(!me)return noauth();
  const acc=me.account,who=acc?acc.name||acc.login:me.admin?'Администратор':'Гость';
  const tab=\`\${me.admin?'<a class="btn outline manage-link" href="/admin">'+ic('manage')+'Управление магазином</a>':''}<div class="row" style="padding-top:2px">\${ic('user')}<div class="sp" data-private><b>\${esc(who)}</b><small>\${acc?'Логин '+esc(acc.login):me.admin?'Владелец магазина':'Без аккаунта'}</small></div>\${acc?\`<button class="wallet" data-a="profile" aria-label="Баланс">\${usdt(me.balance)}</button>\`:''}</div><div class="tabs"><button class="\${view==='user'?'active':''}" data-a="user">Заказы · \${me.orders.length}</button>\${acc?\`<button class="\${view==='messages'?'active':''}" data-a="messages">Сообщения\${me.inbox?' · '+me.inbox:''}</button>\`:''}<button class="\${view==='saved'?'active':''}" data-a="saved">Избранное · \${me.favorites.filter(get).length}</button><button class="\${view==='profile'?'active':''}" data-a="profile">Профиль</button></div>\`;
  const entries=view==='messages'?letters():view==='profile'?profile():view==='saved'?me.favorites.map(id=>get(id)).filter(Boolean).map(p=>\`<div class="row">\${mark(p)}<button class="sp" style="text-align:left" \${param('detail',p.id)}><b>\${esc(p.name)}</b><small>\${p.inquiry?quotePrice(p):fmt(p.price)+(p.period==='once'?'':' в месяц')}</small></button>\${like(p.id)}</div>\`).join('')||empty('heart','Список пока пуст','Сохраняйте товары сердечком на карточке.'):(!acc&&!me.admin&&me.orders.length?\`<div class="note">Заказы привязаны к этому браузеру. <button class="plainlink" data-a="profile">Создайте аккаунт</button>, чтобы видеть их с любого устройства.</div>\`:'')+(acc&&me.orders.length&&!me.reach.telegram&&me.reach.bot?\`<a class="btn outline full tglink" target="_blank" rel="noopener">\${ic('chat')}Следить за заказом в Telegram</a>\`:'')+me.orders.map(o=>\`<article class="order"><div class="pair"><b>№ \${num(o)}</b><span class="pill \${o.status}">\${statusName[o.status]}</span></div><small>\${new Date(o.created).toLocaleDateString('ru-RU')}\${o.paid?' · Оплачено с баланса':''}\${o.renews?' · Продление':''}</small>\${o.items.map(it=>\`<div class="row">\${mark(get(it.id))}<div class="sp">\${esc(it.name)}\${it.qty>1?' × '+it.qty:''}</div><b>\${paid(o,it)}</b></div>\${goods(it)}\`).join('')}\${o.items[0].auto?'':steps(o)}\${o.message&&o.message!=='Файлы и материалы лежат в этом заказе.'?\`<div class="delivery"><strong>Сообщение магазина</strong><p data-private>\${esc(o.message)}</p></div>\`:''}<div class="pair"><b>\${show(o.shown??o.total,o.currency||'USD')}</b><span class="order-actions"><button class="btn outline" \${param('receipt',o.id)}>Чек</button>\${orderActions(o)}</span></div></article>\`).join('')||empty('receipt','Заказов пока нет','Здесь появятся ваши заказы.');
- panel(view,'Личный кабинет',tab+entries,'side');fillTelegram();
+ panel(view,'Личный кабинет',tab+entries,'side');fillTelegram();if(view==='profile'&&acc)ask('receipts').then(out=>slipList(out.receipts)).catch(()=>{});
  const folio=view==='profile'&&acc&&$('#vibeFolio');
  if(folio)fetch('/api/vibe',{cache:'no-store',credentials:'same-origin'}).then(r=>r.ok?r.json():null).then(info=>{
    if(folio.isConnected&&info?.registered&&/^[1-9][0-9]{5}$/.test(info.number)){
@@ -1052,6 +1052,27 @@ function account(view='user'){
 }
 // What an instant product hands over: files to download and the shop's own text. Links in the text open in a new tab.
 const weight=n=>n<1048576?Math.max(1,Math.round(n/1024))+' КБ':(n/1048576).toLocaleString('ru-RU',{maximumFractionDigits:1})+' МБ';
+// Payment receipts. Only this list is redrawn, so an unsaved name or contact stays in its field.
+function slipList(list){
+ const host=$('#slips');if(!host)return;
+ host.innerHTML=list.map(r=>\`<a class="btn outline full" href="/api/receipts/\${r.id}" download>\${ic('receipt')}<span>\${esc(r.name)}<small>\${when(r.created)} · \${weight(r.size)}\${r.author==='shop'?' · добавил магазин':''}</small></span></a>\`).join('')
+}
+async function sendSlips(files){
+ if(!files.length)return;
+ let done=0;actionsBusy(true);
+ try{
+  for(const file of files){
+   if(file.size>5*1048576)throw Error('Файл «'+file.name+'» больше 5 МБ.');
+   if(!/\\.pdf$/i.test(file.name)&&file.type!=='application/pdf')throw Error('Файл «'+file.name+'» не PDF. Сохраните чек в банке как PDF.');
+   $('#sliptext').textContent='Загружаем…';
+   const res=await fetch('/api/receipts?name='+encodeURIComponent(file.name),{method:'POST',headers:{'Content-Type':'application/pdf'},body:file});
+   const out=await res.json().catch(()=>({}));if(!res.ok)throw Error(out.error||'Не удалось загрузить чек. Попробуйте ещё раз.');
+   done++;slipList(out.receipts)
+  }
+  notify(done>1?'Чеки загружены.':'Чек загружен.')
+ }catch(e){notify(e.message)}
+ finally{actionsBusy(false);if($('#slipfile')){$('#slipfile').value='';$('#sliptext').textContent='Загрузить чек в PDF'}}
+}
 const linked=t=>esc(t).replace(/https?:\\/\\/[^\\s<]+[^\\s<.,;:!?)]/g,u=>\`<a class="plainlink" href="\${u}" target="_blank" rel="noopener noreferrer">\${u}</a>\`);
 const goods=it=>it.auto?\`<div class="goods" data-private>\${it.files.map(f=>\`<a class="btn outline full" href="/api/file/\${f.id}" download>\${ic('load')}<span>\${esc(f.name)}<small>\${weight(f.size)}</small></span></a>\`).join('')}\${it.gift?\`<p>\${linked(it.gift)}</p>\`:''}</div>\`:'';
 function receipt(id){
@@ -1328,6 +1349,7 @@ async function run(btn){
   try{await ask('account/'+(a==='signin'?'login':'register'),a==='signin'?{login,password}:{login,password,heard:$('#aheard')?.value||''});await api('me');await resume();refresh();const next=after;after='';if(next==='vibe')location.assign('/vibe?return=account');else if(next==='crypto')usdtFlow.form();else if(next==='checkout'&&cart.length)checkout();else{account('user');flash(a==='signin'?'Вы вошли в аккаунт.':'Аккаунт создан. Заказы и переписка теперь сохранены в нём.');remind(true)}}finally{actionsBusy(false)}break
  }
  case 'signout':actionsBusy(true);try{await silence().catch(()=>{});tgUrl='';await ask('account/logout',{});await api('me');refresh();account('profile')}finally{actionsBusy(false)}break;
+ case 'slippick':$('#slipfile').click();break;
  case 'saveprofile':{
   const name=$('#pname').value,contact=$('#pcontact').value;
   actionsBusy(true);try{await ask('account/profile',{name,contact});await api('me');account('profile');flash('Профиль сохранён.')}finally{actionsBusy(false)}break
@@ -1354,7 +1376,7 @@ document.addEventListener('click',e=>{
 });
 if(storefront)$('#query').addEventListener('input',catalog);
 document.addEventListener('input',e=>{if(e.target.id==='paySeats')usdtFlow.change(e.target)});
-document.addEventListener('change',e=>{const t=e.target;
+document.addEventListener('change',e=>{const t=e.target;if(t.id==='slipfile'){sendSlips([...t.files]);return}
  if(mode==='payplan')usdtFlow.change(t);
  if(t.matches?.('[data-pay-tier]')){
   chosenTier=t.value;
@@ -1504,6 +1526,8 @@ aside{background:#f0eee7;border-right:1px solid #e0ddd3;position:sticky;top:0;he
 #drawer .line-item{padding:10px 0;border-top:1px solid var(--thin)}
 #drawer .line-item>div{flex:1;min-width:0}
 .sheet.people .acts{display:flex;gap:6px;flex-wrap:wrap}
+.line-item>div{min-width:0}.line-item .plainlink{overflow-wrap:anywhere}.line-item .btn{flex:none}
+.sheet.people .acts em{margin-left:5px;padding:2px 7px;border-radius:9px;background:var(--accent);color:#fff;font-size:.75rem;font-style:normal}
 @media(max-width:720px){.sheet.people tbody tr{display:block;cursor:default}.sheet.people tbody tr td,.sheet.people tbody tr td:first-child,.sheet.people tbody tr td:last-child{display:block;position:static;text-align:left;margin:0 0 5px}.sheet.people tbody tr td:last-child{display:flex;margin:12px 0 0}.sheet.people td:nth-child(3):before{content:"Контакт: "}.sheet.people td:nth-child(4):before{content:"Баланс: "}.sheet.people td:nth-child(5):before{content:"Заказы: "}.sheet.people td:nth-child(6):before{content:"Создан: "}.sheet.people td:nth-child(2):before{content:"Откуда: "}.sheet.people td:before{color:var(--muted);font-weight:400}}
 @media(min-width:721px){.sheet.people th:nth-child(1){width:16%}.sheet.people th:nth-child(2){width:13%}.sheet.people th:nth-child(3){width:13%}.sheet.people th:nth-child(4){width:12%}.sheet.people th:nth-child(5){width:10%}.sheet.people th:nth-child(6){width:11%}.sheet.people th:nth-child(7){width:25%}.sheet.people td,.sheet.people th{padding-inline:10px}.sheet.people td:first-child,.sheet.people th:first-child{padding-left:23px}}
 .cat-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
@@ -1826,6 +1850,26 @@ function walletBox(stay){
  const w=wallet;
  pop('Баланс · '+escapeHTML(w.login),\`<div class="info"><div class="total wallet-sum"><span>На балансе</span><b>\${money(w.balance)}</b></div></div><label class="field"><span>Сумма, USDT</span><input id="wamount" inputmode="decimal" autocomplete="off" placeholder="Например, 20"></label><label class="field"><span>Комментарий</span><input id="wnote" maxlength="200" autocomplete="off" placeholder="Например, СБП, 1 800 ₽"></label><div class="modal-foot">\${button('wadd','Начислить','btn accent')}\${button('wtake','Списать','btn outline')}</div><p class="hint">Начисляйте после того, как получили оплату. Списание нужно, чтобы исправить ошибку.</p><h3 class="wallet-title">История</h3>\${w.history.map(h=>\`<div class="line-item"><div><b>\${kinds[h.kind]}\${h.note?' · '+escapeHTML(h.note):''}</b><small>\${stamp(h.created)}\${h.order?' · № '+h.order.substring(0,8).toUpperCase():''}</small></div><strong>\${h.amount>0?'+':'−'}\${money(Math.abs(h.amount))}</strong></div>\`).join('')||'<p class="hint">Операций пока нет.</p>'}\`,stay)
 }
+// Payment receipts of one buyer. The buyer uploads them in the profile, the shop adds those sent in person.
+let slips=null;
+function slipBox(){
+ pop('Чеки · '+escapeHTML(slips.login),\`\${slips.list.map(r=>\`<div class="line-item"><div><a class="plainlink" href="/api/receipts/\${r.id}" download>\${escapeHTML(r.name)}</a><small>\${stamp(r.created)} · \${weight(r.size)} · \${r.author==='shop'?'добавили вы':'загрузил покупатель'}\${r.fresh?' · новый':''}</small></div>\${button('slipdrop','Удалить','btn outline','data-id="'+r.id+'" aria-label="Удалить · '+escapeHTML(r.name)+'"')}</div>\`).join('')||'<p class="hint">Чеков пока нет.</p>'}<div class="modal-foot">\${button('slippick','Добавить чек','btn accent')}</div><input type="file" id="slipfile" accept="application/pdf,.pdf" multiple hidden><p class="hint">Добавьте PDF до 5 МБ, если покупатель прислал чек лично. Он увидит его в своём профиле с пометкой «добавил магазин».</p>\`,true);
+ const u=buyers.find(b=>b.login===slips.login);if(u){u.receipts=slips.list.length;u.fresh=0;if(view==='users')people()}
+}
+async function addSlips(files){
+ if(!files.length||!slips)return;
+ const mine=slips,btn=$('[data-op=slippick]');btn.disabled=true;
+ try{
+  for(const file of files){
+   if(file.size>5*1048576)throw Error('Файл «'+file.name+'» больше 5 МБ.');
+   if(slips===mine&&btn.isConnected)btn.textContent='Загружаем «'+file.name.slice(0,40)+'»…';
+   const res=await fetch('/api/admin/receipts?'+new URLSearchParams({login:mine.login,name:file.name}),{method:'POST',headers:{'Content-Type':'application/pdf'},body:file});
+   const out=await res.json().catch(()=>({}));if(!res.ok)throw Error(out.error||'Не удалось загрузить чек «'+file.name+'». Попробуйте ещё раз.');
+   mine.list=out.receipts
+  }
+  toast(files.length>1?'Чеки добавлены':'Чек добавлен')
+ }finally{if(slips===mine&&$('#slipfile'))slipBox()}
+}
 function tgBox(){
  const el=$('#tgbox');if(!el)return;const t=tgInfo;
  if(!t){el.innerHTML=\`<div class="box-title"><div><h2>Беседа в Telegram</h2><p class="box-sub">Загружаем настройки…</p></div></div>\`;return}
@@ -1855,7 +1899,7 @@ function openThread(stay){
 }
 async function loadUsers(){try{buyers=(await ask('admin/users')).users;if(view==='users'&&!drawer.open)people()}catch(e){if(ready)toast(e.message)}}
 function people(){
- root.innerHTML=\`<div class="box"><div class="box-title"><div><h2>Покупатели</h2><p class="box-sub">Аккаунты, созданные на витрине. Откуда пришёл покупатель, запоминается при регистрации.</p></div></div>\${buyers.length?\`<table class="sheet people"><thead><tr><th>Логин</th><th>Откуда</th><th>Контакт</th><th>Баланс</th><th>Заказы</th><th>Создан</th><th></th></tr></thead><tbody>\${buyers.map(u=>\`<tr><td><b>\${escapeHTML(u.login)}</b>\${u.name?'<small>'+escapeHTML(u.name)+'</small>':''}</td><td>\${escapeHTML(u.source||'Нет данных')}\${u.campaign?'<small>'+escapeHTML(u.campaign)+'</small>':''}\${u.heard&&u.heard!==u.source?'<small>Со слов: '+escapeHTML(u.heard)+'</small>':''}</td><td>\${escapeHTML(u.contact||'Не указан')}</td><td class="money">\${money(u.balance)}</td><td>\${u.orders}</td><td>\${stamp(u.created)}</td><td class="acts">\${button('write','Написать','btn dark','data-id="'+escapeHTML(u.login)+'"')}\${button('wallet','Баланс','btn outline','data-id="'+escapeHTML(u.login)+'"')}\${button('newpass','Новый пароль','btn outline','data-id="'+escapeHTML(u.login)+'"')}</td></tr>\`).join('')}</tbody></table>\`:\`<div class="blank">\${letter}<h2>Аккаунтов пока нет</h2><p>Покупатель создаёт аккаунт сам, в профиле на витрине.</p></div>\`}</div><p class="footnote">Пароли хранятся в виде хеша, увидеть их нельзя. Если покупатель забыл пароль, выдайте новый и передайте его лично.</p>\`
+ root.innerHTML=\`<div class="box"><div class="box-title"><div><h2>Покупатели</h2><p class="box-sub">Аккаунты, созданные на витрине. Откуда пришёл покупатель, запоминается при регистрации.</p></div></div>\${buyers.length?\`<table class="sheet people"><thead><tr><th>Логин</th><th>Откуда</th><th>Контакт</th><th>Баланс</th><th>Заказы</th><th>Создан</th><th></th></tr></thead><tbody>\${buyers.map(u=>\`<tr><td><b>\${escapeHTML(u.login)}</b>\${u.name?'<small>'+escapeHTML(u.name)+'</small>':''}</td><td>\${escapeHTML(u.source||'Нет данных')}\${u.campaign?'<small>'+escapeHTML(u.campaign)+'</small>':''}\${u.heard&&u.heard!==u.source?'<small>Со слов: '+escapeHTML(u.heard)+'</small>':''}</td><td>\${escapeHTML(u.contact||'Не указан')}</td><td class="money">\${money(u.balance)}</td><td>\${u.orders}</td><td>\${stamp(u.created)}</td><td class="acts">\${button('write','Написать','btn dark','data-id="'+escapeHTML(u.login)+'"')}\${button('wallet','Баланс','btn outline','data-id="'+escapeHTML(u.login)+'"')}\${button('slips','Чеки'+(u.receipts?' · '+u.receipts:'')+(u.fresh?' <em>новый</em>':''),'btn outline','data-id="'+escapeHTML(u.login)+'"')}\${button('newpass','Новый пароль','btn outline','data-id="'+escapeHTML(u.login)+'"')}</td></tr>\`).join('')}</tbody></table>\`:\`<div class="blank">\${letter}<h2>Аккаунтов пока нет</h2><p>Покупатель создаёт аккаунт сам, в профиле на витрине.</p></div>\`}</div><p class="footnote">Пароли хранятся в виде хеша, увидеть их нельзя. Если покупатель забыл пароль, выдайте новый и передайте его лично.</p>\`
 }
 const parseUSD=t=>/^\\d{1,5}([.,]\\d{1,2})?$/.test(t.trim())?Number(t.trim().replace(',','.')):NaN;
 function dirty(row){
@@ -2067,6 +2111,11 @@ async function run(b){
    else{const name=$('#sname').value.trim();if(!name){$('#sname').focus();throw Error('Укажите название раздела.')}await ask('admin/section',{...(draft.id?{id:draft.id}:{}),name});await settled(draft?.id?'Раздел переименован':'Раздел сохранён')}
   }finally{saving=false;b.disabled=false}break
  }
+ case 'slips':slips={login:id,list:(await ask('admin/receipts?login='+encodeURIComponent(id))).receipts};slipBox();break;
+ case 'slippick':$('#slipfile').click();break;
+ case 'slipback':slipBox();break;
+ case 'slipdrop':{const r=slips.list.find(item=>item.id===id);if(!r)break;pop('Удалить чек',\`<div class="note"><strong>Удалить «\${escapeHTML(r.name)}»?</strong><p>Чек исчезнет и у вас, и в профиле покупателя. Вернуть его будет нельзя.</p></div><div class="modal-foot">\${button('slipback','Назад')}\${button('slipdropgo','Удалить чек','btn bad','data-id="'+r.id+'"')}</div>\`);break}
+ case 'slipdropgo':slips.list=(await ask('admin/receipts/delete',{id})).receipts;slipBox();toast('Чек удалён');break;
  case 'wallet':wallet=await ask('admin/balance?login='+encodeURIComponent(id));walletBox();break;
  case 'wadd':case 'wtake':{
   const raw=$('#wamount').value.trim().replace(',','.'),value=Number(raw);
@@ -2150,7 +2199,7 @@ document.addEventListener('input',e=>{const el=e.target;
  if(el.closest('.price-row'))dirty(el.closest('.price-row'));
  if(el.id==='seats')updateNew(false)
 });
-document.addEventListener('change',e=>{const el=e.target;if(el.id==='pfile'){usePicture(el.files[0]).catch(showError);return}if(el.id==='pattach'){attach([...el.files]).catch(showError);return}if(el.id==='pauto'){handover();return}if(el.id==='aion'){ask('admin/assistant',{enabled:el.checked}).then(out=>{aiInfo=out;aiBox();toast(out.enabled?'Автоответчик включён':'Автоответчик выключен')}).catch(err=>{showError(err);aiBox()});return}if(el.id==='status'||el.id==='plan'){status=$('#status').value;plan=$('#plan').value;page=1;inbox()}if(el.id==='newPlan')updateNew(true)});
+document.addEventListener('change',e=>{const el=e.target;if(el.id==='pfile'){usePicture(el.files[0]).catch(showError);return}if(el.id==='pattach'){attach([...el.files]).catch(showError);return}if(el.id==='slipfile'){addSlips([...el.files]).catch(showError);return}if(el.id==='pauto'){handover();return}if(el.id==='aion'){ask('admin/assistant',{enabled:el.checked}).then(out=>{aiInfo=out;aiBox();toast(out.enabled?'Автоответчик включён':'Автоответчик выключен')}).catch(err=>{showError(err);aiBox()});return}if(el.id==='status'||el.id==='plan'){status=$('#status').value;plan=$('#plan').value;page=1;inbox()}if(el.id==='newPlan')updateNew(true)});
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='sname'){e.preventDefault();$('[data-op=secsave]').click()}});
 document.addEventListener('submit',e=>{if(e.target.matches('.price-row')){e.preventDefault();savePrice(e.target).catch(showError)}if(e.target.id==='fxform'){e.preventDefault();saveFx().catch(err=>{const el=$('#fxerr');if(el){el.textContent=err.message;el.hidden=false}})}if(e.target.id==='aiform'){e.preventDefault();ask('admin/assistant',{notes:$('#ainotes').value}).then(out=>{aiInfo=out;aiBox();toast('Сведения сохранены')}).catch(showError)}});
 drawer.addEventListener('cancel',e=>{if(saving)e.preventDefault()});

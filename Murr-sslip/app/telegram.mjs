@@ -105,6 +105,7 @@ export function createNotifier({DB,token='',chat='',base,site,zone='Europe/Mosco
     :notify((o.renews?'🔁 Продление, заявка № ':'🛒 Новая заявка № ')+short(o.id)+(o.renews?'\nПродлевает заявку № '+short(o.renews):'')+'\nПокупатель: '+clip(o.customer,60)+'\n'+
     o.items.map(item=>clip(item.name,60)+' × '+item.qty).join('\n')+'\nСумма: '+number(o.total)+' USDT'+
     (o.currency&&o.currency!=='USD'?' · покупатель видит '+amount(o.shown,o.currency):'')+'\nОплата: '+(o.paid?'с баланса, '+number(o.paid)+' USDT':'не оплачена')+(o.source?'\nОткуда: '+clip(o.source,150):'')+'\n'+where('orders'),keys(o.id,'w','d','x'));
+  const receipt=login=>notify('📄 Новый чек от покупателя · '+clip(login,60)+'\n'+where('users'));
   const asked=(label,body,direct=false)=>notify((direct?'✉️ Сообщение из кабинета · ':'💬 Обращение · ')+clip(label,60)+'\n'+clip(body,1000)+'\n'+where('support'));
   // The tag at the end ties a reply in the chat to the message it corrects.
   const answered=(label,body,handover,seq)=>notify((handover?'🙋 Помощник передал вопрос оператору · ':'🤖 Автоответ · ')+clip(label,60)+'\n'+clip(body,1000)+
@@ -265,5 +266,5 @@ export function createNotifier({DB,token='',chat='',base,site,zone='Europe/Mosco
     const result=await call('sendMessage',{chat_id:expected,text,disable_web_page_preview:true});
     return String(result?.chat?.id)===expected;
   }
-  return {configured,start,state,find,choose,forget,test,digest,order,asked,payment,answered,silent,direct,sendSeoDigest};
+  return {configured,start,state,find,choose,forget,test,digest,order,asked,receipt,payment,answered,silent,direct,sendSeoDigest};
 }

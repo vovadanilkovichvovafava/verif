@@ -200,8 +200,10 @@ export function createShop({DB,secure,fixed='',log=()=>{},assistant=null,notifie
     if(ctx.read){
       const [list]=await run(q('SELECT u.login,u.name,u.contact,u.created,u.source,u.campaign,u.heard,'+
         '(SELECT CAST(COALESCE(SUM(l.amount_cents),0) AS BIGINT) FROM murr_ledger l WHERE l.user_id=u.id) AS balance,'+
-        "(SELECT COUNT(*) FROM cabinet_orders o WHERE o.user_id='user-'||u.id) AS orders FROM murr_users u ORDER BY u.created DESC LIMIT 500"));
-      return ok({users:list.results.map(row=>({login:row.login,name:row.name,contact:row.contact,created:row.created,source:row.source,campaign:row.campaign,heard:row.heard,orders:Number(row.orders),
+        "(SELECT COUNT(*) FROM cabinet_orders o WHERE o.user_id='user-'||u.id) AS orders,"+
+        '(SELECT COUNT(*) FROM murr_receipts r WHERE r.user_id=u.id) AS receipts,'+
+        "(SELECT COUNT(*) FROM murr_receipts r WHERE r.user_id=u.id AND r.seen=0) AS fresh FROM murr_users u ORDER BY u.created DESC LIMIT 500"));
+      return ok({users:list.results.map(row=>({login:row.login,name:row.name,contact:row.contact,created:row.created,source:row.source,campaign:row.campaign,heard:row.heard,orders:Number(row.orders),receipts:Number(row.receipts),fresh:Number(row.fresh),
         balance:Number(row.balance)/100}))});
     }
     const login=loginOf(body.login);

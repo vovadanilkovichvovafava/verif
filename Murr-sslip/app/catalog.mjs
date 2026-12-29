@@ -33,6 +33,7 @@ const text=(value,limit,multiline=false)=>{
   return clean.length>limit||(multiline?/[\u0000-\u0009\u000b-\u001f\u007f]/:/[\u0000-\u001f\u007f]/).test(clean)?null:clean;
 };
 const whole=(value,min,max)=>Number.isSafeInteger(value)&&value>=min&&value<=max;
+export const cleanName=given=>String(given||'').normalize('NFC').replace(/[\u0000-\u001f\u007f<>:"/\\|?*\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,' ').replace(/\s+/g,' ').trim();
 // The type comes from the file's own first bytes, never from its name or the request. SVG is not accepted: it can carry scripts.
 function kindOf(bytes){
   if(bytes.length>12&&bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))return 'png';
@@ -77,7 +78,7 @@ export function createCatalog({DB}){
     new Date(Date.now()-DAY).toISOString());
 
   async function store(bytes,given){
-    const name=String(given||'').normalize('NFC').replace(/[\u0000-\u001f\u007f<>:"/\\|?*\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,' ').replace(/\s+/g,' ').trim();
+    const name=cleanName(given);
     const kind=/\.([a-z0-9]{2,4})$/i.exec(name)?.[1].toLowerCase();
     if(!kind||!KINDS.has(kind)||name.length>120)return fail(415,'Подойдут файлы PDF, EPUB, ZIP, TXT, MD, CSV, DOCX, XLSX, PPTX, PNG, JPG, WebP, MP3 и MP4 с именем до 120 знаков.');
     if(!bytes.length)return fail(400,'Файл пустой.');
