@@ -151,10 +151,10 @@ export function createUsdtFlow(){
  function auth(next,signup=true){
   after=next;track('auth');
   panel('paylogin',signup?'Создать аккаунт Murr':'Войти в Murr',
-   '<p class="text">'+(next==='vibe'?'После входа вернём вас к талону и сохраним его номер в профиле Murr.':(next==='crypto'?esc(describe())+' · '+usdt(amount())+'. ':next==='topup'?esc(describe())+' · '+roubles(rub(amount()))+'. ':'')+'После входа вернём вас к оформлению. '+(next==='crypto'?'Для заявки в USDT нужен аккаунт Murr.':next==='topup'?'Деньги поступят на баланс вашего аккаунта Murr.':'Корзина сохранится.'))+'</p>'+
+   '<p class="text">'+(!next?'В аккаунте хранятся заказы, баланс, чеки и переписка с магазином. Он открывается с любого устройства.':next==='vibe'?'После входа вернём вас к талону и сохраним его номер в профиле Murr.':(next==='crypto'?esc(describe())+' · '+usdt(amount())+'. ':next==='topup'?esc(describe())+' · '+roubles(rub(amount()))+'. ':'')+'После входа вернём вас к оформлению. '+(next==='crypto'?'Для заявки в USDT нужен аккаунт Murr.':next==='topup'?'Деньги поступят на баланс вашего аккаунта Murr.':'Корзина сохранится.'))+'</p>'+
    '<div data-private>'+line('Логин Murr','<input id="alogin" autocomplete="username" maxlength="32" autocapitalize="none" spellcheck="false" placeholder="Латиница и цифры, от 3 знаков">')+
-   line('Пароль','<input id="apass" type="password" autocomplete="'+(signup?'new':'current')+'-password" maxlength="128" placeholder="От 8 знаков">')+'</div>'+
-   button(signup?'signup':'signin',signup?'Создать аккаунт и продолжить':'Войти и продолжить')+
+   line('Пароль','<input id="apass" type="password" autocomplete="'+(signup?'new':'current')+'-password" maxlength="128" placeholder="От 8 знаков">')+'</div>'+(signup&&!next?heardField:'')+
+   button(signup?'signup':'signin',(signup?'Создать аккаунт':'Войти')+(next?' и продолжить':''))+
    button(signup?'paylogin':'payregister',signup?'Уже есть аккаунт · войти':'Создать аккаунт','outline')+
    '<p class="hint"><a class="plainlink" href="/terms" target="_blank" rel="noopener">Условия Murr</a> · <a class="plainlink" href="/privacy" target="_blank" rel="noopener">Конфиденциальность</a></p>','side');
  }
