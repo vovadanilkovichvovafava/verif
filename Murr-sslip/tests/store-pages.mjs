@@ -107,7 +107,7 @@ try{
    }
    assert.doesNotMatch(html,/Бесплатная замена при блокировке|При регулярной оплате через Murr заменим/);
    assert.doesNotMatch(html,/По запросу/);
-   assert.doesNotMatch(html,/(?:Продление от|>от|подтвердит итог)/);
+   assert.doesNotMatch(html,/(?:Продление от|>от|подтвердит итог|подтвердит поддержка)/);
    assert.doesNotMatch(html,/NaN|undefined|>0 \$|>null|по запросу<\/strong> в месяц/);
    assert.ok(html.includes('Claude &lt;Pro&gt; &amp; &quot;Max&quot;'));
    assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
