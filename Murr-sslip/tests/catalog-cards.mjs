@@ -60,7 +60,7 @@ const plans=combineOffers([
  {...fixture('pdf','','once'),auto:true,name:'PDF о Claude и ChatGPT'},
  fixture('other','','month')
 ]);
-const guest={account:false,admin:false,email:'guest@murr.invalid',plans,orders:[],favorites:[],sections:offerSections};
+const guest={account:false,admin:false,email:'guest@murr.invalid',plans,orders:[],favorites:[],sections:offerSections,fx:{currency:'USD',rates:{USD:1,EUR:.9,RUB:90}}};
 const nodes=new Map();
 function querySelector(key){
  if(key==='.tglink')return null;
@@ -83,7 +83,7 @@ const start=js.indexOf('const initial=loadMe()');
 assert.ok(start>0,'Run the production script up to shop startup');
 const ui=runInNewContext(js.slice(0,start)+`
  const initial=loadMe().then(catalog);
- ({initial,catalog,detail,ad,price,checkout,run,change:usdtFlow.change,cartState:()=>cart.slice()});
+ ({initial,catalog,detail,ad,price,checkout,run,change:usdtFlow.change,typed:usdtFlow.typed,cartState:()=>cart.slice()});
 `,{
  document:{querySelector,querySelectorAll:()=>[],addEventListener(){}},
  sessionStorage:{getItem:()=>JSON.stringify(offers.map(p=>({id:p.id,qty:1}))),setItem(){}},
@@ -159,25 +159,26 @@ for(const p of plans){
  }
  if(p.inquiry){
   for(const html of [card,detail,ui.price(p)])assert.doesNotMatch(html,/21[.,]75|\$0\b|>null<|>undefined<|NaN/);
-  assert.match(ui.price(p),/от \$\d/);
+  assert.match(ui.price(p),/(?:Plus|Pro) · (?:продление )?\$\d/);
+  assert.doesNotMatch(ui.price(p),/(?:^|>|\s)от \$/,'the provider asks for an exact price');
   assert.match(detail,/murr-tiers/);
   if(plus[p.id]){
    for(const markup of [card,detail]){
     assert.doesNotMatch(markup,/\bGo\b/i);
-    assert.ok(markup.includes('от $'+plus[p.id].amount),p.id+' starting price');
+    assert.ok(markup.includes('Plus · '+(p.regular?'продление ':'')+'$'+plus[p.id].amount),p.id+' starting price');
    }
    assert.match(detail,/<th scope="row">Plus<\/th>/);
-   if(p.regular)assert.match(card,/Первый платёж от \$68\b/);
+   if(p.regular)assert.match(card,/Первый платёж \$68\b/);
   }
   if(p.regular)assert.match(detail,/Первый платёж/);
-  assert.match(card,/Тариф и оплата/);
+  assert.match(card,/>Купить<\/button>/);
   if(p.regular)assert.match(detail,/номер заказа/i);
   assert.doesNotMatch(detail,/парол|логин|коды (входа|подтверждения)/i);
   assert.match(card,/Поддержка даст все инструкции/);
   if(p.service){
    assert.ok(p.quoteOnly);
    assert.match(detail,/страну выставления счёта/);
-   assert.match(detail,/налога и комиссии Murr/);
+   assert.match(detail,/местный налог, сообщим сумму до оформления/);
    assert.match(detail,p.regular?/Каждое продление подтверждаете отдельно/:/Стоимость выше/);
    assert.ok(detail.includes('data-id="'+p.brand+(p.regular?'':'-regular')+'"'));
    assert.doesNotMatch(detail,/наценка|выпуск карты|17%|25%|минимальн.{0,6}риск/i);
@@ -188,7 +189,8 @@ for(const p of plans){
   await action('payplan',p.id);
   assert.match(panel(),/id="payTier"/);
   assert.match(panel(),/USDT · войти или зарегистрироваться/);
-  assert.match(panel(),/СБП · уточнить в чате/);
+  assert.match(panel(),/id="payGo" data-a="topup">Оплатить \d[\d\s]* ₽</);
+  assert.doesNotMatch(panel(),/уточнить|подтвердит итог/);
   await action('usdt');
   assert.match(panel(),/Создать аккаунт и продолжить/);
   assert.doesNotMatch(panel(),/id="payEmail"/);
@@ -284,7 +286,52 @@ assert.deepEqual(request,{requestId:request.requestId,id:'pay-claude-regular',ti
 assert.match(panel(),/Заявка № 123/);
 assert.doesNotMatch(panel(),/client_test|client@example/);
 await action('checkout');
-assert.match(panel(),/СБП через поддержку/);
+// 16.25 USDT at 90 roubles. The amount, the email and the pay button come first, then the notice that payment is not open yet.
+const field=(id,value)=>{querySelector(id).value=value;ui.typed({id:id.slice(1),value})};
+assert.match(panel(),/data-a="topup" data-id="cart">Оплатить 1\s463 ₽/);
+await action('topup','cart');
+assert.match(panel(),/Осталось внести<\/span><b>1\s463 ₽/);
+assert.match(panel(),/id="topSum"[^>]*max="10000"[^>]*value="1463"/);
+assert.match(panel(),/id="topEmail" required type="email"/);
+assert.match(panel(),/data-private.*topEmail/);
+assert.match(panel(),/За один раз можно внести до 10\s000 ₽\. Чтобы пополнить кабинет на большую сумму, пополните ещё раз/);
+field('#topSum','1463');field('#topEmail','client@example.com');
+const before=calls.length;
+await action('paysbp');
+assert.match(panel(),/Оплата по СБП временно недоступна\. Деньги не списаны/);
+assert.equal(calls.length,before,'the placeholder sends nothing');
+await action('paychat');
+assert.match(querySelector('#chatbox').value,/16,25 USDT/);
+// A plan above the limit takes several top-ups. The balance collects them and pays at once.
+await action('payplan','pay-claude');
+ui.change({id:'payTier',value:'Ultra'});
+assert.match(panel(),/Оплатить 30\s510 ₽/);
+await action('topup');
+assert.match(panel(),/Цена<\/span><b>30\s510 ₽/);
+assert.match(panel(),/Осталось внести<\/span><b>30\s015 ₽/);
+assert.match(panel(),/Пополните баланс 4 раза: 3 × 10\s000 ₽ и 15 ₽\./);
+assert.match(panel(),/value="10000"/);
+assert.match(panel(),/спишется с него одной суммой/);
+await action('backpay');
+ui.change({id:'payTier',value:'Max'});
+await action('topup');
+assert.match(panel(),/Пополните баланс 2 раза: 10\s000 ₽ и 5\s615 ₽\./);
+// With enough on the balance nothing has to be paid in.
+guest.balance=1000;await action('checkfunds');
+assert.match(panel(),/Оформить с баланса/);
+await action('topup');
+assert.match(querySelector('#chatbox').value,/Хочу оформить «Claude Max · разово»\. Денег на балансе достаточно/);
+guest.balance=5.5;guest.ledger=[];
+await action('profile');
+assert.match(panel(),/data-a="topup" data-id="profile">Пополнить по СБП/);
+await action('topup','profile');
+assert.match(panel(),/id="topSum"[^>]*value=""/);
+field('#topSum','10001');
+assert.equal(querySelector('#topGo').textContent,'Оплатить');
+field('#topSum','10000');
+assert.match(querySelector('#topGo').textContent,/^Оплатить 10\s000 ₽$/);
+assert.match(querySelector('#topHint').textContent,/111,11 USDT/);
+await action('checkout');
 await action('sbpquote','cart');
 assert.match(querySelector('#chatbox').value,/16,25 USDT/);
 assert.equal(paymentRequests.length,1);

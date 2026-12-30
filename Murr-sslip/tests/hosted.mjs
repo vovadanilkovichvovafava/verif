@@ -72,11 +72,14 @@ try{
  assert.match(landing.txt,/Купить подписку/);
  assert.match(landing.txt,/href="mailto:support@murr\.ac"/);
  // The user agreement and the privacy policy open for anyone and are linked from the landing page.
+ assert.match(landing.txt,/<footer>[\s\S]*OPLAT[\s\S]*<\/footer>/,'the code word the payment provider looks for');
  assert.match(landing.txt,/href="\/terms"/);assert.match(landing.txt,/href="\/privacy"/);
  const offer=(await call('/terms',200)).txt;
- for(const part of ['Пользовательское соглашение (публичная оферта)','1.3. Пользователь — любое физическое лицо, акцептовавшее (принявшее) настоящую Оферту.','сайт Murr по адресу https://murr.ac','Platega (platega.io)','9. Контакты поддержки','в течение 1 (одного) часа','support@murr.ac'])assert(offer.includes(part),'нет в оферте: '+part);
+ // The provider's template must stay as given, with the shop's name, contacts and goods filled in.
+ for(const part of ['<h1>Пользовательское соглашение</h1>','онлайн-сервиса Murr, сайт https://murr.ac','После оплаты Пользователь получает то, что выбрал в каталоге','3.1. Сервис предоставляется на условиях «AS IS» («как есть»).','7.4. Для рассмотрения вопроса о возврате Пользователь обязан обратиться в службу поддержки в течение 24 часов с момента оплаты.','11.3. Пользователь — любое физическое лицо, акцептовавшее (принявшее) настоящую Оферту.','не может превышать 10 000 рублей','Platega (platega.io)','19. Контакты поддержки','в течение 1 (одного) часа','support@murr.ac'])assert(offer.includes(part),'нет в соглашении: '+part);
+ assert.doesNotMatch(offer,/ваш сайт|тг бот/);
  const policy=(await call('/privacy',200)).txt;
- for(const part of ['Политика конфиденциальности','Оператор — владелец сервиса Murr','152-ФЗ','Platega (platega.io)','support@murr.ac'])assert(policy.includes(part),'нет в политике: '+part);
+ for(const part of ['Политика конфиденциальности','сервиса Murr, сайт https://murr.ac','7.1. Администрация вправе изменять условия Политики без предварительного уведомления.','адрес электронной почты и данные платежа','Оператор — владелец сервиса Murr','152-ФЗ','Platega (platega.io)','support@murr.ac'])assert(policy.includes(part),'нет в политике: '+part);
  const pass=landing.headers['set-cookie'][0];
  assert.match(pass,/^__Host-murr-guest=[a-f0-9]{64}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=31536000; Secure$/);
  const guest={cookie:pass.split(';')[0]};

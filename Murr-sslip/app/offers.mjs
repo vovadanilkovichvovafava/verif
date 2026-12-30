@@ -1,5 +1,5 @@
 import {publishedTiers} from './rates.mjs';
-// The amount for a payment service is agreed in support, never taken from the wallet.
+// Prices for a payment service are published per tier. Support arranges the order after the balance is topped up.
 const renewals=(service,regular)=>{
  const brand='pay-'+service.toLowerCase();
  return {
@@ -7,14 +7,14 @@ const renewals=(service,regular)=>{
   name:service+' · '+(regular?'Регулярная оплата':'Единоразовая оплата'),
   service,regular,quoteOnly:true,
   note:(regular?'Продлевайте дешевле. Без автосписаний.':'Один платёж на выбранный срок.')+' Поддержка даст все инструкции.',
-  body:'Укажите в чате тариф и страну выставления счёта. Налог зависит от страны. Поддержка назовёт полную сумму с учётом налога и комиссии Murr до оплаты.',
+  body:'Выберите тариф и пополните баланс Murr. Дальше поддержка напишет, что нужно для оформления, и уточнит страну выставления счёта. Если в ней есть местный налог, сообщим сумму до оформления.',
   features:regular?['Каждое продление подтверждаете отдельно','Murr не списывает деньги автоматически']:['Стоимость выше, чем у продления','Только на выбранный срок']
  };
 };
 export const offers=[
  {id:'chatgpt',brand:'chatgpt',section:'murr-gpt',period:'month',name:'Подписка ChatGPT',
   note:'Поможем выбрать тариф для нового аккаунта. Поддержка даст все инструкции.',
-  body:'Расскажите, для каких задач нужен ChatGPT. Поддержка подскажет подходящий тариф и назовёт полную стоимость до оплаты.',
+  body:'Расскажите, для каких задач нужен ChatGPT. Поддержка подскажет подходящий тариф. Цены указаны в карточке.',
   features:['Выбор тарифа с оператором','Можно продлевать через Murr']},
  renewals('Claude',false),renewals('Claude',true),renewals('ChatGPT',false),renewals('ChatGPT',true)
 ].map(p=>({...p,tiers:publishedTiers(p),available:true,inquiry:true,price:null,auto:false,image:'',min:1,max:1}));
