@@ -44,3 +44,12 @@ export async function publishAccountRates(db){
   query("INSERT INTO murr_settings (key,value) VALUES (?,?) ON CONFLICT(key) DO NOTHING",marker,now)
  ]);
 }
+
+// The document check is no longer sold. Hide it once: the owner stays free to edit or delete the card.
+export async function withdrawDocumentCheck(db){
+ const marker='withdraw_20261230_v1',now=new Date().toISOString();
+ await db.batch([
+  db.prepare('UPDATE murr_products SET available=0, updated=? WHERE id=? AND NOT EXISTS (SELECT 1 FROM murr_settings WHERE key=?)').bind(now,'p25a39187d2684439',marker),
+  db.prepare('INSERT INTO murr_settings (key,value) VALUES (?,?) ON CONFLICT(key) DO NOTHING').bind(marker,now)
+ ]);
+}

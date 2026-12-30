@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {publishAccountRates} from '../app/rates.mjs';
+import {publishAccountRates,withdrawDocumentCheck} from '../app/rates.mjs';
 import {activePlans,firstCards,storePage,storeRoutes} from '../app/store-pages.mjs';
 
 const requests=[
@@ -238,4 +238,13 @@ try{
  migration.exec("DELETE FROM murr_settings; UPDATE murr_products SET price_cents=4800 WHERE id='cp'");
  await publishAccountRates(db);
  assert.equal(prices().cp,4800);
+ // The withdrawn card is hidden once. Other cards and a later decision of the owner stay as they are.
+ migration.exec("INSERT INTO murr_products VALUES ('p25a39187d2684439','','once','Проверка',5000,1,1,'')");
+ const shown=()=>migration.prepare('SELECT id FROM murr_products WHERE available=1').all().map(row=>row.id);
+ const others=shown().filter(id=>id!=='p25a39187d2684439');
+ await withdrawDocumentCheck(db);
+ assert.deepEqual(shown(),others);
+ migration.exec("UPDATE murr_products SET available=1 WHERE id='p25a39187d2684439'");
+ await withdrawDocumentCheck(db);
+ assert.equal(shown().length,others.length+1);
 }finally{migration.close()}
