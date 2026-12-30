@@ -33,7 +33,7 @@ export function createUsdtFlow(){
   panel('payplan',esc(p.name),'<div class="payPlan">'+line('Тариф','<select id="payTier">'+options+'</select>')+period+qty+'</div>'+
    '<div class="funds" id="paySummary" aria-live="polite">'+summary()+'</div>'+
    (p.regular&&choice.renew?'<p class="hint">Для продления через Murr оператор проверит предыдущий заказ.</p>':'')+
-   '<p class="hint">Подписка оплачивается с баланса Murr.'+(p.service?' Если в стране выставления счёта есть местный налог, сообщим его сумму до оформления. Без вашего согласия ничего не спишем.':'')+'</p>'+
+   '<p class="hint">Подписка оплачивается с баланса Murr. Цена окончательная.</p>'+
    (rub(1)?'<button class="btn full accent" id="payGo" data-a="topup">'+payLabel()+'</button>':button('sbpquote','СБП · уточнить в чате'))+(me.admin?'':button('usdt','USDT · '+(me.account?'оформить заявку':'войти или зарегистрироваться'),'outline')),'side');
  }
  function amount(){
@@ -141,7 +141,7 @@ export function createUsdtFlow(){
   const message=!choice?'Здравствуйте! Хочу пополнить баланс через СБП на '+roubles(pay.sum)+'. Подскажите порядок оплаты.':
    covered?'Здравствуйте! Хочу оформить «'+describe()+'». Денег на балансе достаточно, стоимость можно списать с него.':
    choice.items?'Здравствуйте! Хочу пополнить баланс через СБП на '+usdt(amount())+' для заказа «'+describe()+'». Подскажите сумму в рублях и порядок оплаты.':
-   'Здравствуйте! Хочу оплатить через СБП «'+describe()+'». Подскажите итоговую сумму и порядок оплаты.'+(get(choice.id).service?' Уточню страну выставления счёта.':'');
+   'Здравствуйте! Хочу оплатить через СБП «'+describe()+'». Подскажите порядок оплаты.'+(get(choice.id).service?' Уточню страну выставления счёта.':'');
   await support();
   if(mode==='support'){
    const field=$('#chatbox');
@@ -177,7 +177,7 @@ export function createUsdtFlow(){
   const country=get(choice.id)?.service?line('Страна выставления счёта','<input id="payCountry" required minlength="2" maxlength="80" autocomplete="country-name" placeholder="Страна из счёта подписки">'):'';
   panel('payform','Заявка на оплату в USDT',
    '<p class="text">'+esc(describe())+'</p><div class="funds"><div class="pair"><span>'+(choice.items?'К пополнению':'По тарифу')+'</span><b>'+usdt(choice.displayed)+'</b></div></div>'+
-   '<p class="hint">'+(choice.items?'Баланс уже учтён. После пополнения подтвердите заказ отдельно.':'Оператор уточнит итог'+(country?' с учётом страны и налога':'')+'.')+' Дождитесь подтверждения суммы, сети и адреса в чате Murr.</p>'+
+   '<p class="hint">'+(choice.items?'Баланс уже учтён. После пополнения подтвердите заказ отдельно.':'Цена окончательная.')+' Перед переводом дождитесь сети и адреса кошелька в чате Murr.</p>'+
    '<div data-private>'+country+line('Почта для связи','<input id="payEmail" required type="email" autocomplete="email" maxlength="254" placeholder="name@example.com">')+
    line('Ник в Telegram','<input id="payTelegram" required maxlength="33" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="@username">')+'</div>'+
    '<p class="hint">Контакты получит поддержка Murr для связи по заявке. <a class="plainlink" href="/privacy" target="_blank" rel="noopener">Обработка данных</a></p>'+

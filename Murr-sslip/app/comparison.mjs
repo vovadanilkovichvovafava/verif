@@ -40,7 +40,7 @@ export function paymentCompare(plans,format,escape,chosen='',convert=n=>n,displa
  ${offer(start,'Выбрать продление')}</div>
  </div>
  <div class="pc-total"><b>${saving}</b> Три разовых платежа — ${display(triple/100)}. Первый месяц и два продления — ${display(renew/100)}.</div>
- <div class="pc-small">Каждый платёж подтверждаете отдельно. Автосписаний нет. Если в стране счёта есть местный налог, сообщим сумму до оформления.</div>
+ <div class="pc-small">Каждый платёж подтверждаете отдельно. Автосписаний нет. Цены окончательные.</div>
  ${account&&Number.isFinite(cost)?'<div class="pc-buy">'+offer(account,'Новый аккаунт '+escape(label))+' · '+price(cost)+' за первый месяц. Покупка сама по себе не даёт права на замену.</div>':''}
  </div></section>`;
 }

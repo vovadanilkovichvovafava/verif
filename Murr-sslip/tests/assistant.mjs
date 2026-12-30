@@ -125,7 +125,8 @@ try{
   assert.match(text,/подтверждает каждое продление и его итоговую стоимость отдельно/);
   assert.match(text,/Murr не списывает средства за продление автоматически/);
   assert.match(text,/Для ранее оплаченных заказов сохраняются условия/);
-  assert.match(text,/налога[^.]+стран[ые] выставления счёта/);
+  assert.match(text,/Цены [^.]*каталоге[^.]* окончательны/);
+  assert.doesNotMatch(text,/налог/i);
  }
  assert.doesNotMatch(terms,/комисси|выпуск карты|наценк|марж/i);
  for(const part of ['Claude Pro: 20 USDT','Claude Team Standard: 25 USDT за одно место','Заявку обрабатывает оператор','Аккаунт с логином asker_1','Баланс покупателя: 30 USDT','деньги на балансе','№ '+placed.id.slice(0,8).toUpperCase(),'1 800 ₽','[ОПЕРАТОР]'])assert(brief.content.includes(part),'нет в инструкции: '+part);

@@ -190,7 +190,8 @@ for(const p of plans){
   if(p.service){
    assert.ok(p.quoteOnly);
    assert.match(detail,/страну выставления счёта/);
-   assert.match(detail,/местный налог, сообщим сумму до оформления/);
+   assert.match(detail,/Цена окончательная/);
+   assert.doesNotMatch(detail,/налог/i);
    assert.match(detail,p.regular?/Каждое продление подтверждаете отдельно/:/Стоимость выше/);
    assert.ok(detail.includes('data-id="'+p.brand+(p.regular?'':'-regular')+'"'));
    assert.doesNotMatch(detail,/наценка|выпуск карты|17%|25%|минимальн.{0,6}риск/i);
@@ -209,7 +210,7 @@ for(const p of plans){
   await action('quote',p.id);
   assert.match(panel(),/id="chatbox"/);
   assert.ok(querySelector('#chatbox').value.includes(p.name));
-  if(p.service)assert.match(querySelector('#chatbox').value,/страна выставления счёта/);
+  if(p.service)assert.match(querySelector('#chatbox').value,/Страну выставления счёта уточню/);
   assert.equal(ui.cartState().length,0);
  }else assert.match(ui.price(p),/21[.,]75/);
 }
